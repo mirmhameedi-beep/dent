@@ -10,6 +10,15 @@ DerivedData/
 
 # Backend
 __pycache__/
+.pytest_cache/
 *.pyc
 *.db
 .venv/
+backend/physics/build/
+backend/physics/_fast_core.c
+backend/physics/*.so
+backend/physics/*.pyd
+backend/physics/*.pdb
+backend/physics/*.lib
+backend/physics/*.egg-info/
+

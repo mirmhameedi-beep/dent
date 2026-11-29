@@ -1,0 +1,116 @@
+"""Locked Stage 1 physical, grid, and product constants for Dent.
+
+All constants here match STAGE1_ENGINEERING_DESIGN.md and FOUNDER_DECISIONS_V1.md.
+No floating-point runtime dependencies are required by the physics core.
+"""
+from __future__ import annotations
+
+# Grid dimensions and fixed-point scale
+GRID_L: int = 72
+GRID_L2: int = GRID_L * GRID_L          # 5,184
+GRID_N: int = GRID_L * GRID_L * GRID_L  # 373,248
+
+# Padded grid stride (1-cell zero border on all 6 faces for branchless 6-neighbor BFS)
+PAD_L: int = GRID_L + 2                 # 74
+PAD_L2: int = PAD_L * PAD_L             # 5,476
+PAD_N: int = PAD_L * PAD_L * PAD_L      # 405,224
+
+# Fixed-point denominators
+FIX: int = 65536                        # 2^16 world fixed-point scale
+DFIX: int = 65536                       # 2^16 density fixed-point scale
+Q16_ONE: int = 1 << 16                  # 65,536
+HARDNESS_QBITS: int = 8                 # Q8.8 fixed-point hardness LUT
+
+# Exact world-fixed bounding box contract (span = 2.10, origin = -1.05)
+ORIGIN_FIX: int = -68813                # round(-1.05 * 65536)
+SPAN_FIX: int = 137626                  # round(2.10 * 65536)
+
+# Exact grid-scaled integer cell width:
+# World coord w_fix maps to exact node-scaled integer g = (w_fix - ORIGIN_FIX) * (2 * GRID_L)
+# Cell i center sits at exact integer (2 * i + 1) * SPAN_FIX; 1 cell == CELL_SCALED == 2 * SPAN_FIX.
+CELL_SCALED: int = 2 * SPAN_FIX         # 275,252
+
+# Density thresholds (dfix units)
+DENS_MAX: int = 240
+DENS_ISO: int = 120
+DENS_MAX_DFIX: int = DENS_MAX * DFIX    # 15,728,640
+ISO_THRESH_DFIX: int = DENS_ISO * DFIX  # 7,864,320
+
+# Locked V1 product rules
+L0_LIFETIME: int = 1_000_000_000
+PERMITTED_TOOLS: tuple[int, ...] = (1, 100, 1000)
+
+# Carving impact kernel parameters (fixed-point Q16.16)
+R_IMPACT_Q16: int = 170394              # round(2.6 * 65536)
+MAX_SCALE_Q16: int = 4 << 16            # cap at 4.0x (10.40 cells)
+MIN_SCALE_Q16: int = 1 << 16            # floor at 1.0x (2.60 cells)
+
+# Binary asset format header constants
+ASSET_MAGIC: bytes = b"DENTSTN1"
+ASSET_FORMAT_VERSION: int = 1
+ASSET_HEADER_SIZE: int = 144
+
+# Provisional Stage 1 candidate verification targets (Refined V2 Final Check)
+EXPECTED_FINGERPRINT_HEX: str = (
+    "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20"
+)
+EXPECTED_OCCUPIED_COUNT: int = 57_268
+EXPECTED_ISO_COUNT: int = 50_989
+EXPECTED_SUB_ISO_COUNT: int = 6_279
+EXPECTED_M0_DFIX: int = 749_766_705_152
+EXPECTED_Q_BASE_DFIX: int = 749
+EXPECTED_REMAINDER_DFIX: int = 766_705_152
+
+# Snapshot binary format constants
+SNAPSHOT_MAGIC: bytes = b"DENTSNP1"
+SNAPSHOT_FORMAT_VERSION: int = 1
+
+
+def ijk_to_p(i: int, j: int, k: int) -> int:
+    """Lexicographic (i, j, k) flat index in [0, GRID_N - 1]."""
+    return (i * GRID_L + j) * GRID_L + k
+
+
+def p_to_ijk(p: int) -> tuple[int, int, int]:
+    """Inverse of ijk_to_p."""
+    i, rem = divmod(p, GRID_L2)
+    j, k = divmod(rem, GRID_L)
+    return i, j, k
+
+
+def ijk_to_spec_idx(i: int, j: int, k: int) -> int:
+    """Canonical spec cell index: c = i + 72*j + 5184*k."""
+    return i + GRID_L * j + GRID_L2 * k
+
+
+def spec_idx_to_ijk(c: int) -> tuple[int, int, int]:
+    """Inverse of ijk_to_spec_idx."""
+    k, rem = divmod(c, GRID_L2)
+    j, i = divmod(rem, GRID_L)
+    return i, j, k
+
+
+def ijk_to_pad(i: int, j: int, k: int) -> int:
+    """Padded 74^3 flat index for interior cell (i, j, k) in [0..71]^3."""
+    return ((i + 1) * PAD_L + (j + 1)) * PAD_L + (k + 1)
+
+
+def pad_to_ijk(q: int) -> tuple[int, int, int]:
+    """Inverse of ijk_to_pad for interior cell."""
+    ip, rem = divmod(q, PAD_L2)
+    jp, kp = divmod(rem, PAD_L)
+    return ip - 1, jp - 1, kp - 1
+
+
+def p_to_pad(p: int) -> int:
+    """Convert lex flat index p -> padded 74^3 index q."""
+    i, rem = divmod(p, GRID_L2)
+    j, k = divmod(rem, GRID_L)
+    return ((i + 1) * PAD_L + (j + 1)) * PAD_L + (k + 1)
+
+
+def pad_to_p(q: int) -> int:
+    """Convert padded 74^3 index q -> lex flat index p."""
+    ip, rem = divmod(q, PAD_L2)
+    jp, kp = divmod(rem, PAD_L)
+    return ((ip - 1) * GRID_L + (jp - 1)) * GRID_L + (kp - 1)
