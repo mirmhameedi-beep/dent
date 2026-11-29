@@ -1,0 +1,81 @@
+name: Stage 1 Physics Linux GCC Validation
+
+on:
+  push:
+    branches:
+      - implementation/stage1-physics-core
+
+jobs:
+  linux-gcc-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout branch
+        uses: actions/checkout@v4
+
+      - name: Prepare artifacts directory
+        run: mkdir -p artifacts
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install isolated physics build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "setuptools>=68" "Cython>=3.0,<4.0" "pytest>=8.3"
+
+      - name: Record toolchain versions
+        run: |
+          set -euo pipefail
+          {
+            echo "=== Python ==="
+            python --version
+            echo "=== GCC ==="
+            gcc --version
+            echo "=== Cython ==="
+            python -c "import cython; print(cython.__version__)"
+            echo "=== OS ==="
+            uname -a
+          } | tee artifacts/toolchain-versions.txt
+
+      - name: Compile _fast_core.pyx with GCC
+        working-directory: backend/physics
+        run: |
+          set -euo pipefail
+          CC=gcc python setup.py build_ext --inplace 2>&1 | tee ../../artifacts/build-gcc.txt
+
+      - name: Confirm HAS_FAST_CORE == True
+        env:
+          PYTHONPATH: backend
+        run: |
+          set -euo pipefail
+          python -c "
+          from physics.carving import HAS_FAST_CORE
+          from physics import _fast_core
+          print('HAS_FAST_CORE:', HAS_FAST_CORE)
+          print('Loaded extension:', _fast_core.__file__)
+          assert HAS_FAST_CORE is True, 'Expected HAS_FAST_CORE == True'
+          " | tee artifacts/fast-core-check.txt
+
+      - name: Run full physics test suite (including equivalence tests)
+        env:
+          PYTHONPATH: backend
+        run: |
+          set -euo pipefail
+          pytest backend/physics/tests -v 2>&1 | tee artifacts/pytest-results.txt
+
+      - name: Run 500-strike-per-tool and complete asset startup benchmark
+        env:
+          PYTHONPATH: backend
+        run: |
+          set -euo pipefail
+          python backend/physics/benchmarks/run_stage1_bench.py --strikes 500 --mode cython | tee artifacts/benchmark-cython-500.json
+
+      - name: Upload raw test and benchmark artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage1-physics-linux-validation-artifacts
+          path: artifacts/
+          if-no-files-found: warn
