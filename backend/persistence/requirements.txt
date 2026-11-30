@@ -1,0 +1,5 @@
+# Isolated Stage 2.1 / 2.1.1 PostgreSQL persistence dependencies.
+# Do NOT merge these into backend/requirements.txt (live SQLite app stays untouched).
+psycopg[binary]>=3.2,<4
+psycopg_pool>=3.2,<4
+pytest>=8.3
