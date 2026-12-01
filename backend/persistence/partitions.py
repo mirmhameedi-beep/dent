@@ -116,13 +116,14 @@ def ensure_next_partition(
                 name = f"strike_events_p{lo}_{hi}"
                 # Identifier is generated from integers only.
                 try:
+                    # Partition bounds cannot use bind parameters in PostgreSQL DDL.
+                    lo_i, hi_i = int(lo), int(hi)
                     cur.execute(
                         f"""
                         CREATE TABLE IF NOT EXISTS {name}
                           PARTITION OF strike_events
-                          FOR VALUES FROM (%s) TO (%s)
-                        """,
-                        (lo, hi),
+                          FOR VALUES FROM ({lo_i}) TO ({hi_i})
+                        """
                     )
                 except psycopg.errors.InsufficientPrivilege as exc:
                     conn.rollback()
