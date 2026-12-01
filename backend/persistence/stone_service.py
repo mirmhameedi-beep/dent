@@ -214,7 +214,11 @@ class StrikeService:
                       event_chain_digest,
                       last_verified_physical_fingerprint,
                       last_verified_at_seq, last_verified_at_state_version,
-                      quarantined
+                      quarantined,
+                      last_snapshot_id, last_snapshot_seq,
+                      snapshot_schedule_baseline_seq,
+                      snapshot_schedule_baseline_life_spent,
+                      snapshot_schedule_baseline_at
                     ) VALUES (
                       %s,%s,%s,%s,
                       %s,%s,%s,
@@ -226,7 +230,9 @@ class StrikeService:
                       %s,
                       %s,
                       0,0,
-                      false
+                      false,
+                      NULL,NULL,
+                      0,0,now()
                     )
                     ON CONFLICT (stone_id) DO NOTHING
                     """,
