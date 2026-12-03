@@ -122,9 +122,9 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | Gate | Scope | Status |
 |---|---|---|
 | **2.2.0** | Architecture freeze (this document) | **Complete** |
-| **2.2.1** | Schema + durable reconciler + coalescing + PG tests | **Complete — ready for founder review (uncommitted)** |
-| **2.2.2** | DENTSNP1 golden proof | Hard dependency before capture — **not started** |
-| **2.2.3** | Immutable pinned capture | Not authorised |
+| **2.2.1** | Schema + durable reconciler + coalescing + PG tests | **Complete** (`0a04f7b`) |
+| **2.2.2** | DENTSNP1 golden equivalence + completed-flag validation | **Complete** (`e0f1642`) |
+| **2.2.3** | Immutable pinned capture | **Implemented — uncommitted, awaiting founder review** |
 | **2.2.4** | Object storage interface | Not authorised |
 | **2.2.5** | Verify + CAS publish | Not authorised |
 | **2.2.6** | Recovery + older-snapshot fallback | Not authorised |
@@ -141,8 +141,8 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 - RTO / RPO after restore drills.
 - Archival cost caps; recovery-time targets.
 - Operations ownership (snapshots + partition DDL).
-- Whether copy-under-lock is the normal fast capture path (proposal: yes, with reconstruct fallback).
-- Authorisation for gates after 2.2.1.
+- Copy-under-lock as normal capture path with reconstruction fallback (**implemented as proposed default in Gate 2.2.3**).
+- Authorisation for gates after 2.2.3.
 
 ---
 
@@ -196,7 +196,103 @@ Verified on disposable DB `dent_stage221_clean` via `DENT_STAGE21_DSN` (existing
 - `partitions.py` Stage 2.1.1 DDL literal fix remains **out of Gate 2.2.1 commit scope** (separate change).
 
 ### Gate 2.2.1 completion
-**COMPLETE — ready for founder review / separate commits.** Changes remain uncommitted.
+**COMPLETE** (committed as `0a04f7b`).
 
-### Explicitly not in Gate 2.2.1 (remaining limitations)
-No snapshot workers; no capture APIs; no `export_snapshot`/`from_snapshot` changes; no DENTSNP1/DENTSNP2 format changes; **no DENTSNP1 golden-equivalence proof (Gate 2.2.2)**; no physical fingerprint computation for snapshots; no event-chain snapshot verification; no compression; no object storage/adapters; no upload/download; no latest-pointer publication; no recovery/fallback; no retention deletion; no production scheduler/cron/Railway; no API integration; no asset freeze; no 15 ms launch-latency claim. DENTSNP1 completeness remains **conditional** pending Gate 2.2.2.
+### Explicitly not in Gate 2.2.1 (historical note)
+Workers/storage/recovery were out of scope; Gate 2.2.2 later proved DENTSNP1 continuation.
+
+---
+
+## 8. Gate 2.2.3 — immutable pinned-state capture
+
+**Status:** Implemented on working tree (uncommitted) against baseline `e0f1642`.
+
+### Implementation
+| Path | Role |
+|---|---|
+| `backend/persistence/pinned_capture.py` | Pin metadata, Stage A/B capture, LE density bytes, DENTSNP1 export-from-capture |
+| `backend/persistence/stone_service.py` | `StrikeService.capture_pinned_state` wrapper |
+| `backend/persistence/tests/test_pinned_capture.py` | Genuine PostgreSQL capture / concurrency / identity tests |
+| `backend/persistence/__init__.py` | Exports |
+
+### Structure
+- **Stage A `CapturedPhysicalState`:** immutable `density_le` (`bytes`, LE uint32×`GRID_N`) + scalars + exact-P event-chain digest + asset/hardness/engine IDs; no fingerprint yet.
+- **Stage B `PinnedStoneCapture`:** Stage A fields + physical fingerprint computed **after** releasing locks.
+- Density is never an `array('I')` alias of live state.
+
+### Exact-P event-chain
+- Tip `P`: `stones.event_chain_digest`.
+- Historical `P≥1`: `strike_events.event_chain_digest` where `seq=P` (never tip digest).
+- `P=0`: genesis digest construction.
+
+### Lock rule
+**Never wait on PostgreSQL stone-row locks while holding `transition_lock`.**  
+Order: read pin metadata (PG) → release → short transition lock for live copy **or** private `reconstruct_to_seq` without transition lock → fingerprint/export outside locks.
+
+### Acceptance tests (measured)
+- Focused: `pytest persistence/tests/test_pinned_capture.py -q` → **21 passed** (Gate 2.2.3 baseline).
+- Full persistence on fresh DB `dent_stage223_clean`: **72 passed**.
+- Density buffer: **1 492 992 bytes** (`GRID_N * 4`).
+- Public committed-strike p95 &lt; 15 ms: **not claimed**.
+
+### Explicitly not in Gate 2.2.3
+Workers, object storage, upload, metadata CAS publish, `last_verified_*` publication, recovery/fallback, retention, production scheduler/API/Railway, asset freeze, latency remediation. Gates **2.2.4–2.2.8** remain unimplemented.
+
+---
+
+## 8.1 Gate 2.2.3.1 — immutable capture integrity hardening + performance verification
+
+**Status:** Implemented on the same uncommitted working tree (preserves Gate 2.2.3). HEAD remains `e0f1642`.
+
+### Integrity hardening (Stage B)
+Stage B (`verify_captured_physical_state` → `finalize_pinned_capture`) independently verifies the physical state represented by immutable `CapturedPhysicalState.density_le` **after** `transition_lock` release:
+
+1. Density byte length `GRID_N * 4` and LE uint32 decode.
+2. Every density value ≤ `DENS_MAX_DFIX`.
+3. Recomputed mass / occupied / ISO counts match Stage A scalars.
+4. Euclidean identity, material conservation, life bounds.
+5. Ordinary + terminal accounting via conservation equation.
+6. Completion rules (empty mass/cells and `life_spent == L0` when completed).
+7. Topology via a **private** `StoneState` built from captured density + dummy hardness (never installed in shared cache), reusing Stage 1 `_assert_state_invariants` / `connectivity_counts`:
+   - Non-completed: `C_iso == 1` and `C_nz == 1`.
+   - Completed: Stage 1 empty/completed rules only (no forced connectivity).
+8. Physical fingerprint computed from the exact captured density bytes (empty completed → `sha256(b"")`).
+
+Any failed check raises `CaptureError`; callers never receive a partially trusted `PinnedStoneCapture`.
+
+### Lock discipline (unchanged, instrumented)
+- Transition-lock hold: live density encode + scalar Stage A construction only.
+- Stage B verification, fingerprint, and DENTSNP1 export: fully outside the lock (deterministic instrumentation tests).
+
+### Performance measurements
+`CaptureTimings` now records `stage_b_verify_s` and `total_elapsed_s` in addition to lock wait/hold, density encode, fingerprint, and export.
+
+Measured on disposable PG `dent_audit_223` / host Windows 11, Python 3.12.10, 8 CPUs, Cython available (`dent_py312_venv`), warmup 10 + **200** measured tip captures (`use_fast_core=False` for deterministic Python path in Stage B timing; Cython still present in the environment):
+
+| Measurement | n | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| Transition-lock wait | 200 | 0.015 ms | 0.020 ms | 0.022 ms |
+| Transition-lock hold | 200 | 0.817 ms | 1.213 ms | 1.660 ms |
+| Density copy/LE encode | 200 | 0.756 ms | 1.134 ms | 1.557 ms |
+| Stage B invariant verification | 200 | 500.2 ms | 958.2 ms | 1111.5 ms |
+| Physical fingerprint | 200 | 86.6 ms | 168.0 ms | 206.9 ms |
+| DENTSNP1 export/compression | 200 | 79.5 ms | 140.1 ms | 181.3 ms |
+| Full capture elapsed | 200 | 685.6 ms | 1265.3 ms | 1484.7 ms |
+| Additional memory / capture | — | **1 492 992 bytes** (`density_le` = `GRID_N*4`; estimate) | | |
+
+Strike impact (n=60 each; **not** a &lt;15 ms launch claim):
+
+| Mode | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| Baseline strikes (no capture) | 5.87 ms | 23.57 ms | 25.72 ms |
+| Strikes with interleaved capture | 5.75 ms | 18.60 ms | 19.00 ms |
+
+Interpretation: transition-lock hold stays at copy/encode scale (~1 ms p95). Stage B topology/invariant verification, fingerprint, and export are fully outside the lock and dominate wall time. Interleaved capture did not show a clear strike-p95 regression in this sample; public committed-strike p95 **&lt; 15 ms** remains unmet.
+
+### Regression (Gate 2.2.3.1 working tree)
+- `pytest persistence/tests/test_pinned_capture.py -q` → **43 passed** (~248 s) on `dent_audit_223`.
+- `pytest persistence/tests -q` → **94 passed** (~771 s) on reset disposable `dent_stage223_clean`.
+- `pytest physics/tests -q` → **98 passed** (~311 s).
+
+### Explicitly still not in Gate 2.2.3.1
+Gates **2.2.4–2.2.8**: snapshot workers, object storage, upload/publication, CAS / `last_verified_*`, recovery, retention/cleanup, production scheduling/API, Railway, asset freeze, launch-latency remediation.

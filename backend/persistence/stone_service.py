@@ -688,6 +688,28 @@ class StrikeService:
         with self.connection() as conn:
             return ensure_next_partition(conn, tip_seq=tip_seq)
 
+    def capture_pinned_state(
+        self,
+        stone_id: uuid.UUID,
+        *,
+        target_seq: int | None = None,
+        use_fast_core: bool = True,
+        timings=None,
+    ):
+        """Gate 2.2.3: immutable pinned capture at tip or exact historical P."""
+        from .pinned_capture import CaptureTimings, capture_pinned_state
+
+        return capture_pinned_state(
+            dsn=self.dsn,
+            stone_id=stone_id,
+            asset=self.asset,
+            cache=self.cache,
+            target_seq=target_seq,
+            expected_engine_version=PHYSICS_ENGINE_VERSION,
+            use_fast_core=use_fast_core,
+            timings=timings if timings is not None else CaptureTimings(),
+        )
+
     def _apply_after_commit(self, stone_id: uuid.UUID, proposal) -> None:
         """Version-fenced local apply; never re-executes a committed strike as new work."""
         with self.cache.transition_lock(stone_id):
