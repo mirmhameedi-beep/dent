@@ -1043,6 +1043,8 @@ class StoneState:
             raise ValueError(f"Unsupported snapshot magic/version: {magic!r}/{version}")
         if L != GRID_L or dfix != DFIX:
             raise ValueError(f"Snapshot grid mismatch: L={L}, dfix={dfix}")
+        if completed_u8 not in (0, 1):
+            raise ValueError(f"Invalid completed flag: {completed_u8}")
         if len(blob) != hdr_size + compressed_len:
             raise ValueError("Snapshot byte length mismatch")
 
@@ -1075,7 +1077,7 @@ class StoneState:
             action_count=action_count,
             consumed_ordinary=consumed_ordinary,
             terminal_disposal=terminal_disposal,
-            completed=bool(completed_u8),
+            completed=completed_u8 == 1,
             state_version=state_version,
             verify_invariants=verify_invariants,
             use_fast_core=use_fast_core,
