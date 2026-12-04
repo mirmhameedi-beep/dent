@@ -124,8 +124,8 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.0** | Architecture freeze (this document) | **Complete** |
 | **2.2.1** | Schema + durable reconciler + coalescing + PG tests | **Complete** (`0a04f7b`) |
 | **2.2.2** | DENTSNP1 golden equivalence + completed-flag validation | **Complete** (`e0f1642`) |
-| **2.2.3** | Immutable pinned capture | **Implemented — uncommitted, awaiting founder review** |
-| **2.2.4** | Object storage interface | Not authorised |
+| **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
+| **2.2.4** | Object storage interface | **Complete** (this commit) |
 | **2.2.5** | Verify + CAS publish | Not authorised |
 | **2.2.6** | Recovery + older-snapshot fallback | Not authorised |
 | **2.2.7** | Retention + backlog | Not authorised |
@@ -236,7 +236,7 @@ Order: read pin metadata (PG) → release → short transition lock for live cop
 - Public committed-strike p95 &lt; 15 ms: **not claimed**.
 
 ### Explicitly not in Gate 2.2.3
-Workers, object storage, upload, metadata CAS publish, `last_verified_*` publication, recovery/fallback, retention, production scheduler/API/Railway, asset freeze, latency remediation. Gates **2.2.4–2.2.8** remain unimplemented.
+Workers, object storage, upload, metadata CAS publish, `last_verified_*` publication, recovery/fallback, retention, production scheduler/API/Railway, asset freeze, latency remediation. Gates **2.2.4–2.2.8** were out of scope for this gate (Gate **2.2.4** is documented in §9).
 
 ---
 
@@ -295,4 +295,49 @@ Interpretation: transition-lock hold stays at copy/encode scale (~1 ms p95). Sta
 - `pytest physics/tests -q` → **98 passed** (~311 s).
 
 ### Explicitly still not in Gate 2.2.3.1
-Gates **2.2.4–2.2.8**: snapshot workers, object storage, upload/publication, CAS / `last_verified_*`, recovery, retention/cleanup, production scheduling/API, Railway, asset freeze, launch-latency remediation.
+Out of scope for this gate: snapshot workers, object storage (see Gate **2.2.4** / §9), upload/publication, CAS / `last_verified_*`, recovery, retention/cleanup, production scheduling/API, Railway, asset freeze, launch-latency remediation. Gates **2.2.5–2.2.8** remain incomplete.
+
+---
+
+## 9. Gate 2.2.4 — storage interface and immutable snapshot objects
+
+**Status:** **Complete** against baseline `239be717` (local commit on `implementation/stage1-physics-core`).
+
+### Responsibilities
+| Path | Role |
+|---|---|
+| `backend/persistence/object_storage.py` | Provider-independent contract: keys, immutable metadata, create-if-absent API, typed errors, atomicity requirements for adapters |
+| `backend/persistence/object_storage_memory.py` | **Test-only** in-memory adapter (volatile, not durable, not a production provider) |
+| `backend/persistence/tests/test_object_storage.py` | Deterministic contract tests (no cloud credentials) |
+| `backend/persistence/__init__.py` | Exports |
+
+Storage handles **immutable byte objects + metadata** only. Pinned capture / DENTSNP1 export remain Gate 2.2.3. Writing an object does **not** publish a verified snapshot or advance `last_verified_*` / CAS pointers.
+
+### Immutable-object semantics
+- **Create-only:** `ObjectStorage.put_if_absent` — no overwrite API.
+- **Idempotent retry:** identical payload + identical canonical metadata → success with `created=False`.
+- **Conflict:** same key with different bytes or metadata → `ImmutableObjectConflictError`; never silent replace.
+- **Atomic visibility:** adapters must not expose a key until payload + metadata are complete (memory adapter stages privately then publishes under lock).
+- **Integrity:** record `content_sha256` (exact stored bytes) + `size_bytes` + content type / format identity; `get` re-verifies hash and size. This is **object-byte** integrity only — full DENTSNP1 semantic verification is Gate **2.2.5**.
+
+### Object-key convention
+```
+dent/v1/stones/{stone_id}/snapshots/seq_{P}_sv_{P}/DENTSNP1_v{format_version}.bin
+```
+- One immutable artifact per `(stone_id, seq=state_version, format_version)`.
+- Not a mutable "latest" location.
+- Key must match metadata identity fields or the put is rejected.
+
+### Content type
+`application/vnd.dent.snapshot.dentsnp1` (`DENTSNP1` magic, format version 1).
+
+### Test adapter limitations
+`InMemoryObjectStorage` is process-local and non-durable. It exists solely to prove the interface contract. Production provider selection remains an **unresolved founder decision**.
+
+### Verification (Gate 2.2.4 working tree)
+- `pytest persistence/tests/test_object_storage.py -q` → **17 passed**.
+- `pytest persistence/tests -q` on disposable `dent_stage223_clean` → **111 passed**.
+- Physics suite not re-run (no physics/DENTSNP1 format changes in this gate).
+
+### Remaining later gates
+Gates **2.2.5–2.2.8** remain incomplete: artifact verification + CAS publish, recovery/fallback, retention/cleanup, fault inject / perf qualification, production provider adapter, workers, Railway/API/asset freeze, and the unmet &lt;15 ms strike p95 launch gate.

@@ -1,0 +1,154 @@
+"""In-memory ObjectStorage adapter for Gate 2.2.4 contract tests.
+
+NOT production-grade durable object storage.
+NOT a substitute for a future cloud / durable provider adapter.
+Data is process-local, volatile, and single-process only.
+"""
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .object_storage import (
+    ImmutableObjectMetadata,
+    ObjectIntegrityError,
+    ObjectNotFoundError,
+    ObjectStorage,
+    ObjectStorageFailureError,
+    RetrievedObject,
+    StoredObjectRef,
+    prepare_create,
+    resolve_put_if_absent,
+    sha256_hex,
+    validate_object_key,
+)
+
+
+@dataclass
+class _CompleteObject:
+    payload: bytes
+    metadata: ImmutableObjectMetadata
+
+
+class InMemoryObjectStorage(ObjectStorage):
+    """Test-only immutable object store with create-if-absent semantics.
+
+    Atomicity model
+    ---------------
+    Payload + metadata are assembled privately. The final key is published
+    with a single dict assignment under a lock. Incomplete writes are never
+    inserted into the visible map. A ``before_commit`` hook (test only) runs
+    after staging and before publish so readers can observe that the key is
+    still absent.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._objects: dict[str, _CompleteObject] = {}
+        self._forced_failure: BaseException | None = None
+        self.before_commit: Callable[["InMemoryObjectStorage", str], None] | None = None
+
+    def force_failure(self, exc: BaseException | None) -> None:
+        """Arm / clear a synthetic storage failure for the next mutating/read op."""
+        self._forced_failure = exc
+
+    def _raise_if_forced(self) -> None:
+        if self._forced_failure is not None:
+            exc = self._forced_failure
+            self._forced_failure = None
+            if isinstance(exc, ObjectStorageFailureError):
+                raise exc
+            raise ObjectStorageFailureError(str(exc)) from exc
+
+    def put_if_absent(
+        self,
+        key: str,
+        payload: bytes,
+        metadata: ImmutableObjectMetadata,
+    ) -> StoredObjectRef:
+        prepare_create(key, payload, metadata)
+        stored_payload = bytes(payload)
+        staged = _CompleteObject(payload=stored_payload, metadata=metadata)
+
+        with self._lock:
+            self._raise_if_forced()
+            existing = self._objects.get(key)
+            if existing is not None:
+                resolved = resolve_put_if_absent(
+                    key=key,
+                    payload=stored_payload,
+                    metadata=metadata,
+                    existing=None,
+                    existing_entry=(existing.payload, existing.metadata),
+                )
+                assert resolved is not None
+                return resolved
+
+        # Staged but not published — visible map must not contain ``key``.
+        if self.before_commit is not None:
+            self.before_commit(self, key)
+
+        with self._lock:
+            self._raise_if_forced()
+            existing = self._objects.get(key)
+            if existing is not None:
+                resolved = resolve_put_if_absent(
+                    key=key,
+                    payload=stored_payload,
+                    metadata=metadata,
+                    existing=None,
+                    existing_entry=(existing.payload, existing.metadata),
+                )
+                assert resolved is not None
+                return resolved
+            # Atomic publish of a complete object only.
+            self._objects[key] = staged
+            return StoredObjectRef(key=key, metadata=metadata, created=True)
+
+    def get(self, key: str) -> RetrievedObject:
+        validate_object_key(key)
+        with self._lock:
+            self._raise_if_forced()
+            obj = self._objects.get(key)
+            if obj is None:
+                raise ObjectNotFoundError(f"object not found: {key}")
+            payload = obj.payload
+            metadata = obj.metadata
+
+        if len(payload) != metadata.size_bytes:
+            raise ObjectIntegrityError(
+                f"size mismatch for {key}: stored={len(payload)} "
+                f"meta={metadata.size_bytes}"
+            )
+        digest = sha256_hex(payload)
+        if digest != metadata.content_sha256:
+            raise ObjectIntegrityError(
+                f"SHA-256 mismatch for {key}: stored={digest} "
+                f"meta={metadata.content_sha256}"
+            )
+        return RetrievedObject(key=key, payload=payload, metadata=metadata)
+
+    def head(self, key: str) -> ImmutableObjectMetadata:
+        validate_object_key(key)
+        with self._lock:
+            self._raise_if_forced()
+            obj = self._objects.get(key)
+            if obj is None:
+                raise ObjectNotFoundError(f"object not found: {key}")
+            return obj.metadata
+
+    def exists(self, key: str) -> bool:
+        validate_object_key(key)
+        with self._lock:
+            return key in self._objects
+
+    def _corrupt_payload_for_tests(self, key: str, new_payload: bytes) -> None:
+        """Mutate stored bytes without updating metadata (test-only corruption)."""
+        with self._lock:
+            obj = self._objects.get(key)
+            if obj is None:
+                raise ObjectNotFoundError(f"object not found: {key}")
+            self._objects[key] = _CompleteObject(
+                payload=bytes(new_payload), metadata=obj.metadata
+            )
