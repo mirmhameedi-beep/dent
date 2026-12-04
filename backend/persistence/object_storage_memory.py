@@ -152,3 +152,8 @@ class InMemoryObjectStorage(ObjectStorage):
             self._objects[key] = _CompleteObject(
                 payload=bytes(new_payload), metadata=obj.metadata
             )
+
+    def _delete_for_tests(self, key: str) -> None:
+        """Remove a published object (test-only missing-object simulation)."""
+        with self._lock:
+            self._objects.pop(key, None)

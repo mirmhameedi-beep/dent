@@ -127,9 +127,9 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (this commit) |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
-| **2.2.6** | Recovery + older-snapshot fallback | Not authorised |
-| **2.2.7** | Retention + backlog | Not authorised |
-| **2.2.8** | Fault inject + perf | Not authorised |
+| **2.2.6** | Recovery + older-snapshot fallback | **Complete** (this working tree) |
+| **2.2.7** | Retention + backlog | Not authorised / incomplete |
+| **2.2.8** | Fault inject + perf | Not authorised / incomplete |
 
 ---
 
@@ -403,6 +403,74 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 - Concurrent conflicting same-sequence publication is not yet covered by a dedicated threaded test (sequential conflict is covered).
 - Full-pipeline PostgreSQL verification coverage is strongest for genesis and ordinary carved states.
 - Object-storage provider selection remains unresolved.
-- Gates **2.2.6–2.2.8** remain incomplete (recovery/fallback, retention, fault-inject/perf, production provider, workers, Railway/API).
+- Gate **2.2.6** recovery is documented in §11; Gates **2.2.7–2.2.8** remain incomplete (retention, fault-inject/perf, production provider, workers, Railway/API).
+- Public committed-strike p95 &lt; 15 ms remains unmet.
+- Canonical asset remains provisional (not production-frozen).
+
+---
+
+## 11. Gate 2.2.6 — Recovery and Fallback
+
+**Status:** Implemented in this working tree (not yet committed).
+**Module:** `backend/persistence/snapshot_recovery.py`
+**Replay helper:** `replay_events_after` in `backend/persistence/reconstruction.py`
+**Tests:** `backend/persistence/tests/test_snapshot_recovery.py`
+
+### Candidate selection
+- Eligible recovery bases are **published** `stone_snapshots` registry rows with a non-null `object_key`, ordered by descending `seq`.
+- Uploaded-but-unpublished storage objects are never candidates.
+- `stones.last_snapshot_id` / `last_snapshot_seq` is the authoritative latest publication pointer. Recovery validates that the pointer agrees with its referenced registry row and that the newest published seq matches the pointer when set.
+- `last_verified_*` is **never** used to locate snapshot objects.
+
+### Snapshot-based reconstruction
+For candidate sequence P and authoritative tip T:
+1. Retrieve the exact object via Gate 2.2.4 `ObjectStorage.get`.
+2. Run full Gate 2.2.5 `verify_stored_snapshot` (byte integrity, DENTSNP1 semantics, historical pin at P, private reconstruct-to-P cross-check).
+3. Confirm verified artifact identity against the `stone_snapshots` row.
+4. Load validated DENTSNP1 into a **private** `StoneState`.
+5. Replay accepted PostgreSQL events from P+1 through T via `replay_events_after` (same deterministic engine path as `reconstruct_to_seq`).
+6. Independently reconstruct the physical state; compute its physical fingerprint from that reconstructed state (there is **no** current-tip fingerprint column on `stones` to compare against).
+7. Check the reconstructed state against authoritative tip metadata that PostgreSQL actually stores: `seq` / `state_version`, event-chain digest, life/accounting, mass, occupancy / ISO occupancy, and completion.
+8. When install succeeds and `last_verified_at_seq` is behind T, advance the physical-fingerprint watermark using the reconstructed fingerprint. Do **not** treat watermark advancement as proof that a snapshot was published at T.
+
+### Fallback order and failure handling
+1. Newest eligible published snapshot.
+2. On a **permanent snapshot artifact** failure (missing object, byte-integrity, corrupt DENTSNP1, identity/metadata mismatch, etc.), skip that candidate and try the next older eligible published snapshot. Artifact failure alone does **not** quarantine the stone.
+3. Transient storage / connectivity failures are recorded and are **not** marked as permanent corruption; older candidates or genesis may still be attempted.
+4. When no snapshot base is usable, attempt full genesis replay (`reconstruct_to_seq` from canonical asset through T).
+5. A failure that indicates **authoritative history divergence** (event-chain / command-replay disagreement with PostgreSQL) is classified separately from ordinary bad-snapshot failures. Older candidates and genesis may still be attempted because the same history must be revalidated from each base; history divergence is **not** concealed by reporting a successful snapshot recovery when history cannot be verified.
+6. After eligible bases are exhausted, if no fully verified physical state can be established → **fail closed** (no cache install). Quarantine applies only under the **existing** reconstruction policy when authoritative history itself is inconsistent.
+
+### Cache installation and concurrency
+- All storage I/O, parsing, replay, and fingerprint work run **privately** outside `StoneCache.transition_lock`.
+- Final install: short transaction `SELECT … FOR UPDATE` on `stones`, tip recheck, optional private extend if tip advanced, then `transition_lock` (same order as the strike path — **no lock inversion**).
+- Install only when recovered `seq` / `state_version` match the locked tip and accounting/digest match.
+- Concurrent recoveries cannot regress a newer cache entry.
+- Failure before successful install leaves the existing cache unchanged.
+- `pre_install_hook` (tests only) exercises concurrent tip advancement.
+
+### Fingerprint watermark vs snapshot pointer
+- Successful recovery **does not** move `last_snapshot_id` / `last_snapshot_seq` and does **not** insert a manufactured `stone_snapshots` row.
+- After verified recovery to tip T, recovery may monotonically advance `last_verified_*` when `last_verified_at_seq < T` (CAS-style conditional update under the install transaction).
+- A higher fingerprint watermark does **not** imply a snapshot was published at that sequence.
+
+### Lock ordering
+1. Private reconstruct (no locks).
+2. `BEGIN` → `stones … FOR UPDATE`.
+3. Tip recheck / optional rollback + private extend.
+4. `transition_lock` → cache install + optional watermark update → `COMMIT`.
+
+### Test coverage and results (Gate 2.2.6 / 2.2.6.1 working tree)
+- Focused (Gate 2.2.6.1): `pytest persistence/tests/test_snapshot_recovery.py -q` → **29 passed** on disposable `dent_stage2261_accept` (adds unpublished-object exclusion, pointer-inconsistency fail-closed, FOR UPDATE≺transition_lock instrumentation, cache anti-regression).
+- Full persistence (Gate 2.2.6 baseline): `pytest persistence/tests -q` → **164 passed** (~959 s) on fresh disposable `dent_stage226_recovery`.
+- DENTSNP1 golden: `pytest physics/tests/test_dentsnp1_golden_equivalence.py -q` → **36 passed**.
+- Covers genesis / ordinary / tail / mixed reject / fallback (invalid, missing, byte-integrity, multi-invalid, all-unusable→genesis) / transient classification / tip-ahead accounting / cache failure isolation / concurrent strike extend / concurrent recovery / no transition-lock during storage get / install FOR UPDATE before transition_lock / unpublished storage object exclusion / pointer inconsistency fail-closed / cache anti-regression / pointer preservation / watermark advance & non-regression / no manufactured snapshot row.
+
+### Remaining limitations
+- Online carve-to-completion inside Gate 2.2.6 PG tests is not exercised end-to-end (completed DENTSNP1 fixture load is covered; live tip `completed` flag is asserted against PostgreSQL).
+- Process-local `transition_lock` / `StoneCache` are not global multi-process coordination; PostgreSQL tip + `FOR UPDATE` remain the cross-process authority.
+- No background recovery worker or HTTP surface (out of scope).
+- Production object-storage provider still unresolved.
+- Gates **2.2.7** and **2.2.8** remain incomplete.
 - Public committed-strike p95 &lt; 15 ms remains unmet.
 - Canonical asset remains provisional (not production-frozen).

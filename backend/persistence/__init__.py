@@ -45,7 +45,17 @@ from .pinned_capture import (
     revalidate_pinned_capture,
     verify_captured_physical_state,
 )
-from .reconstruction import ReconstructionError, reconstruct_to_seq
+from .reconstruction import ReconstructionError, reconstruct_to_seq, replay_events_after
+from .snapshot_recovery import (
+    CandidateAttempt,
+    RecoveryError,
+    RecoveryHistoryIntegrityError,
+    RecoveryOutcome,
+    RecoveryResult,
+    RecoverySource,
+    SnapshotCandidate,
+    recover_stone_state,
+)
 from .snapshot_publish import (
     PublishResult,
     PublishStatus,
@@ -105,12 +115,19 @@ __all__ = [
     "PublishResult",
     "PublishStatus",
     "ReconcileResult",
+    "CandidateAttempt",
     "ReconstructionError",
+    "RecoveryError",
+    "RecoveryHistoryIntegrityError",
+    "RecoveryOutcome",
+    "RecoveryResult",
+    "RecoverySource",
     "RetrievedObject",
     "STRIKE_THRESHOLD",
     "TIME_THRESHOLD",
     "ThresholdEvaluation",
     "SnapshotArtifactError",
+    "SnapshotCandidate",
     "SnapshotByteIntegrityError",
     "SnapshotIdentityMismatchError",
     "SnapshotMetadataMismatchError",
@@ -145,6 +162,8 @@ __all__ = [
     "reconcile_stone",
     "reconcile_stone_transactional",
     "reconstruct_to_seq",
+    "recover_stone_state",
+    "replay_events_after",
     "revalidate_pinned_capture",
     "snapshot_object_key",
     "verify_and_publish_snapshot",

@@ -86,67 +86,32 @@ class ReconstructionResult:
     tip_physical_fingerprint_version: int | None
 
 
-def reconstruct_to_seq(
-    conn: psycopg.Connection,
+_EVENT_SELECT = """
+    SELECT seq, client_strike_uuid, principal_id, engine_version,
+           asset_binary_sha256, hardness_lut_sha256,
+           base_state_version, next_state_version,
+           origin_x_fix, origin_y_fix, origin_z_fix,
+           dir_x_fix, dir_y_fix, dir_z_fix,
+           k_req, k_eff, allowance_dfix, removed_dfix,
+           ordinary_removed_dfix, terminal_disposal_dfix,
+           life_spent_after, action_count_after, mass_after_dfix,
+           completed_after, reason, cell_deltas, detached_swept_p,
+           event_chain_digest
+    FROM strike_events
+    WHERE stone_id = %s AND seq > %s AND seq <= %s
+    ORDER BY seq ASC
+"""
+
+
+def _apply_event_rows(
     *,
     stone_id: uuid.UUID,
-    asset: LoadedStoneAsset,
-    target_seq: int,
-    expected_engine_version: str = PHYSICS_ENGINE_VERSION,
-    asset_binary_sha256: str | None = None,
-    hardness_sha256: str | None = None,
-    compute_tip_fingerprint: bool = False,
-) -> ReconstructionResult:
-    """Replay accepted commands through Stage 1 physics up to target_seq inclusive.
-
-    target_seq == 0 → genesis state only.
-    """
-    if target_seq < 0:
-        raise ValueError("target_seq must be >= 0")
-
-    asset_bin = asset_binary_sha256 or asset.binary_file_sha256
-    hard_sha = hardness_sha256 or hardness_lut_sha256(asset)
-    state = new_stone_state_from_asset(asset)
-    tip_digest = genesis_digest_hex(
-        stone_id=stone_id,
-        asset_binary_sha256=asset_bin,
-        hardness_lut_sha256=hard_sha,
-        asset_physical_fingerprint=asset.physical_fingerprint,
-        engine_version_at_create=expected_engine_version,
-    )
-
-    if target_seq == 0:
-        tip_fp = tip_ver = None
-        if compute_tip_fingerprint:
-            tip_fp, tip_ver = state.physical_fingerprint_with_version()
-        return ReconstructionResult(state, tip_digest, tip_fp, tip_ver)
-
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT seq, client_strike_uuid, principal_id, engine_version,
-                   asset_binary_sha256, hardness_lut_sha256,
-                   base_state_version, next_state_version,
-                   origin_x_fix, origin_y_fix, origin_z_fix,
-                   dir_x_fix, dir_y_fix, dir_z_fix,
-                   k_req, k_eff, allowance_dfix, removed_dfix,
-                   ordinary_removed_dfix, terminal_disposal_dfix,
-                   life_spent_after, action_count_after, mass_after_dfix,
-                   completed_after, reason, cell_deltas, detached_swept_p,
-                   event_chain_digest
-            FROM strike_events
-            WHERE stone_id = %s AND seq > 0 AND seq <= %s
-            ORDER BY seq ASC
-            """,
-            (stone_id, target_seq),
-        )
-        rows = cur.fetchall()
-
-    if len(rows) != target_seq:
-        raise ReconstructionError(
-            f"missing events: got {len(rows)} rows, want {target_seq}"
-        )
-
+    state: StoneState,
+    tip_digest: str,
+    rows: list[Any],
+    expected_engine_version: str,
+) -> str:
+    """Mutate ``state`` by replaying authoritative event rows; return tip digest."""
     for row in rows:
         seq = int(_row_get(row, "seq", 0))
         engine_version = str(_row_get(row, "engine_version", 3))
@@ -183,7 +148,6 @@ def reconstruct_to_seq(
                 f"command replay rejected at seq={seq}: {prop.reason}/{prop.detail}"
             )
 
-        # Compare accounting / physical-change records
         checks = [
             (prop.k_req, k_req, "k_req"),
             (prop.k_eff, int(_row_get(row, "k_eff", 15)), "k_eff"),
@@ -230,7 +194,6 @@ def reconstruct_to_seq(
             None if persisted_detached is None else bytes(persisted_detached)
         )
         if detached_blob != persisted_detached_b:
-            # NULL and empty payload both mean no detached indices in ENC_V1
             if not (
                 (detached_blob in (None, b""))
                 and (persisted_detached_b in (None, b""))
@@ -281,6 +244,55 @@ def reconstruct_to_seq(
             raise ReconstructionError(
                 f"state_version desync after apply: {state.state_version} != {seq}"
             )
+    return tip_digest
+
+
+def replay_events_after(
+    conn: psycopg.Connection,
+    *,
+    stone_id: uuid.UUID,
+    state: StoneState,
+    baseline_event_chain_digest: str,
+    target_seq: int,
+    expected_engine_version: str = PHYSICS_ENGINE_VERSION,
+    compute_tip_fingerprint: bool = False,
+) -> ReconstructionResult:
+    """Replay accepted events from ``state.state_version + 1`` through ``target_seq``.
+
+    ``state`` is mutated in place and must already match authoritative history at
+    its current ``state_version`` (snapshot load or prior reconstruction).
+    """
+    baseline_seq = int(state.state_version)
+    if target_seq < baseline_seq:
+        raise ValueError(
+            f"target_seq ({target_seq}) < baseline state_version ({baseline_seq})"
+        )
+    if target_seq == baseline_seq:
+        tip_fp = tip_ver = None
+        if compute_tip_fingerprint:
+            tip_fp, tip_ver = state.physical_fingerprint_with_version()
+        return ReconstructionResult(
+            state, baseline_event_chain_digest, tip_fp, tip_ver
+        )
+
+    expected_rows = target_seq - baseline_seq
+    with conn.cursor() as cur:
+        cur.execute(_EVENT_SELECT, (stone_id, baseline_seq, target_seq))
+        rows = cur.fetchall()
+
+    if len(rows) != expected_rows:
+        raise ReconstructionError(
+            f"missing events after seq={baseline_seq}: "
+            f"got {len(rows)} rows, want {expected_rows}"
+        )
+
+    tip_digest = _apply_event_rows(
+        stone_id=stone_id,
+        state=state,
+        tip_digest=baseline_event_chain_digest,
+        rows=rows,
+        expected_engine_version=expected_engine_version,
+    )
 
     if state.state_version != target_seq:
         raise ReconstructionError(
@@ -291,3 +303,43 @@ def reconstruct_to_seq(
     if compute_tip_fingerprint:
         tip_fp, tip_ver = state.physical_fingerprint_with_version()
     return ReconstructionResult(state, tip_digest, tip_fp, tip_ver)
+
+
+def reconstruct_to_seq(
+    conn: psycopg.Connection,
+    *,
+    stone_id: uuid.UUID,
+    asset: LoadedStoneAsset,
+    target_seq: int,
+    expected_engine_version: str = PHYSICS_ENGINE_VERSION,
+    asset_binary_sha256: str | None = None,
+    hardness_sha256: str | None = None,
+    compute_tip_fingerprint: bool = False,
+) -> ReconstructionResult:
+    """Replay accepted commands through Stage 1 physics up to target_seq inclusive.
+
+    target_seq == 0 → genesis state only.
+    """
+    if target_seq < 0:
+        raise ValueError("target_seq must be >= 0")
+
+    asset_bin = asset_binary_sha256 or asset.binary_file_sha256
+    hard_sha = hardness_sha256 or hardness_lut_sha256(asset)
+    state = new_stone_state_from_asset(asset)
+    tip_digest = genesis_digest_hex(
+        stone_id=stone_id,
+        asset_binary_sha256=asset_bin,
+        hardness_lut_sha256=hard_sha,
+        asset_physical_fingerprint=asset.physical_fingerprint,
+        engine_version_at_create=expected_engine_version,
+    )
+
+    return replay_events_after(
+        conn,
+        stone_id=stone_id,
+        state=state,
+        baseline_event_chain_digest=tip_digest,
+        target_seq=target_seq,
+        expected_engine_version=expected_engine_version,
+        compute_tip_fingerprint=compute_tip_fingerprint,
+    )
