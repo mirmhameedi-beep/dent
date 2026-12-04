@@ -126,7 +126,7 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.2** | DENTSNP1 golden equivalence + completed-flag validation | **Complete** (`e0f1642`) |
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (this commit) |
-| **2.2.5** | Verify + CAS publish | Not authorised |
+| **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
 | **2.2.6** | Recovery + older-snapshot fallback | Not authorised |
 | **2.2.7** | Retention + backlog | Not authorised |
 | **2.2.8** | Fault inject + perf | Not authorised |
@@ -295,7 +295,7 @@ Interpretation: transition-lock hold stays at copy/encode scale (~1 ms p95). Sta
 - `pytest physics/tests -q` → **98 passed** (~311 s).
 
 ### Explicitly still not in Gate 2.2.3.1
-Out of scope for this gate: snapshot workers, object storage (see Gate **2.2.4** / §9), upload/publication, CAS / `last_verified_*`, recovery, retention/cleanup, production scheduling/API, Railway, asset freeze, launch-latency remediation. Gates **2.2.5–2.2.8** remain incomplete.
+Out of scope for this gate: snapshot workers, object storage (see Gate **2.2.4** / §9), upload/publication, CAS / `last_verified_*` (see Gate **2.2.5** / §10), recovery, retention/cleanup, production scheduling/API, Railway, asset freeze, launch-latency remediation.
 
 ---
 
@@ -339,5 +339,70 @@ dent/v1/stones/{stone_id}/snapshots/seq_{P}_sv_{P}/DENTSNP1_v{format_version}.bi
 - `pytest persistence/tests -q` on disposable `dent_stage223_clean` → **111 passed**.
 - Physics suite not re-run (no physics/DENTSNP1 format changes in this gate).
 
-### Remaining later gates
-Gates **2.2.5–2.2.8** remain incomplete: artifact verification + CAS publish, recovery/fallback, retention/cleanup, fault inject / perf qualification, production provider adapter, workers, Railway/API/asset freeze, and the unmet &lt;15 ms strike p95 launch gate.
+### Remaining later gates (at Gate 2.2.4 close)
+At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **2.2.5** is documented in §10.
+
+---
+
+## 10. Gate 2.2.5 — snapshot verification and CAS publication
+
+**Status:** **Complete** against baseline `dd75e375` (local commit on `implementation/stage1-physics-core`).
+
+### Responsibilities
+| Path | Role |
+|---|---|
+| `backend/persistence/snapshot_publish.py` | Verify stored DENTSNP1 objects; monotonic CAS publish |
+| `backend/persistence/migrations/003_snapshot_verification_publish.sql` | Additive registry columns + invariants |
+| `backend/persistence/tests/test_snapshot_publish.py` | Verification + CAS concurrency tests |
+| `backend/persistence/__init__.py` | Exports |
+
+### Verification inputs / outputs
+- **In:** object key, expected `(stone_id, seq=state_version)`, canonical asset, `ObjectStorage`, DSN.
+- **Out:** `VerifiedSnapshotArtifact` or typed failure (`SnapshotObjectMissingError`, `SnapshotStorageTransientError`, `SnapshotByteIntegrityError`, `SnapshotArtifactError`, `SnapshotIdentityMismatchError`, `SnapshotMetadataMismatchError`).
+- Storage `get` supplies byte integrity; verifier additionally checks key/metadata identity.
+- DENTSNP1 semantics via `StoneState.from_snapshot(..., verify_invariants=True)`.
+- Historical pin metadata via `read_pin_metadata` at exact P (never tip digest).
+- Private `reconstruct_to_seq` cross-check; **no** shared-cache install; **no** `transition_lock`; **no** storage I/O inside the publish TX.
+
+### Authoritative snapshot publication pointer
+- `stones.last_snapshot_id` and `stones.last_snapshot_seq` identify the authoritative **latest verified, published snapshot**.
+- The referenced artifact is the corresponding row in `stone_snapshots` (object key, hashes, digests, accounting identity).
+- These fields advance only through the Gate 2.2.5 transactional CAS publication operation (`SELECT … FOR UPDATE`, then update iff `last_snapshot_seq IS NULL OR last_snapshot_seq < P`).
+- The published sequence **must never regress**.
+- Same-sequence identical publication is **idempotent**; same-sequence conflicting artifact identity is **rejected** (`SnapshotSameSeqConflictError`).
+- A valid older candidate after a newer publish is **superseded** (not invalid).
+
+### Physical-fingerprint verification watermark
+- `last_verified_physical_fingerprint`, `last_verified_at_seq`, and `last_verified_at_state_version` form a monotonic **physical-fingerprint verification watermark**.
+- This watermark is **not** a second snapshot publication pointer and must **not** be treated as interchangeable with `last_snapshot_*`.
+- It does **not** have to equal `last_snapshot_seq` in every lifecycle state.
+- On Gate 2.2.5 publication, the watermark advances only when its existing verified sequence is **behind** candidate P (`last_verified_at_seq < P`); otherwise it is left unchanged.
+- Genesis may have physical state verified at sequence 0 (bootstrap sets `last_verified_*` to the genesis fingerprint) while `last_snapshot_id` / `last_snapshot_seq` remain **NULL** (no verified snapshot published yet).
+- Future recovery or cold-start verification (Gate **2.2.6**) may advance the fingerprint watermark at the recovered tip **without** publishing a new snapshot. A higher fingerprint watermark therefore does **not** imply that a snapshot at that sequence has been published.
+
+### Consistency requirements
+- Snapshot pointer and fingerprint watermark have **distinct meanings** and separate invariants; each logical record must be updated only under its own transaction-safe rules.
+- Scheduling baseline advances together with successful `last_snapshot_*` publication (not merely because the fingerprint watermark moved).
+- Failed verification never updates the publication pointer, fingerprint watermark, or scheduling baseline.
+
+### CAS publication (summary)
+- `SELECT ... FOR UPDATE` on `stones`.
+- No object-storage I/O inside the publication transaction.
+- On success: insert/confirm `stone_snapshots` registry row; CAS-advance `last_snapshot_*`; advance scheduling baseline; conditionally advance `last_verified_*` as above.
+
+### Schema (003)
+- `stone_snapshots.object_key`, `content_type`; `payload` nullable with payload-or-object check; `seq = state_version`.
+- `stones.last_verified_at_seq = last_verified_at_state_version`.
+
+### Verification (Gate 2.2.5 working tree)
+- `pytest persistence/tests/test_snapshot_publish.py -q` → **27 passed**.
+- `pytest persistence/tests -q` on disposable `dent_stage223_clean` → **138 passed**.
+- `pytest physics/tests/test_dentsnp1_golden_equivalence.py -q` → **36 passed**.
+
+### Remaining limitations / non-blocking findings
+- Concurrent conflicting same-sequence publication is not yet covered by a dedicated threaded test (sequential conflict is covered).
+- Full-pipeline PostgreSQL verification coverage is strongest for genesis and ordinary carved states.
+- Object-storage provider selection remains unresolved.
+- Gates **2.2.6–2.2.8** remain incomplete (recovery/fallback, retention, fault-inject/perf, production provider, workers, Railway/API).
+- Public committed-strike p95 &lt; 15 ms remains unmet.
+- Canonical asset remains provisional (not production-frozen).
