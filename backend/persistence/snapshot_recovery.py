@@ -85,6 +85,10 @@ class RecoveryDatabaseError(RecoveryError):
     """PostgreSQL connectivity or transaction failure."""
 
 
+class RecoveryProcessInterrupt(RecoveryError):
+    """Test-only simulated process interruption during private reconstruct/replay."""
+
+
 @dataclass(frozen=True, slots=True)
 class SnapshotCandidate:
     snapshot_id: uuid.UUID
@@ -335,6 +339,7 @@ def _reconstruct_from_candidate(
     tip_seq: int,
     expected_engine_version: str,
     use_fast_core: bool,
+    mid_replay_hook: Callable[[], None] | None = None,
 ) -> _PrivateReconstruction:
     if candidate.seq > tip_seq:
         raise RecoveryHistoryIntegrityError(
@@ -380,6 +385,7 @@ def _reconstruct_from_candidate(
             target_seq=tip_seq,
             expected_engine_version=expected_engine_version,
             compute_tip_fingerprint=True,
+            mid_replay_hook=mid_replay_hook,
         )
 
     assert result.tip_physical_fingerprint is not None
@@ -583,6 +589,7 @@ def recover_stone_state(
     quarantine_on_history_failure: bool = True,
     pre_install_hook: Callable[[], None] | None = None,
     after_private_reconstruct_hook: Callable[[], None] | None = None,
+    mid_replay_hook: Callable[[], None] | None = None,
 ) -> RecoveryResult:
     """Recover authoritative physical state into ``cache`` for ``stone_id``.
 
@@ -649,7 +656,9 @@ def recover_stone_state(
                 tip_seq=original_tip_seq,
                 expected_engine_version=expected_engine_version,
                 use_fast_core=use_fast_core,
+                mid_replay_hook=mid_replay_hook,
             )
+            mid_replay_hook = None  # fire at most once across candidates
             private.fallback_required = tried_newer_failed
             attempts.append(
                 CandidateAttempt(
@@ -711,6 +720,8 @@ def recover_stone_state(
             only_transient = False
             tried_newer_failed = True
             continue
+        except RecoveryProcessInterrupt:
+            raise
         except Exception as exc:  # noqa: BLE001
             attempts.append(
                 CandidateAttempt(

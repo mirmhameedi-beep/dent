@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -256,11 +257,15 @@ def replay_events_after(
     target_seq: int,
     expected_engine_version: str = PHYSICS_ENGINE_VERSION,
     compute_tip_fingerprint: bool = False,
+    mid_replay_hook: Callable[[], None] | None = None,
 ) -> ReconstructionResult:
     """Replay accepted events from ``state.state_version + 1`` through ``target_seq``.
 
     ``state`` is mutated in place and must already match authoritative history at
     its current ``state_version`` (snapshot load or prior reconstruction).
+
+    ``mid_replay_hook`` is test-only coordination after events are loaded and
+    before they are applied. Default ``None`` is a no-op in production.
     """
     baseline_seq = int(state.state_version)
     if target_seq < baseline_seq:
@@ -285,6 +290,9 @@ def replay_events_after(
             f"missing events after seq={baseline_seq}: "
             f"got {len(rows)} rows, want {expected_rows}"
         )
+
+    if mid_replay_hook is not None:
+        mid_replay_hook()
 
     tip_digest = _apply_event_rows(
         stone_id=stone_id,

@@ -128,8 +128,8 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.4** | Object storage interface | **Complete** (this commit) |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
 | **2.2.6** | Recovery + older-snapshot fallback | **Complete** (`c56d2ed`) |
-| **2.2.7** | Retention + cleanup | **Complete** (this working tree) |
-| **2.2.8** | Fault inject + perf | Not authorised / incomplete |
+| **2.2.7** | Retention + cleanup | **Complete** (`6f2d05b`) |
+| **2.2.8** | Fault inject + perf | **Conditionally complete** (correctness accepted; overall supported-tool launch p95 unmet) |
 
 ---
 
@@ -571,6 +571,165 @@ PostgreSQL behaviour established: both paths serialise on `SELECT … FOR UPDATE
 - No production cloud lifecycle adapter.
 - No background retention worker / cron.
 - Unregistered orphan object cleanup out of scope.
-- Gate **2.2.8** incomplete.
-- Public committed-strike p95 &lt; 15 ms unmet.
+- Gate **2.2.8** is documented in §13 (conditionally complete: persistence correctness accepted by independent review; overall supported-tool launch p95 unmet).
+- Public committed-strike p95 &lt; 15 ms remains unmet for all currently supported tools (`PERMITTED_TOOLS = (1, 100, 1000)`).
 - Canonical asset provisional.
+
+---
+
+## 13. Gate 2.2.8 — Failure Injection, Recovery Drills and Performance Qualification
+
+**Overall status:** **CONDITIONALLY COMPLETE** (correctness qualification recorded; overall supported-tool launch p95 unmet).
+
+**Separated status (Gate 2.2.8.1 documentation accuracy):**
+- Persistence correctness qualification: **accepted** by independent review.
+- Local Chisel (k=1) performance: **passed** on this host (p95 ≈ 7.19 ms).
+- Overall supported-tool performance (`PERMITTED_TOOLS = (1, 100, 1000)`): **incomplete** — launch SLO unmet.
+- Actual OS process-kill / fresh-process restart recovery: **not yet demonstrated**.
+- Durable PostgreSQL completed-tip recovery: **not yet demonstrated**.
+- Production object storage and workers: **not implemented**.
+- Railway / production-like performance: **not qualified**.
+- Canonical asset: **still provisional**.
+
+Do **not** mark the overall launch performance requirement complete. There is **no** founder-approved waiver restricting the SLO to Chisel k=1.
+
+### Modules / tests
+| Path | Role |
+|---|---|
+| `backend/persistence/tests/test_snapshot_fault_inject.py` | Pipeline / CAS / cleanup interrupt / recovery interrupt / multi-connection stress |
+| `backend/persistence/tests/test_snapshot_recovery_drills.py` | Twelve E2E recovery drills vs independent tip authority |
+| `backend/persistence/tests/test_snapshot_perf.py` | Committed-strike perf qualification + load under snapshot activity |
+| `backend/persistence/reconstruction.py` | Optional test-only `mid_replay_hook` (default `None`) |
+| `backend/persistence/snapshot_recovery.py` | Optional `mid_replay_hook` + `RecoveryProcessInterrupt` (test-only) |
+
+### Failure-boundary matrix (coverage map)
+
+| Boundary | Covered by | Notes |
+|---|---|---|
+| **A. Strike TX** before begin / lock / evaluate / insert / commit / lost ack / retry / duplicate UUID / exit after commit / exit before cache apply | `test_strike_service.py`, `test_stage211_corrections.py`, Gate 2.2.8 fault inject | Existing hooks: `fail_before_commit`, `lose_commit_ack`, `fail_after_commit_before_apply` |
+| **B. Pinned capture** Stage A/B / FP / export / exit before object create | `test_pinned_capture.py` | Capture remains outside strike TX; no new redesign |
+| **C. Object storage** create fail / partial staging / conflict / lost ack / integrity / missing / transient | `test_object_storage.py`, Gate 2.2.8 object→publish lost-ack | In-memory adapter only — **not** production durability |
+| **D. Verify + CAS** semantic/history/identity fail; exit after verify; CAS abort; concurrent / idempotent / conflict | `test_snapshot_publish.py`, Gate 2.2.8 CAS abort | Pointer never advances on invalid candidate |
+| **E. Recovery** valid/corrupt/missing/fallback/genesis/history fail/interrupt mid-get/mid-replay/before-install/concurrent/cache anti-regression | `test_snapshot_recovery.py`, drills, fault inject | Bad snapshot ≠ quarantine; interrupts are class A/B only (see below) |
+| **F. Retention/cleanup** authorize / delete / complete interrupts; reconcile; recovery×cleanup; publish×cleanup; duplicate workers | `test_snapshot_retention.py` (incl. 2.2.7.1), Gate 2.2.8 cleanup interrupt + stress | Cleanup never moves `last_snapshot_*` / `last_verified_*` |
+
+### Crash / interruption classification (do not conflate)
+
+| Class | Meaning | Gate 2.2.8 evidence |
+|---|---|---|
+| **A** | Deterministic injected exception during an operation | Covered (fault-inject hooks: strike TX, object create, CAS, get, mid-replay, pre-install, cleanup) |
+| **B** | In-process interruption followed by another recovery / reconcile / retry call in the same test process | Covered (abort + new call; barrier stress; cleanup reconcile) |
+| **C** | Actual operating-system process termination followed by a fresh process restart | **Not demonstrated** — outstanding production/reliability evidence |
+
+Existing tests provide **A** and **B** only. They must **not** be described as proving real OS crash/restart behaviour. Test hooks (`mid_replay_hook`, `RecoveryProcessInterrupt`, and related defaults of `None`) are inert in production callers and do not change durable semantics when unused.
+
+### Locking graph (no deadlock cycle identified)
+1. Strike / recovery install: `stones … FOR UPDATE` **before** `transition_lock`.
+2. Publish / cleanup authorize: independent connections contend on `stones … FOR UPDATE`; retention plan recomputed after lock.
+3. Object-storage I/O never held inside a long PostgreSQL transaction.
+4. Cleanup durable intents: `authorized` → `object_deleted` → `completed` (or `cancelled`).
+
+### Recovery drills (independent authority)
+Each successful drill compares recovery + cache to PostgreSQL tip accounting **and** a private `reconstruct_to_seq` fingerprint — never to the recovery result itself.
+
+1. Genesis, no snapshot
+2. One snapshot + event tail
+3. Several valid snapshots
+4. Newest invalid, older valid
+5. All invalid → genesis
+6. Cache loss after many strikes
+7. Mixed accepted/rejected
+8. Idempotent client retries
+9. Recover after **sequential** tip advance (not itself a concurrent-strike drill; concurrent strike/recovery/cleanup activity is exercised separately in the fault-injection stress test)
+10. DENTSNP1 completed-fixture round-trip + recovery of the **genesis** tip (`completed=false`) — does **not** demonstrate recovery of a durable PostgreSQL completed tip; full end-to-end durable completed-state recovery remains **unproven**
+11. Interrupted cleanup → reconcile → recover
+12. Storage outage → restore → recover
+
+Preserve the measured drill pass results; do not overstate their scope beyond the bullets above.
+
+### Performance methodology
+- Local disposable PostgreSQL (loopback); pooled `StrikeService`.
+- Environment recorded: OS, Python, CPU count, PostgreSQL version, Cython availability.
+- Warmup discarded; measured samples: chisel **n=1000**, hammer **n=500**, drill **n=300** (documented).
+- Report e2e + `LatencyProbe` phases; idempotent retry; miss/reject; concurrent strikes; strikes under capture/recovery activity.
+- Slow observations retained; errors counted.
+- **Launch requirement (unchanged, applies to all currently supported tools):** end-to-end committed-strike **p95 &lt; 15 ms** for `PERMITTED_TOOLS = (1, 100, 1000)`.
+- Do **not** restrict the SLO to Chisel k=1. Do **not** invent or imply a founder-approved waiver.
+
+### Performance results (measured this working tree)
+Environment: Windows 11, Python 3.12.10, eight CPUs, PostgreSQL 17.11, Cython enabled, local loopback (no WAN). Artifact: `research/gate_228_perf_report.json`.
+
+| Tool | Multiplier | n | p50 ms | p95 ms | p99 ms | Result vs &lt;15 ms p95 |
+|---|---:|---:|---:|---:|---:|---|
+| Chisel | 1 | 1000 | 4.98 | **7.19** | 8.07 | Local target **met** on this host |
+| Hammer | 100 | 500 | 13.96 | **19.37** | 21.15 | Target **not met** |
+| Drill | 1000 | 300 | 14.44 | **19.50** | 25.14 | Target **not met** |
+| Idempotent retry | — | 200 | 1.87 | 3.21 | 3.53 | (reference) |
+| Miss/reject | — | 200 | 2.88 | 5.13 | 8.51 | (reference) |
+| Concurrent Chisel (8 workers) | 1 | 200 | ≈34.35 | **≈56.27** | ≈121.10 | Concurrent-load concern |
+
+Chisel phase p95 (ms): pool_acquire 0.04, **row_lock ≈1.80**, idempotency 0.63, physics 0.57, **sql_writes ≈2.77**, commit 0.86, memory_apply 0.05.
+
+- Chisel meets the &lt;15 ms target on the measured local host.
+- The **overall all-supported-tools launch SLO remains unmet**.
+- Hammer and Drill require performance remediation (do not weaken TX durability, idempotency, or accounting).
+- Concurrent-load performance remains a concern (eight-worker Chisel p95 ≈ 56 ms).
+- Production / Railway performance has **not** been qualified; local loopback ≠ production network.
+- Dominant measured chisel phase: `sql_writes`. Follow-up should target SQL write count / database round-trips under the existing durability model.
+- Target remains **p95 &lt; 15 ms** for all supported tools; do not relax it.
+
+### Distinction: correctness vs performance vs production
+| Layer | Status |
+|---|---|
+| Persistence correctness (fault inject, drills, concurrency on disposable PG) | Accepted by independent review |
+| Local Chisel k=1 loopback p95 | Passed on this host |
+| Overall supported-tool launch p95 | Incomplete (Hammer/Drill unmet) |
+| Class C OS process-kill / restart | Not demonstrated |
+| Durable completed-tip recovery | Not demonstrated |
+| Cloud object-storage adapter / deployed workers | Not implemented |
+| Railway / production-like network + pool sizing | Not qualified |
+| Canonical asset freeze | Still provisional |
+
+| Established locally (A/B interrupts, in-memory adapter) | Still outstanding |
+|---|---|
+| PG tip durability, CAS, recovery/fallback, cleanup intents, concurrency on disposable PG | Cloud object-storage adapter durability |
+| Deterministic in-memory create/delete contract | Deployed snapshot/retention workers |
+| Injected exception (A) and in-process interrupt + retry (B) | Actual OS process termination + fresh-process restart (C) |
+| Local loopback latency (Chisel met; Hammer/Drill unmet) | Railway / production-like network qualification |
+
+### Asset / physics
+Canonical asset remains **provisional**. Drills assert tip `asset_binary_sha256` / hardness / engine identity match the declared asset used for capture, verify, and recovery.
+
+### Test commands and outcomes (Gate 2.2.8)
+Correctness evidence is distinct from performance evidence and from production qualification. The independent Gate 2.2.8 acceptance audit reviewed available execution evidence and did **not** itself re-run these suites.
+
+```
+pytest persistence/tests/test_snapshot_fault_inject.py persistence/tests/test_snapshot_recovery_drills.py -q
+→ 26 passed
+
+pytest persistence/tests/test_snapshot_perf.py -q
+→ 1 passed (report written)
+
+pytest persistence/tests -q   # fresh disposable schema dent_stage227_full
+→ 222 passed
+
+pytest physics/tests/test_dentsnp1_golden_equivalence.py -q
+→ 36 passed
+
+git diff --check
+→ clean after whitespace fix
+```
+
+### Gate verdict
+**CONDITIONALLY COMPLETE**
+
+- Persistence correctness qualification: accepted by independent review.
+- Local Chisel performance: passed on this host.
+- Overall supported-tool launch performance: **incomplete** (p95 &lt; 15 ms unmet for Hammer k=100 and Drill k=1000; no chisel-only waiver).
+- Actual process-kill recovery: not yet demonstrated.
+- Durable completed-tip recovery: not yet demonstrated.
+- Production object storage and workers: not implemented.
+- Railway performance: not qualified.
+- Canonical asset: still provisional.
+
+Do **not** treat the overall launch performance gate as complete merely because Chisel passes.
