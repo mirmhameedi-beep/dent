@@ -17,8 +17,8 @@ This document freezes the Stage 2.2.0 architecture. Implementation proceeds only
   - 25,000 accepted strikes (`seq` delta);
   - 1,000,000 life units spent;
   - 10 minutes elapsed **and** accepted progress beyond the baseline (`tip_seq > baseline_seq`).
-- Retain latest **10** operational snapshots.
-- Retain **one** archival snapshot per **1,000,000** life units.
+- Retain latest **10** operational snapshots (founder-resolved Gate 2.2.7: latest 10 **published** rows by descending `seq`; no separate operational type column).
+- Retain **one** archival snapshot per **1,000,000** life units (founder-resolved: **derived** role — earliest published snapshot with absolute historical `life_spent >= N × 1_000_000`; see §12).
 - Pin every snapshot to exact committed `seq = state_version = P`.
 - Verify physical fingerprint **and** event-chain digest at P before publish.
 - Sequence-safe CAS publication of the latest verified pointer.
@@ -127,8 +127,8 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (this commit) |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
-| **2.2.6** | Recovery + older-snapshot fallback | **Complete** (this working tree) |
-| **2.2.7** | Retention + backlog | Not authorised / incomplete |
+| **2.2.6** | Recovery + older-snapshot fallback | **Complete** (`c56d2ed`) |
+| **2.2.7** | Retention + cleanup | **Complete** (this working tree) |
 | **2.2.8** | Fault inject + perf | Not authorised / incomplete |
 
 ---
@@ -471,6 +471,106 @@ For candidate sequence P and authoritative tip T:
 - Process-local `transition_lock` / `StoneCache` are not global multi-process coordination; PostgreSQL tip + `FOR UPDATE` remain the cross-process authority.
 - No background recovery worker or HTTP surface (out of scope).
 - Production object-storage provider still unresolved.
-- Gates **2.2.7** and **2.2.8** remain incomplete.
+- Gate **2.2.7** retention/cleanup is documented in §12; Gate **2.2.8** remains incomplete.
 - Public committed-strike p95 &lt; 15 ms remains unmet.
 - Canonical asset remains provisional (not production-frozen).
+
+---
+
+## 12. Gate 2.2.7 — Snapshot Retention and Cleanup
+
+**Status:** Implemented in this working tree (not yet committed).
+**Modules:** `backend/persistence/snapshot_retention.py`, `backend/persistence/object_lifecycle.py`
+**Migration:** `backend/persistence/migrations/004_snapshot_retention_cleanup.sql`
+**Tests:** `backend/persistence/tests/test_snapshot_retention.py`
+**Recovery coordination:** `snapshot_recovery._list_published_candidates` excludes durable cleanup intents / purged objects.
+
+### Founder-approved retention policy (locked)
+
+#### Operational
+- Retain the **latest 10 published** snapshots per stone, ordered by descending `seq`.
+- Every published `stone_snapshots` row is eligible for consideration.
+- **No** operational/archival discriminator column and **no** snapshot kind/role migration for roles.
+
+#### Archival (derived)
+- Milestone `M_N = N * 1_000_000` for each positive integer `N`.
+- Representative = **earliest** published snapshot (lowest `seq`) with absolute historical `life_spent >= M_N`.
+- Basis is the snapshot’s own stored absolute cumulative `life_spent` (not tip life, not deltas, not time).
+- The same snapshot may represent **multiple** milestones if it is the first published row to reach each.
+- Do **not** invent missing snapshots or synthetic registry rows for unreached milestones.
+
+#### Retained set
+```
+retain = latest_10_operational
+       ∪ archival_milestone_representatives
+       ∪ authoritative_latest (last_snapshot_id / last_snapshot_seq)
+```
+Operational and archival roles **may overlap**; a multi-role snapshot is retained once.
+
+#### Monotonicity
+- Expect `life_spent` nondecreasing as `seq` increases.
+- Violation → anomaly; **automatic cleanup blocked** for that stone until investigated.
+
+#### Pointer vs watermark
+- `last_snapshot_*` remains the publication pointer and is always protected from cleanup.
+- `last_verified_*` is **never** a snapshot locator and is **not** modified by cleanup.
+
+### Retention planner
+- `plan_snapshot_retention(conn, stone_id=...)` — read-only, deterministic, no object-storage I/O.
+- Returns operational / archival / both / authoritative latest / unique retained set / cleanup candidates / anomalies / cleanup_blocked.
+
+### Object lifecycle deletion
+- Separate `ObjectLifecycleDeleter.delete_if_matches(key, expected_metadata)`.
+- Does **not** add delete to `ObjectStorage`.
+- Exact key + immutable metadata match required; prefix deletion forbidden.
+- Idempotent `ALREADY_ABSENT`; conflict on metadata mismatch; typed transient failures.
+- In-memory adapter implements the lifecycle capability for tests only.
+
+### Durable cleanup protocol
+1. Short TX: `stones` + snapshot `FOR UPDATE` → recheck plan → insert `snapshot_cleanup_intents` status=`authorized`.
+2. Outside TX: conditional object delete via lifecycle deleter.
+3. Short TX: mark intent `object_deleted`.
+4. Short TX: set `stone_snapshots.object_purged_at`, clear `object_key` (provenance row retained), intent `completed`.
+5. `reconcile_cleanup_intent` resumes `authorized` / `object_deleted` interruptions.
+6. If a candidate becomes retained after authorize → intent `cancelled`; object not deleted.
+7. Cleanup never quarantines the stone; never updates `last_verified_*`; never moves `last_snapshot_*`.
+
+### Recovery / publication coordination
+- Recovery candidates require `object_key IS NOT NULL`, `object_purged_at IS NULL`, and no blocking cleanup intent.
+- Authoritative latest snapshot cannot be authorised for cleanup.
+- Concurrent cleanup attempts are idempotent via intent row locking.
+- No object-storage I/O inside strike transactions; no `transition_lock` during plan/delete/reconcile.
+- **No durable recovery lease.** In-flight safety relies on private reconstruction + safe fallback when a selected object disappears before install.
+- Missing object after candidate selection maps to `SnapshotObjectMissingError` / `SNAPSHOT_OBJECT_MISSING` (permanent for that candidate, not transient storage, not history corruption); fallback continues; stone is not quarantined; pointers/watermarks unchanged by the miss.
+
+### Gate 2.2.7.1 — concurrency proofs
+Deterministic barrier / `FOR UPDATE` hook tests (no timing races):
+
+1. **In-flight recovery × cleanup** (`test_inflight_recovery_vs_cleanup_deletes_selected_snapshot`): recovery selects cleanup-eligible P2 and pauses on the first storage `get`; cleanup authorises + conditionally deletes P2 via the real durable lifecycle; recovery resumes, classifies the miss, falls back to P1, installs verified tip state. Cleanup does not move `last_snapshot_*` / fingerprint watermark.
+2. **Already-loaded object × cleanup** (`test_already_loaded_snapshot_survives_cleanup_before_install`): recovery fully verifies/replays P2 privately; cleanup then deletes P2’s object; install still succeeds from private state + authoritative PostgreSQL events (safe completion without a lease).
+3. **Publication × cleanup** (both lock orders):
+   - `test_publish_obtains_lock_before_cleanup_authorization` — publish holds `stones … FOR UPDATE` first; cleanup waits on an independent connection; after publish commits, cleanup rechecks the retention plan, may still authorise an eligible older candidate, and never deletes the new authoritative latest.
+   - `test_cleanup_obtains_lock_before_publication` — cleanup authorisation holds the stone row first; publish waits; after authorise commits, CAS publication advances the pointer; subsequent cleanup of the older intent cannot delete the new latest.
+
+PostgreSQL behaviour established: both paths serialise on `SELECT … FOR UPDATE` of the `stones` row using independent connections; retention eligibility is recomputed after the lock is acquired; object deletion stays outside the authorisation transaction.
+
+### Schema (004)
+- `stone_snapshots.object_purged_at`
+- Relaxed payload-or-object check to allow purged provenance rows
+- `snapshot_cleanup_intents` (`authorized` | `object_deleted` | `completed` | `cancelled`)
+
+### Orphan objects
+- No unrestricted storage listing; unregistered objects are **not** auto-deleted (out of scope).
+
+### Test coverage and results (Gate 2.2.7 / 2.2.7.1 working tree)
+- Focused retention (+ concurrency): see latest verification report in the Gate 2.2.7.1 run.
+- Combined retention / recovery / publication and full persistence suites re-run on disposable PostgreSQL after 2.2.7.1.
+- Founder retention policy above is unchanged.
+
+### Remaining limitations
+- No production cloud lifecycle adapter.
+- No background retention worker / cron.
+- Unregistered orphan object cleanup out of scope.
+- Gate **2.2.8** incomplete.
+- Public committed-strike p95 &lt; 15 ms unmet.
+- Canonical asset provisional.

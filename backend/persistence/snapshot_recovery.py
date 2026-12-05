@@ -27,7 +27,7 @@ from physics.asset import LoadedStoneAsset
 from physics.state import StoneState
 
 from .contracts import PHYSICS_ENGINE_VERSION
-from .object_storage import ObjectStorage
+from .object_storage import ObjectNotFoundError, ObjectStorage, ObjectStorageFailureError
 from .reconstruction import (
     ReconstructionError,
     hardness_lut_sha256,
@@ -202,16 +202,28 @@ def _read_tip(conn: psycopg.Connection, stone_id: uuid.UUID) -> dict[str, Any]:
 def _list_published_candidates(
     conn: psycopg.Connection, stone_id: uuid.UUID
 ) -> list[SnapshotCandidate]:
+    """List recovery bases: published objects not authorised for cleanup/purged.
+
+    Gate 2.2.7: durable ``snapshot_cleanup_intents`` in authorized/object_deleted/
+    completed exclude the snapshot from new recovery selection. Purged registry
+    rows (``object_key IS NULL``) are already excluded.
+    """
     with conn.cursor(row_factory=dict_row) as cur:
         cur.execute(
             """
-            SELECT snapshot_id, stone_id, seq, state_version, object_key,
-                   payload_sha256, physical_fingerprint, event_chain_digest,
-                   asset_binary_sha256, hardness_lut_sha256, engine_version
-            FROM stone_snapshots
-            WHERE stone_id = %s
-              AND object_key IS NOT NULL
-            ORDER BY seq DESC
+            SELECT s.snapshot_id, s.stone_id, s.seq, s.state_version, s.object_key,
+                   s.payload_sha256, s.physical_fingerprint, s.event_chain_digest,
+                   s.asset_binary_sha256, s.hardness_lut_sha256, s.engine_version
+            FROM stone_snapshots s
+            WHERE s.stone_id = %s
+              AND s.object_key IS NOT NULL
+              AND s.object_purged_at IS NULL
+              AND NOT EXISTS (
+                SELECT 1 FROM snapshot_cleanup_intents i
+                WHERE i.snapshot_id = s.snapshot_id
+                  AND i.status IN ('authorized', 'object_deleted', 'completed')
+              )
+            ORDER BY s.seq DESC
             """,
             (stone_id,),
         )
@@ -289,7 +301,14 @@ def _load_state_from_verified(
     asset: LoadedStoneAsset,
     use_fast_core: bool,
 ) -> StoneState:
-    retrieved = storage.get(artifact.object_key)
+    try:
+        retrieved = storage.get(artifact.object_key)
+    except ObjectNotFoundError as exc:
+        raise SnapshotObjectMissingError(
+            f"snapshot object missing after selection: {artifact.object_key}"
+        ) from exc
+    except ObjectStorageFailureError as exc:
+        raise SnapshotStorageTransientError(str(exc)) from exc
     state = StoneState.from_snapshot(
         retrieved.payload,
         asset.hardness_q8,
@@ -563,6 +582,7 @@ def recover_stone_state(
     max_tip_extension_retries: int = 8,
     quarantine_on_history_failure: bool = True,
     pre_install_hook: Callable[[], None] | None = None,
+    after_private_reconstruct_hook: Callable[[], None] | None = None,
 ) -> RecoveryResult:
     """Recover authoritative physical state into ``cache`` for ``stone_id``.
 
@@ -570,6 +590,9 @@ def recover_stone_state(
     outside ``transition_lock``. Installation uses short ``FOR UPDATE`` then
     ``transition_lock`` (same order as strikes). Failures before successful
     install leave the existing cache entry unchanged.
+
+    ``after_private_reconstruct_hook`` is test-only coordination after a private
+    reconstruction succeeds and before the install loop.
     """
     attempts: list[CandidateAttempt] = []
     transient_failures: list[str] = []
@@ -762,6 +785,10 @@ def recover_stone_state(
             )
 
     assert private is not None
+
+    if after_private_reconstruct_hook is not None:
+        after_private_reconstruct_hook()
+        after_private_reconstruct_hook = None  # fire once
 
     # Tip recheck + short install section.
     watermark_advanced = False

@@ -10,6 +10,12 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from .object_lifecycle import (
+    ObjectDeleteResult,
+    ObjectDeleteStatus,
+    ObjectLifecycleDeleter,
+    require_exact_delete_match,
+)
 from .object_storage import (
     ImmutableObjectMetadata,
     ObjectIntegrityError,
@@ -31,8 +37,11 @@ class _CompleteObject:
     metadata: ImmutableObjectMetadata
 
 
-class InMemoryObjectStorage(ObjectStorage):
+class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
     """Test-only immutable object store with create-if-absent semantics.
+
+    Also implements Gate 2.2.7 ``ObjectLifecycleDeleter`` for retention tests.
+    Lifecycle deletion is not part of the ``ObjectStorage`` create-only contract.
 
     Atomicity model
     ---------------
@@ -40,7 +49,8 @@ class InMemoryObjectStorage(ObjectStorage):
     with a single dict assignment under a lock. Incomplete writes are never
     inserted into the visible map. A ``before_commit`` hook (test only) runs
     after staging and before publish so readers can observe that the key is
-    still absent.
+    still absent. A ``before_get`` hook (test only) runs outside the store
+    lock so concurrent lifecycle deletes can proceed while a reader is paused.
     """
 
     def __init__(self) -> None:
@@ -48,6 +58,7 @@ class InMemoryObjectStorage(ObjectStorage):
         self._objects: dict[str, _CompleteObject] = {}
         self._forced_failure: BaseException | None = None
         self.before_commit: Callable[["InMemoryObjectStorage", str], None] | None = None
+        self.before_get: Callable[[str], None] | None = None
 
     def force_failure(self, exc: BaseException | None) -> None:
         """Arm / clear a synthetic storage failure for the next mutating/read op."""
@@ -108,6 +119,8 @@ class InMemoryObjectStorage(ObjectStorage):
 
     def get(self, key: str) -> RetrievedObject:
         validate_object_key(key)
+        if self.before_get is not None:
+            self.before_get(key)
         with self._lock:
             self._raise_if_forced()
             obj = self._objects.get(key)
@@ -157,3 +170,23 @@ class InMemoryObjectStorage(ObjectStorage):
         """Remove a published object (test-only missing-object simulation)."""
         with self._lock:
             self._objects.pop(key, None)
+
+    def delete_if_matches(
+        self,
+        key: str,
+        expected: ImmutableObjectMetadata,
+    ) -> ObjectDeleteResult:
+        """Conditional exact-identity delete for Gate 2.2.7 retention tests."""
+        validate_object_key(key)
+        with self._lock:
+            self._raise_if_forced()
+            obj = self._objects.get(key)
+            status = require_exact_delete_match(
+                key=key,
+                expected=expected,
+                stored=None if obj is None else obj.metadata,
+            )
+            if status is ObjectDeleteStatus.ALREADY_ABSENT:
+                return ObjectDeleteResult(key=key, status=status)
+            del self._objects[key]
+            return ObjectDeleteResult(key=key, status=ObjectDeleteStatus.DELETED)
