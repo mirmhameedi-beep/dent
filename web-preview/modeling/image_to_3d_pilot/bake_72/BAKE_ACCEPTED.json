@@ -1,13 +1,17 @@
 {
-  "status": "clay_shape_accepted_padding_refit_done",
-  "accepted_at": "2026-12-09",
-  "accepted_by": "founder",
-  "notes": "Founder accepted clay 72^3 shape vs photo direction. Padding refit required before any freeze; completed with padding_ok=true (fit margin 5.0, min required 4.0). Asset remains PROVISIONAL_TRIPO_V2_BAKE_NOT_FROZEN and does not replace dent_stone_v1.bin.",
+  "status": "approved",
+  "approved_at": "2026-12-09",
+  "approved_by": "founder",
+  "review_surface": "local Option A volume preview http://127.0.0.1:8080/ plus photo/Tripo/bake contact sheet",
+  "notes": "Founder approved the padding-refit Tripo→72³ physics bake shape after viewing the real density rock (studio material, not Tripo PBR). Recognized as the Dent rock for physics genesis. Not a canonical freeze; dent_stone_v1.bin not replaced.",
   "asset_bin": "out/dent_stone_tripo_v2_bake.bin",
   "physics_candidate_copy": "backend/physics/assets/candidates/dent_stone_tripo_v2_bake.bin",
   "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
   "padding_ok": true,
   "iso_visible_cells": 40676,
   "lifetime_L0": 1000000000,
-  "frozen": false
+  "tripo_visual_approved": true,
+  "physics_bake_shape_approved": true,
+  "frozen": false,
+  "next_gate": "formal asset freeze ceremony before production-durable physical state"
 }
