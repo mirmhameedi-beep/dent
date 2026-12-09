@@ -1,13 +1,19 @@
-"""Dent staging physics API — in-memory StoneState, separate from production SQLite.
+"""Dent staging physics API — in-memory or durable Postgres StrikeService.
 
 Run (from backend/):
   uvicorn staging_api:app --host 127.0.0.1 --port 8090
 
 Env:
-  DENT_STAGING_ASSET  optional path to dent_stone_v1.bin
-  DENT_STAGING_TOKEN  if set, require header X-Dent-Staging-Token
+  DENT_STAGING_ASSET           optional path to dent_stone_v1.bin
+  DENT_STAGING_TOKEN           if set, require header X-Dent-Staging-Token
+  DENT_STAGING_DSN             Postgres DSN → durable mode (preferred)
+  DENT_STAGE21_DSN             fallback DSN (same Stage 2.1 DB convention)
+  DENT_STAGING_STONE_ID        fixed staging stone UUID (durable)
+  DENT_STAGING_PRINCIPAL_ID    fixed staging principal UUID (durable)
+  DENT_STAGING_ALLOW_RESET=1   allow POST /staging/reset in durable mode
 
-This is NOT production. No Postgres. Process restart resets the stone to genesis.
+No DSN → in-memory StoneState (process restart restores genesis).
+With DSN → StrikeService: idempotent, survives restart. Still NOT production.
 """
 from __future__ import annotations
 
@@ -19,10 +25,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from physics.asset import load_stone_binary
+from physics.asset import LoadedStoneAsset, load_stone_binary
 from physics.constants import (
     EXPECTED_FINGERPRINT_HEX,
     FIX,
@@ -34,42 +41,79 @@ from physics.constants import (
 from physics.state import StoneState
 
 _ASSET_DEFAULT = Path(__file__).resolve().parent / "physics" / "assets" / "dent_stone_v1.bin"
-_ASSET_PATH = Path(os.environ.get("DENT_STAGING_ASSET", str(_ASSET_DEFAULT)))
-_STAGING_TOKEN = os.environ.get("DENT_STAGING_TOKEN", "").strip()
+_DEFAULT_STONE_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
+_DEFAULT_PRINCIPAL_ID = uuid.UUID("00000000-0000-4000-8000-0000000000a1")
+_TOOL_CLASS = {1: "chisel", 100: "hammer", 1000: "drill"}
 
 _lock = threading.RLock()
 _state: StoneState | None = None
+_asset: LoadedStoneAsset | None = None
 _asset_fp: str | None = None
+_asset_path: Path = _ASSET_DEFAULT
 _started_at: float = 0.0
 _strike_count_process: int = 0
+_mode: str = "staging_in_memory"
+_svc: Any = None  # StrikeService | None; typed Any to keep psycopg optional
+_dsn: str = ""
+_staging_token: str = ""
+_allow_durable_reset: bool = False
+_stone_id: uuid.UUID = _DEFAULT_STONE_ID
+_principal_id: uuid.UUID = _DEFAULT_PRINCIPAL_ID
+
+
+def _refresh_env() -> None:
+    """Read env at boot (and on reload) so tests can monkeypatch."""
+    global _asset_path, _staging_token, _dsn, _allow_durable_reset, _stone_id, _principal_id
+    _asset_path = Path(os.environ.get("DENT_STAGING_ASSET", str(_ASSET_DEFAULT)))
+    _staging_token = os.environ.get("DENT_STAGING_TOKEN", "").strip()
+    _dsn = (
+        os.environ.get("DENT_STAGING_DSN", "").strip()
+        or os.environ.get("DENT_STAGE21_DSN", "").strip()
+    )
+    _allow_durable_reset = os.environ.get("DENT_STAGING_ALLOW_RESET", "").strip() in {
+        "1",
+        "true",
+        "TRUE",
+        "yes",
+        "YES",
+    }
+    _stone_id = uuid.UUID(os.environ.get("DENT_STAGING_STONE_ID", str(_DEFAULT_STONE_ID)))
+    _principal_id = uuid.UUID(
+        os.environ.get("DENT_STAGING_PRINCIPAL_ID", str(_DEFAULT_PRINCIPAL_ID))
+    )
 
 
 def _require_staging_auth(token: str | None) -> None:
-    if not _STAGING_TOKEN:
+    if not _staging_token:
         return
-    if not token or token != _STAGING_TOKEN:
+    if not token or token != _staging_token:
         raise HTTPException(status_code=401, detail="staging auth required")
 
 
-def _load_genesis() -> StoneState:
+def _load_asset() -> LoadedStoneAsset:
     global _asset_fp
-    asset = load_stone_binary(_ASSET_PATH, verify_connectivity=True)
+    asset = load_stone_binary(_asset_path, verify_connectivity=True)
     if asset.physical_fingerprint != EXPECTED_FINGERPRINT_HEX:
         raise RuntimeError(
             f"staging asset fingerprint {asset.physical_fingerprint} "
             f"!= frozen expected {EXPECTED_FINGERPRINT_HEX}"
         )
     _asset_fp = asset.physical_fingerprint
-    return StoneState.from_asset(asset, verify_invariants=True)
+    return asset
 
 
-def _stone() -> StoneState:
+def _load_genesis_memory() -> StoneState:
+    assert _asset is not None
+    return StoneState.from_asset(_asset, verify_invariants=True)
+
+
+def _stone_memory() -> StoneState:
     if _state is None:
         raise HTTPException(status_code=503, detail="staging stone not loaded")
     return _state
 
 
-def _public_state(st: StoneState) -> dict[str, Any]:
+def _public_state_from_memory(st: StoneState) -> dict[str, Any]:
     return {
         "state_version": st.state_version,
         "life_spent": st.life_spent,
@@ -84,19 +128,141 @@ def _public_state(st: StoneState) -> dict[str, Any]:
     }
 
 
+def _public_state_from_db_row(row: dict[str, Any]) -> dict[str, Any]:
+    life_spent = int(row["life_spent"])
+    L0 = int(row["L0"])
+    return {
+        "state_version": int(row["state_version"]),
+        "life_spent": life_spent,
+        "life_remaining": L0 - life_spent,
+        "L0": L0,
+        "action_count": int(row["action_count"]),
+        "completed": bool(row["completed"]),
+        "mass_dfix": int(row["mass_dfix"]),
+        "occupied_count": int(row["occupied_count"]),
+        "iso_count": int(row["iso_count"]),
+        "seq": int(row["seq"]),
+        "physical_fingerprint_sha256": row.get("last_verified_physical_fingerprint"),
+    }
+
+
+def _fetch_durable_stone_row() -> dict[str, Any]:
+    if _svc is None:
+        raise HTTPException(status_code=503, detail="durable staging not loaded")
+    with _svc.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM stones WHERE stone_id = %s", (_stone_id,))
+            row = cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=503, detail="staging stone row missing")
+    return dict(row)
+
+
+def _hydrate_cache_to_tip() -> None:
+    """After bootstrap (ON CONFLICT DO NOTHING), sync process cache to durable tip."""
+    from persistence.reconstruction import reconstruct_to_seq
+
+    assert _svc is not None and _asset is not None
+    with _svc.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT seq FROM stones WHERE stone_id = %s", (_stone_id,))
+            row = cur.fetchone()
+        if row is None:
+            return
+        seq = int(row["seq"])
+        recon = reconstruct_to_seq(
+            conn,
+            stone_id=_stone_id,
+            asset=_asset,
+            target_seq=seq,
+            asset_binary_sha256=_svc.asset_binary_sha256,
+            hardness_sha256=_svc.hardness_sha256,
+        )
+        _svc.cache.set(_stone_id, recon.state)
+
+
+def _boot_durable(asset: LoadedStoneAsset) -> None:
+    global _svc, _mode
+    try:
+        import psycopg
+        from persistence.migrate import apply_migrations
+        from persistence.stone_service import StoneCache, StrikeService
+    except ImportError as exc:
+        raise RuntimeError(
+            "durable staging requires persistence deps "
+            "(pip install -r persistence/requirements.txt)"
+        ) from exc
+
+    with psycopg.connect(_dsn) as conn:
+        apply_migrations(conn, dsn=_dsn)
+
+    _svc = StrikeService(_dsn, asset, _asset_path, cache=StoneCache())
+    _svc.bootstrap_stone(_stone_id)
+    _hydrate_cache_to_tip()
+    _mode = "staging_postgres"
+
+
+def _delete_durable_stone() -> None:
+    """Remove staging stone row + dependents (child tables first)."""
+    assert _svc is not None
+    tables = (
+        "snapshot_jobs",
+        "stone_snapshots",
+        "strike_idempotency",
+        "strike_events",
+        "stones",
+    )
+    with _svc.connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT c.relname
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'public'
+                  AND c.relkind IN ('r', 'p')
+                  AND c.relname = ANY(%s)
+                """,
+                (list(tables),),
+            )
+            existing = {row["relname"] for row in cur.fetchall()}
+            for table in tables:
+                if table in existing:
+                    cur.execute(
+                        f"DELETE FROM {table} WHERE stone_id = %s",  # noqa: S608
+                        (_stone_id,),
+                    )
+        conn.commit()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _state, _started_at, _strike_count_process
+    global _state, _asset, _started_at, _strike_count_process, _svc, _mode
     with _lock:
-        _state = _load_genesis()
+        _refresh_env()
+        _asset = _load_asset()
         _started_at = time.time()
         _strike_count_process = 0
+        if _dsn:
+            _boot_durable(_asset)
+            _state = None
+        else:
+            _svc = None
+            _mode = "staging_in_memory"
+            _state = _load_genesis_memory()
     yield
+    if _svc is not None:
+        try:
+            from persistence.db import close_all_pools
+
+            close_all_pools()
+        except Exception:
+            pass
 
 
 app = FastAPI(
     title="Dent Staging Physics API",
-    version="staging-0.1",
+    version="staging-0.2",
     lifespan=lifespan,
     docs_url="/staging/docs",
     redoc_url=None,
@@ -106,7 +272,7 @@ app = FastAPI(
 class StrikeIn(BaseModel):
     client_strike_uuid: str | None = Field(
         default=None,
-        description="Optional client UUID for tracing (not durable idempotency yet)",
+        description="Required for durable idempotency; optional tracing in memory mode",
     )
     origin_fix: tuple[int, int, int]
     dir_fix: tuple[int, int, int]
@@ -134,26 +300,50 @@ def _world_from_uvw(u: float, v: float, w: float) -> tuple[int, int, int]:
     )
 
 
+def _parse_client_uuid(raw: str | None, *, required: bool) -> uuid.UUID:
+    if raw is None or not str(raw).strip():
+        if required:
+            raise HTTPException(
+                status_code=422,
+                detail="client_strike_uuid is required in durable staging",
+            )
+        return uuid.uuid4()
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="invalid client_strike_uuid") from exc
+
+
 @app.get("/staging/health")
 def health() -> dict[str, Any]:
-    st = _stone()
-    with _lock:
-        return {
-            "ok": True,
-            "mode": "staging_in_memory",
-            "production": False,
-            "postgres": False,
-            "asset_path": str(_ASSET_PATH),
-            "asset_fingerprint": _asset_fp,
-            "expected_fingerprint": EXPECTED_FINGERPRINT_HEX,
-            "started_at": _started_at,
-            "process_strikes": _strike_count_process,
-            "L0": L0_LIFETIME,
-            "tools": list(PERMITTED_TOOLS),
-            "state_version": st.state_version,
-            "life_remaining": st.life_remaining,
-            "auth_required": bool(_STAGING_TOKEN),
-        }
+    body: dict[str, Any] = {
+        "ok": True,
+        "mode": _mode,
+        "production": False,
+        "postgres": _svc is not None,
+        "asset_path": str(_asset_path),
+        "asset_fingerprint": _asset_fp,
+        "expected_fingerprint": EXPECTED_FINGERPRINT_HEX,
+        "started_at": _started_at,
+        "process_strikes": _strike_count_process,
+        "L0": L0_LIFETIME,
+        "tools": list(PERMITTED_TOOLS),
+        "auth_required": bool(_staging_token),
+        "durable_reset_allowed": _allow_durable_reset if _svc is not None else True,
+    }
+    if _svc is not None:
+        row = _fetch_durable_stone_row()
+        body["stone_id"] = str(_stone_id)
+        body["principal_id"] = str(_principal_id)
+        body["state_version"] = int(row["state_version"])
+        body["life_remaining"] = int(row["L0"]) - int(row["life_spent"])
+        body["seq"] = int(row["seq"])
+    else:
+        st = _stone_memory()
+        with _lock:
+            body["state_version"] = st.state_version
+            body["life_remaining"] = st.life_remaining
+    return body
 
 
 @app.get("/staging/stone")
@@ -161,11 +351,19 @@ def stone(
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
 ) -> dict[str, Any]:
     _require_staging_auth(x_dent_staging_token)
+    if _svc is not None:
+        row = _fetch_durable_stone_row()
+        body = _public_state_from_db_row(row)
+        body["stone_id"] = str(_stone_id)
+        body["durable"] = True
+        body["read_only_hint"] = False
+        return body
     with _lock:
-        st = _stone()
-        body = _public_state(st)
+        st = _stone_memory()
+        body = _public_state_from_memory(st)
         c_iso, c_nz = st.connectivity_counts()
         body["connectivity"] = {"c_iso": c_iso, "c_nz": c_nz}
+        body["durable"] = False
         body["read_only_hint"] = False
         return body
 
@@ -174,17 +372,34 @@ def stone(
 def reset(
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
 ) -> dict[str, Any]:
-    """Reload genesis from frozen asset (staging only)."""
+    """Reload genesis. Durable mode requires DENT_STAGING_ALLOW_RESET=1."""
     global _state, _strike_count_process, _started_at
     _require_staging_auth(x_dent_staging_token)
     with _lock:
-        _state = _load_genesis()
+        if _svc is not None:
+            if not _allow_durable_reset:
+                raise HTTPException(
+                    status_code=403,
+                    detail="durable reset disabled; set DENT_STAGING_ALLOW_RESET=1",
+                )
+            _delete_durable_stone()
+            _svc.bootstrap_stone(_stone_id)
+            _hydrate_cache_to_tip()
+            _strike_count_process = 0
+            _started_at = time.time()
+            row = _fetch_durable_stone_row()
+            return {
+                "ok": True,
+                "durable": True,
+                "state": _public_state_from_db_row(row),
+            }
+        _state = _load_genesis_memory()
         _strike_count_process = 0
         _started_at = time.time()
-        return {"ok": True, "state": _public_state(_state)}
+        return {"ok": True, "durable": False, "state": _public_state_from_memory(_state)}
 
 
-def _apply_strike(
+def _apply_strike_memory(
     origin_fix: tuple[int, int, int],
     dir_fix: tuple[int, int, int],
     tool_k: int,
@@ -195,7 +410,7 @@ def _apply_strike(
         raise HTTPException(status_code=422, detail=f"tool_k must be one of {PERMITTED_TOOLS}")
 
     with _lock:
-        st = _stone()
+        st = _stone_memory()
         before = {
             "state_version": st.state_version,
             "life_spent": st.life_spent,
@@ -232,17 +447,80 @@ def _apply_strike(
             "cell_delta_count": len(prop.cell_deltas),
             "cell_deltas_preview": deltas,
             "before": before,
-            "after": _public_state(st),
+            "after": _public_state_from_memory(st),
             "durable": False,
+            "idempotent_replay": False,
             "note": "In-memory staging only — restart or /staging/reset restores genesis.",
         }
+
+
+def _apply_strike_durable(
+    origin_fix: tuple[int, int, int],
+    dir_fix: tuple[int, int, int],
+    tool_k: int,
+    client_strike_uuid: str | None,
+) -> Response:
+    global _strike_count_process
+    from persistence.contracts import AuthenticatedPrincipal, StrikeRequest
+
+    if tool_k not in PERMITTED_TOOLS:
+        raise HTTPException(status_code=422, detail=f"tool_k must be one of {PERMITTED_TOOLS}")
+    if _svc is None:
+        raise HTTPException(status_code=503, detail="durable staging not loaded")
+
+    cuid = _parse_client_uuid(client_strike_uuid, required=True)
+    principal = AuthenticatedPrincipal(principal_id=_principal_id)
+    req = StrikeRequest(
+        stone_id=_stone_id,
+        client_strike_uuid=cuid,
+        origin_fix=origin_fix,
+        dir_fix=dir_fix,
+        tool_class=_TOOL_CLASS[tool_k],
+    )
+    result = _svc.process_strike(principal, req)
+    if result.outcome_kind == "accepted" and not result.idempotent_replay:
+        _strike_count_process += 1
+
+    after = _public_state_from_db_row(_fetch_durable_stone_row())
+    body: dict[str, Any] = {
+        "ok": bool(result.payload.get("ok", result.outcome_kind == "accepted")),
+        "applied": result.outcome_kind == "accepted" and not result.idempotent_replay,
+        "outcome_kind": result.outcome_kind,
+        "reason": result.reason,
+        "detail": result.detail,
+        "client_strike_uuid": str(cuid),
+        "stone_id": str(_stone_id),
+        "k_req": result.k_req,
+        "k_eff": result.k_eff,
+        "event_seq": result.event_seq,
+        "request_hash": result.request_hash,
+        "idempotent_replay": result.idempotent_replay,
+        "removed_dfix": result.payload.get("removed_dfix"),
+        "changed_cells": result.payload.get("changed_cells"),
+        "after": after,
+        "durable": True,
+        "payload": result.payload,
+        "note": "Durable staging — Postgres StrikeService; restart keeps tip.",
+    }
+    return JSONResponse(status_code=result.http_status, content=body)
+
+
+def _apply_strike(
+    origin_fix: tuple[int, int, int],
+    dir_fix: tuple[int, int, int],
+    tool_k: int,
+    client_strike_uuid: str | None,
+) -> Any:
+    if _svc is not None:
+        return _apply_strike_durable(origin_fix, dir_fix, tool_k, client_strike_uuid)
+    return _apply_strike_memory(origin_fix, dir_fix, tool_k, client_strike_uuid)
 
 
 @app.post("/staging/strike")
 def strike(
     payload: StrikeIn,
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
-) -> dict[str, Any]:
+) -> Any:
     _require_staging_auth(x_dent_staging_token)
     return _apply_strike(
         payload.origin_fix,
@@ -256,14 +534,13 @@ def strike(
 def strike_aim(
     payload: AimNormIn,
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
-) -> dict[str, Any]:
+) -> Any:
     """Aim helper: ray from outside the box toward uvw target (staging convenience)."""
     _require_staging_auth(x_dent_staging_token)
     target = _world_from_uvw(payload.u, payload.v, payload.w)
     # Approach from +Y outside the volume.
     origin = (target[0], int(ORIGIN_FIX - SPAN_FIX // 2), target[2])
     direction = (target[0] - origin[0], target[1] - origin[1], target[2] - origin[2])
-    # Avoid zero direction
     if direction == (0, 0, 0):
         direction = (0, FIX, 0)
     return _apply_strike(origin, direction, payload.tool_k, payload.client_strike_uuid)
@@ -273,6 +550,7 @@ def strike_aim(
 def root() -> dict[str, Any]:
     return {
         "service": "dent-staging-physics",
+        "mode": _mode,
         "docs": "/staging/docs",
         "health": "/staging/health",
         "stone": "/staging/stone",

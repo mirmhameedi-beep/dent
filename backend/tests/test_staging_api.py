@@ -1,6 +1,8 @@
 """Smoke tests for in-memory staging physics API."""
 from __future__ import annotations
 
+import importlib
+import os
 import sys
 from pathlib import Path
 
@@ -10,17 +12,31 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-from staging_api import app  # noqa: E402
+
+def _memory_client() -> TestClient:
+    # Ensure durable env cannot leak from other tests / shells.
+    for key in (
+        "DENT_STAGING_DSN",
+        "DENT_STAGE21_DSN",
+        "DENT_STAGING_TOKEN",
+        "DENT_STAGING_ALLOW_RESET",
+    ):
+        os.environ.pop(key, None)
+    import staging_api
+
+    importlib.reload(staging_api)
+    return TestClient(staging_api.app)
 
 
 def test_staging_health_and_strike_aim_roundtrip():
-    with TestClient(app) as client:
+    with _memory_client() as client:
         h = client.get("/staging/health")
         assert h.status_code == 200
         body = h.json()
         assert body["ok"] is True
         assert body["production"] is False
         assert body["postgres"] is False
+        assert body["mode"] == "staging_in_memory"
         assert body["asset_fingerprint"] == body["expected_fingerprint"]
         assert body["L0"] == 1_000_000_000
 
@@ -28,6 +44,7 @@ def test_staging_health_and_strike_aim_roundtrip():
         assert stone.status_code == 200
         assert stone.json()["life_remaining"] == 1_000_000_000
         assert stone.json()["state_version"] == 0
+        assert stone.json()["durable"] is False
 
         hit = client.post(
             "/staging/strike_aim",
