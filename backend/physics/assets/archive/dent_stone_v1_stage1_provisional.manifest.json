@@ -1,0 +1,32 @@
+{
+  "asset_status": "PROVISIONAL_STAGE1_TEST_ASSET_NOT_FROZEN",
+  "asset_approval_boundary": "Provisional Stage 1 test asset only; NOT a final canonical freeze. Any later change requires explicit founder review and recalculation of all dependent material-accounting constants.",
+  "format_version": 1,
+  "binary_filename": "dent_stone_v1.bin",
+  "binary_size_bytes": 1205394,
+  "binary_file_sha256": "215599b8db7e3557452ec96bdc31cc1963ba03a488b6f1312b8b75e41b7c4f07",
+  "payload_sha256": "f9c4c90d568b80b072072eb2e4adaf3de2fba403c4f734df92f7ced14db03349",
+  "physical_fingerprint_sha256": "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20",
+  "provenance": {
+    "candidate_name": "approved_original_rock_v2_final_check_72",
+    "source_artifact": "research/v1-decision-baseline/approved_rock_v2_final_check/approved_rock_v2_final_72.pkl",
+    "source_pickle_sha256": "25cb8f6051b2c84bc7fae0a8d3d86ce461c2f58ee98449d9fd5d42a4931a5b2f",
+    "hardness_seed": 7,
+    "hardness_q8_min": 193,
+    "hardness_q8_max": 437
+  },
+  "verified_metrics": {
+    "resolution": "72^3",
+    "L": 72,
+    "dfix": 65536,
+    "occupied_cells": 57268,
+    "iso_visible_cells": 50989,
+    "sub_iso_shell_cells": 6279,
+    "initial_mass_dfix": 749766705152,
+    "lifetime_L0": 1000000000,
+    "base_allowance_q_base": 749,
+    "remainder_dfix": 766705152,
+    "c_iso_bodies": 1,
+    "c_nz_bodies": 1
+  }
+}

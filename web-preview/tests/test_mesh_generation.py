@@ -29,5 +29,5 @@ def test_generate_physical_rock_mesh(tmp_path: Path):
     assert glb.exists() and glb.stat().st_size > 1000
     data = json.loads(identity.read_text(encoding="utf-8"))
     assert data["L0_lifetime"] == 1_000_000_000
-    assert data["physical_fingerprint_sha256"].startswith("aab34781")
+    assert data["physical_fingerprint_sha256"].startswith("9efc8783")
     assert data["strikes_enabled"] is False

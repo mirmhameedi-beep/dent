@@ -95,10 +95,10 @@ def test_waterfill_phase_a_saturation_and_phase_b_tiebreak():
 @pytest.mark.parametrize(
     "zone,origin_w,target_ijk",
     [
-        ("central_peak", (0.25, 1.45, 0.25), (43, 53, 41)),
+        ("central_peak", (0.05, 1.45, 0.35), (37, 40, 49)),
         ("foreground_face", (0.05, 0.05, 1.45), (36, 36, 36)),
-        ("deep_crevice", (-0.10, 0.15, 1.45), (32, 40, 36)),
-        ("side_ridge", (1.45, 0.05, 0.05), (48, 36, 36)),
+        ("mid_body", (0.0, 0.10, 1.45), (34, 17, 36)),
+        ("side_ridge", (1.45, 0.05, 0.05), (54, 17, 36)),
     ],
 )
 @pytest.mark.parametrize("k_tool", [1, 100, 1000])

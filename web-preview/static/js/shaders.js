@@ -186,11 +186,14 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));
   vec3 rimDir = normalize(vec3(0.64, 0.66, -0.39));
   vec3 fillDir = normalize(vec3(0.45, 0.25, 0.85));
+  // Under-fill so Bottom view is readable (studio lights alone black out the underside).
+  vec3 underDir = normalize(vec3(0.15, -0.92, 0.28));
   vec3 viewDir = normalize(-rd);
 
   float ndotl_key = max(0.0, dot(n, keyDir));
   float ndotl_fill = max(0.0, dot(n, fillDir));
   float ndotl_rim = max(0.0, dot(n, rimDir));
+  float ndotl_under = max(0.0, dot(n, underDir));
 
   vec3 h_key = normalize(keyDir + viewDir);
   vec3 h_rim = normalize(rimDir + viewDir);
@@ -209,19 +212,22 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   float ao_deep = pow(ao, 1.65);
   vec3 diff;
   vec3 spec;
+  vec3 underCol = vec3(0.88, 0.90, 0.96);
   if (geoOnly) {
     diff =
         (0.20 * ambCol) * ao
       + (0.78 * ndotl_key * keyCol) * (0.30 + 0.70 * ao)
       + (0.15 * ndotl_fill * fillCol) * ao
-      + (0.16 * ndotl_rim * rimCol) * ao;
+      + (0.16 * ndotl_rim * rimCol) * ao
+      + (0.55 * ndotl_under * underCol) * ao;
     spec = (0.08 * spec_key * keyCol);
   } else {
     diff =
         (0.18 * ambCol) * ao_deep
       + (1.65 * ndotl_key * keyCol) * (0.18 + 0.82 * ao)
       + (0.22 * ndotl_fill * fillCol) * ao_deep
-      + (0.62 * ndotl_rim * rimCol) * (0.35 + 0.65 * ao);
+      + (0.62 * ndotl_rim * rimCol) * (0.35 + 0.65 * ao)
+      + (0.85 * ndotl_under * underCol) * (0.40 + 0.60 * ao_deep);
     spec =
       (0.40 * spec_key * keyCol + 0.32 * spec_rim * rimCol) * (0.28 + 0.72 * ao);
   }

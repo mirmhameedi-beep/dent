@@ -28,7 +28,14 @@
 
     <footer class="footer">
       <div class="notice">Read-only preview — strikes are not yet enabled</div>
-      <div class="hint">Drag to rotate · Scroll or pinch to zoom · Right-drag / two-finger drag to pan</div>
+      <div class="view-row" id="viewRow" aria-label="Camera presets">
+        <button type="button" class="view-btn" data-view="three_quarter">Hero</button>
+        <button type="button" class="view-btn" data-view="front">Front</button>
+        <button type="button" class="view-btn" data-view="top">Top</button>
+        <button type="button" class="view-btn" data-view="bottom">Bottom</button>
+        <button type="button" class="view-btn" data-view="rear">Rear</button>
+      </div>
+      <div class="hint">Drag to rotate (you can flip under) · Scroll to zoom · Or tap <strong>Bottom</strong></div>
       <div class="meta" id="meta">Life remaining: …</div>
     </footer>
   </div>
@@ -41,7 +48,7 @@
     }
   }
   </script>
-  <script type="module" src="/js/viewer.js?v=approvedStudio2"></script>
+  <script type="module" src="/js/viewer.js?v=bottomLight2"></script>
 </body>
 </html>
 

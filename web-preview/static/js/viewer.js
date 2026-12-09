@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=bottomLight2";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
@@ -32,7 +32,9 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.05;
 controls.minDistance = 1.15;
 controls.maxDistance = 8.0;
-controls.maxPolarAngle = Math.PI * 0.495;
+// Allow full orbit so the underside is reachable (was locked near the horizon).
+controls.minPolarAngle = 0;
+controls.maxPolarAngle = Math.PI;
 controls.target.set(0, 0.05, 0);
 
 let uniforms = null;
@@ -132,6 +134,7 @@ function setNamedView(name, origin, span) {
     three_quarter: { azim: 36, elev: THREE.MathUtils.degToRad(18), radius: R * 1.48 },
     closeup: { azim: 28, elev: THREE.MathUtils.degToRad(8), radius: R * 0.72 },
     top: { azim: 20, elev: THREE.MathUtils.degToRad(68), radius: R * 1.7 },
+    bottom: { azim: 20, elev: THREE.MathUtils.degToRad(-78), radius: R * 1.75 },
   };
   const pose = poses[name] || poses.three_quarter;
   const az = THREE.MathUtils.degToRad(pose.azim);
@@ -139,6 +142,10 @@ function setNamedView(name, origin, span) {
   if (name === "closeup") {
     controls.target.y += span[1] * 0.12;
     controls.target.x += span[0] * 0.08;
+  }
+  if (name === "bottom") {
+    // Aim slightly above the resting plane so the underside fills the frame.
+    controls.target.y = origin[1] + span[1] * 0.18;
   }
   camera.position.set(
     controls.target.x + pose.radius * Math.sin(az) * Math.cos(pose.elev),
@@ -231,6 +238,19 @@ async function main() {
     }, 2800);
   };
   controls.addEventListener("start", markActive);
+
+  document.querySelectorAll(".view-btn[data-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const name = btn.getAttribute("data-view");
+      if (!name) return;
+      setNamedView(name, origin, span);
+      markActive();
+      clearTimeout(markActive._t);
+      markActive._t = setTimeout(() => {
+        idle = true;
+      }, 5000);
+    });
+  });
 
   const clock = new THREE.Clock();
   function tick() {

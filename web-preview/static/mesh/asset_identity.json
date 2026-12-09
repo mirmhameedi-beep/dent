@@ -1,10 +1,10 @@
 {
-  "generated_at_utc": "2026-12-09T17:56:43.300847+00:00",
-  "asset_status": "PROVISIONAL_TRIPO_V2_BAKE_NOT_FROZEN",
-  "asset_approval_boundary": "Provisional Tripo->72^3 bake for founder visual comparison only. Does NOT replace dent_stone_v1.bin and is NOT a canonical freeze.",
-  "binary_filename": "dent_stone_tripo_v2_bake.bin",
-  "binary_file_sha256": "cba616ace20219ab5757e958282f591a753269a30eb2db94b24062d26974d84c",
-  "payload_sha256": "c0232c76eef2c6b938cd33645902a8f03d80f43bad4f23cd0de30d3aa4564a97",
+  "generated_at_utc": "2026-12-09T18:33:19.457135+00:00",
+  "asset_status": "FROZEN_CANONICAL_V1_TRIPO_BAKE",
+  "asset_approval_boundary": "Founder-frozen canonical genesis asset (2026-12-09). Tripo H3.5 v2 \u2192 72\u00b3 bake with padding refit. Flatter underside accepted for v1; rocky-underside polish deferred. L0=1e9 unchanged. Replaces Stage 1 provisional pickle-derived asset (archived under assets/archive/).",
+  "binary_filename": "dent_stone_v1.bin",
+  "binary_file_sha256": "6e265e55b0714964407d10056d8f468eb54bc43041f0ded2fa2ae4b65e88c597",
+  "payload_sha256": "e011264d6ee01f224fe131b8e9efb960a48a371a14583aade6a224923f06b6e5",
   "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
   "L0_lifetime": 1000000000,
   "life_remaining": 1000000000,
@@ -23,5 +23,5 @@
   "triangle_count": 21719,
   "read_only_preview": true,
   "strikes_enabled": false,
-  "require_v1_fingerprint": false
+  "require_v1_fingerprint": true
 }

@@ -19,6 +19,12 @@ ASSET_BIN_PATH = Path(__file__).resolve().parents[1] / "assets" / "dent_stone_v1
 ASSET_MANIFEST_PATH = (
     Path(__file__).resolve().parents[1] / "assets" / "dent_stone_v1.manifest.json"
 )
+ARCHIVED_PROVISIONAL_BIN_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "assets"
+    / "archive"
+    / "dent_stone_v1_stage1_provisional.bin"
+)
 
 
 def cell_center_fix(i: int, j: int, k: int) -> tuple[int, int, int]:
@@ -51,6 +57,13 @@ def ray_from_to_fix(
 @pytest.fixture(scope="session")
 def loaded_asset() -> LoadedStoneAsset:
     return load_stone_binary(ASSET_BIN_PATH, verify_connectivity=True)
+
+
+@pytest.fixture(scope="session")
+def archived_provisional_asset() -> LoadedStoneAsset:
+    """Stage 1 provisional rock with researched needle tip (pre-Tripo freeze)."""
+    assert ARCHIVED_PROVISIONAL_BIN_PATH.is_file(), ARCHIVED_PROVISIONAL_BIN_PATH
+    return load_stone_binary(ARCHIVED_PROVISIONAL_BIN_PATH, verify_connectivity=True)
 
 
 @pytest.fixture

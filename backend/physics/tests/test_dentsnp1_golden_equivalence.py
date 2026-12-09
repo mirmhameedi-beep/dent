@@ -136,15 +136,15 @@ def _face_ray():
 
 
 def _peak_ray():
-    return ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41))
+    return ray_from_to_fix(world_to_fix(0.05, 1.45, 0.35), cell_center_fix(37, 40, 49))
 
 
 def _crevice_ray():
-    return ray_from_to_fix(world_to_fix(-0.10, 0.15, 1.45), cell_center_fix(32, 40, 36))
+    return ray_from_to_fix(world_to_fix(0.0, 0.10, 1.45), cell_center_fix(34, 17, 36))
 
 
 def _side_ray():
-    return ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(48, 36, 36))
+    return ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(54, 17, 36))
 
 
 def _miss_ray():
@@ -152,17 +152,38 @@ def _miss_ray():
 
 
 def _neck_ray():
+    # Stage 1 provisional needle tip (archived). Used only by topology-pressure goldens.
     tgt = cell_center_fix(19, 42, 36)
     return ray_from_to_fix((tgt[0] - 80_000, tgt[1] - 25_000, tgt[2]), tgt)
 
 
+def _archived_peak_ray():
+    return ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41))
+
+
+def _archived_crevice_ray():
+    return ray_from_to_fix(world_to_fix(-0.10, 0.15, 1.45), cell_center_fix(32, 40, 36))
+
+
+def _archived_side_ray():
+    return ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(48, 36, 36))
+
+
+def _archived_face_ray():
+    return ray_from_to_fix(world_to_fix(0.05, 0.05, 1.45), cell_center_fix(36, 36, 36))
+
+
 def mixed_100_commands() -> list[tuple[tuple[int, int, int], tuple[int, int, int], int]]:
-    """Deterministic 100-command mix (hits, misses, topology pressure)."""
+    """Deterministic 100-command mix (hits, misses, topology pressure).
+
+    Uses archived Stage 1 provisional aim points so the mix still produces a
+    real topology_reject (needle tip). Call only with archived_provisional_asset.
+    """
     neck = _neck_ray()
-    peak = _peak_ray()
-    face = _face_ray()
-    crev = _crevice_ray()
-    side = _side_ray()
+    peak = _archived_peak_ray()
+    face = _archived_face_ray()
+    crev = _archived_crevice_ray()
+    side = _archived_side_ray()
     miss = _miss_ray()
     strikes: list[tuple[tuple[int, int, int], tuple[int, int, int], int]] = []
     for _ in range(43):
@@ -457,15 +478,17 @@ def test_golden_distributed_differs_from_concentrated(loaded_asset, use_fast_cor
 
 
 @pytest.mark.parametrize("use_fast_core", [False, True])
-def test_golden_near_topology_boundary(loaded_asset, use_fast_core: bool):
-    a = build_near_topology(loaded_asset, use_fast_core=use_fast_core)
-    b = clone_via_snapshot(a, loaded_asset.hardness_q8, use_fast_core=use_fast_core)
+def test_golden_near_topology_boundary(archived_provisional_asset, use_fast_core: bool):
+    a = build_near_topology(archived_provisional_asset, use_fast_core=use_fast_core)
+    b = clone_via_snapshot(
+        a, archived_provisional_asset.hardness_q8, use_fast_core=use_fast_core
+    )
     neck = _neck_ray()
     # Next neck strikes should match accept/reject including reason.
     cmds = [
         (neck[0], neck[1], 1000),
         (neck[0], neck[1], 1000),
-        (*_face_ray(), 100),
+        (*_archived_face_ray(), 100),
         (neck[0], neck[1], 1000),
     ]
     props_a = []
@@ -485,10 +508,12 @@ def test_golden_near_topology_boundary(loaded_asset, use_fast_core: bool):
 
 
 @pytest.mark.parametrize("use_fast_core", [False, True])
-def test_golden_history_misses_rejects_mid_snapshot(loaded_asset, use_fast_core: bool):
+def test_golden_history_misses_rejects_mid_snapshot(
+    archived_provisional_asset, use_fast_core: bool
+):
     commands = mixed_100_commands()
     full = StoneState.from_asset(
-        loaded_asset, verify_invariants=False, use_fast_core=use_fast_core
+        archived_provisional_asset, verify_invariants=False, use_fast_core=use_fast_core
     )
     snap_at = 50
     snap_bytes: bytes | None = None
@@ -501,12 +526,12 @@ def test_golden_history_misses_rejects_mid_snapshot(loaded_asset, use_fast_core:
     assert snap_bytes is not None
     restored = StoneState.from_snapshot(
         snap_bytes,
-        loaded_asset.hardness_q8,
+        archived_provisional_asset.hardness_q8,
         verify_invariants=True,
         use_fast_core=use_fast_core,
     )
     twin = StoneState.from_asset(
-        loaded_asset, verify_invariants=False, use_fast_core=use_fast_core
+        archived_provisional_asset, verify_invariants=False, use_fast_core=use_fast_core
     )
     apply_command_stream(twin, commands[:snap_at])
     assert_states_equal(restored, twin)
@@ -514,7 +539,7 @@ def test_golden_history_misses_rejects_mid_snapshot(loaded_asset, use_fast_core:
     assert_states_equal(restored, full)
     # Prove the fixture included misses / rejects somewhere in the 100-command mix.
     probe = StoneState.from_asset(
-        loaded_asset, verify_invariants=False, use_fast_core=use_fast_core
+        archived_provisional_asset, verify_invariants=False, use_fast_core=use_fast_core
     )
     props = apply_command_stream(probe, commands)
     assert any((not p.ok and p.reason == "miss") for p in props)

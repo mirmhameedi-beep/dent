@@ -1,0 +1,44 @@
+{
+  "event": "canonical_asset_freeze",
+  "frozen_at": "2026-12-09",
+  "approved_by": "founder",
+  "asset_path": "backend/physics/assets/dent_stone_v1.bin",
+  "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
+  "binary_file_sha256": "43dd631cfb580e5d323ea8d3cc18aa97a923ad08313c813541e624af84e5a5fc",
+  "verified_metrics": {
+    "resolution": "72^3",
+    "L": 72,
+    "dfix": 65536,
+    "occupied_cells": 46023,
+    "iso_visible_cells": 40676,
+    "sub_iso_shell_cells": 5347,
+    "initial_mass_dfix": 598041952256,
+    "lifetime_L0": 1000000000,
+    "base_allowance_q_base": 598,
+    "remainder_dfix": 41952256,
+    "c_iso_bodies": 1,
+    "c_nz_bodies": 1
+  },
+  "decisions": {
+    "tripo_visual": "approved",
+    "physics_bake_shape": "approved",
+    "underside": "accepted_flatter_for_v1_rocky_polish_deferred",
+    "L0": 1000000000,
+    "production_cutover": "not_authorised",
+    "main_merge": "not_authorised"
+  },
+  "supersedes": {
+    "asset": "assets/archive/dent_stone_v1_stage1_provisional.bin",
+    "fingerprint": "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20"
+  },
+  "test_policy": {
+    "asset_accounting_raycast_tier_b": "run against frozen Tripo bake",
+    "tier_a_topology_needle": "retained on archived Stage 1 provisional (needle tip); new reachable Tier A sequence for Tripo bake is follow-up"
+  },
+  "follow_ups": [
+    "optional rocky underside sculpt + rebake",
+    "Tier A topology aim sequence on frozen bake",
+    "Stage 2 / API / production cutover (separate authorisation)"
+  ]
+}
+

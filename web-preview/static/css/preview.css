@@ -129,6 +129,33 @@ body {
   letter-spacing: 0.03em;
 }
 
+.view-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.view-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+.view-btn:hover,
+.view-btn:focus-visible {
+  border-color: rgba(184, 115, 51, 0.55);
+  color: #f0ebe4;
+  outline: none;
+}
+
 .hint {
   color: var(--dim);
   font-size: 0.78rem;

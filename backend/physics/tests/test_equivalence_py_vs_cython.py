@@ -115,10 +115,10 @@ def test_normal_strikes_and_aa_shell_equivalence(loaded_asset, k_tool: int):
     assert s_cy.using_fast_core
 
     rays = [
-        ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41)),
+        ray_from_to_fix(world_to_fix(0.05, 1.45, 0.35), cell_center_fix(37, 40, 49)),
         ray_from_to_fix(world_to_fix(0.05, 0.05, 1.45), cell_center_fix(36, 36, 36)),
-        ray_from_to_fix(world_to_fix(-0.10, 0.15, 1.45), cell_center_fix(32, 40, 36)),
-        ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(48, 36, 36)),
+        ray_from_to_fix(world_to_fix(0.0, 0.10, 1.45), cell_center_fix(34, 17, 36)),
+        ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(54, 17, 36)),
     ]
     for orig, direction in rays:
         p_py = s_py.evaluate_strike(orig, direction, k_tool, compute_fingerprint=False)
@@ -278,10 +278,10 @@ def test_terminal_disposal_equivalence(loaded_asset):
 def test_deterministic_100_strike_replay_equivalence(loaded_asset):
     neck_tgt = cell_center_fix(19, 42, 36)
     neck_ray = ray_from_to_fix((neck_tgt[0] - 80_000, neck_tgt[1] - 25_000, neck_tgt[2]), neck_tgt)
-    peak_ray = ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41))
+    peak_ray = ray_from_to_fix(world_to_fix(0.05, 1.45, 0.35), cell_center_fix(37, 40, 49))
     face_ray = ray_from_to_fix(world_to_fix(0.05, 0.05, 1.45), cell_center_fix(36, 36, 36))
-    crev_ray = ray_from_to_fix(world_to_fix(-0.10, 0.15, 1.45), cell_center_fix(32, 40, 36))
-    side_ray = ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(48, 36, 36))
+    crev_ray = ray_from_to_fix(world_to_fix(0.0, 0.10, 1.45), cell_center_fix(34, 17, 36))
+    side_ray = ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(54, 17, 36))
     miss_ray = (world_to_fix(0.0, 0.95, 1.45), world_to_fix(0.0, 0.0, -1.0))
 
     strikes = [(neck_ray[0], neck_ray[1], 1000) for _ in range(43)]

@@ -49,10 +49,10 @@ def test_provisional_binary_asset_verification(loaded_asset):
     assert loaded_asset.binary_file_sha256 != loaded_asset.physical_fingerprint
     assert loaded_asset.payload_sha256 == manifest["payload_sha256"]
 
-    # Provenance and provisional approval boundary metadata recorded inside binary
-    assert loaded_asset.metadata["asset_status"] == "PROVISIONAL_STAGE1_TEST_ASSET_NOT_FROZEN"
+    # Provenance and freeze metadata recorded inside binary
+    assert loaded_asset.metadata["asset_status"] == "FROZEN_CANONICAL_V1_TRIPO_BAKE"
     assert loaded_asset.metadata["format_version"] == ASSET_FORMAT_VERSION
-    assert loaded_asset.metadata["candidate_name"] == "approved_original_rock_v2_final_check_72"
+    assert loaded_asset.metadata["candidate_name"] == "tripo_studio_h35_v2_bake_72_frozen"
 
     # Full hydration + topology check
     st = StoneState.from_asset(loaded_asset, verify_invariants=True)

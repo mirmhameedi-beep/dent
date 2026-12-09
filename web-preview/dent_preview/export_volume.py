@@ -56,7 +56,7 @@ def export_density_volume_f32(
         "render_method": "option_a_volume_raymarch_iso120",
         "note": (
             "Authoritative provisional density for Option A trilinear ISO preview. "
-            "Density values are unchanged from dent_stone_v1.bin."
+            "Density values are unchanged from the canonical dent_stone_v1.bin."
         ),
     }
     out_meta.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
