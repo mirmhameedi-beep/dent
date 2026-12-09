@@ -1,0 +1,28 @@
+{
+  "iou": 0.1853803095159697,
+  "intersection": 16890,
+  "union": 91110,
+  "ref_moments": {
+    "centroid_x": 0.48379965304610784,
+    "peak_x": 0.8622129436325678,
+    "base_width_frac": 0.13333333333333333,
+    "aspect_wh": 1.5,
+    "fill": 0.30425130208333334
+  },
+  "model_moments": {
+    "centroid_x": 0.4787905145529375,
+    "peak_x": 0.1534446764091858,
+    "base_width_frac": 0.20208333333333334,
+    "aspect_wh": 1.5,
+    "fill": 0.39887369791666666
+  },
+  "deltas": {
+    "centroid_x": -0.005009138493170362,
+    "peak_x": -0.708768267223382,
+    "base_width_frac": 0.06875,
+    "aspect_wh": 0.0,
+    "fill": 0.09462239583333332
+  },
+  "baseline_v2_iou": 0.3084,
+  "improvement": -0.1230196904840303
+}

@@ -1,0 +1,10 @@
+blender_version=5.3.0
+bpy_ok=True
+build_platform=Windows
+engines=BLENDER_EEVEE=ok(current=BLENDER_EEVEE);BLENDER_EEVEE_NEXT=fail(bpy_struct: item.attr = val: enum "BLENDER_EEVEE_NEXT" not found in ('BLENDER_EEVEE', 'BLENDER_WORKBENCH', 'CYCLES'));CYCLES=ok(current=CYCLES);BLENDER_WORKBENCH=ok(current=BLENDER_WORKBENCH)
+cycles_devices=CPU:11th Gen Intel Core i7-1165G7 @ 2.80GHz:ok=False
+cycles_compute_device_type=NONE
+saved=True size=85886
+reopened_objects=['VerifyCube']
+gpu_backend=VULKAN
+gpu_platform_error=module 'gpu.platform' has no attribute 'platform_vendor_get'

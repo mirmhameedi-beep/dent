@@ -1,0 +1,15 @@
+{
+  "status": "approved_as_is",
+  "approved_at": "2026-12-09",
+  "approved_by": "founder",
+  "asset": "candidates/tripo/raw_v2/tripo_studio_h35_pbr_meshopt_v2.glb",
+  "provider": "Tripo Studio",
+  "ai_model": "H3.5 Preview",
+  "operation_id": "d543ef06-fd66-4cbd-bad6-d85fe24ea35c",
+  "project_id": "a1c1a960-4ce6-43bc-a2f3-f0ccd224824a",
+  "notes": "Approved as-is: textured Tripo fidelity preserved. Review used +25% scale view only (no remesh). Bottom viewed and accepted.",
+  "review_pngs": [
+    "comparisons/tripo_studio_v2_regen/VIEW_textured_3d.png",
+    "comparisons/tripo_studio_v2_regen/VIEW_bottom.png"
+  ]
+}

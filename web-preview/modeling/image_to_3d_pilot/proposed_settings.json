@@ -1,0 +1,124 @@
+{
+  "status": "FOUNDER_APPROVED_LEAN_USD5_AWAITING_API_KEYS",
+  "approval": {
+    "date": "2026-12-09",
+    "ceiling_usd": 5,
+    "path": "Tripo textured ~$0.30 + fal Rodin ~$0.40; Meshy deferred (Pro $20)",
+    "upload_photo_authorized": true,
+    "optional_tripo_h35": false
+  },
+  "sole_visual_input": "web-preview/references/approved-rock-reference.png",
+  "pilot_input_copy": "web-preview/modeling/image_to_3d_pilot/input/approved-rock-reference.png",
+  "input_verified": {
+    "format": "PNG",
+    "size_px": [1024, 607],
+    "bytes": 1070957,
+    "within_meshy_limits": "JPG/PNG/WebP ≤20MB, ≥32px/side — YES",
+    "within_tripo_limits": "PNG/JPEG/WebP ≤20MB, recommend ≥256×256 — YES"
+  },
+  "common_prompt_file": "input/common_generation_prompt.txt",
+  "seed_policy": "Use provider default unless seed is supported and settable identically; record actual seed if returned.",
+  "candidates": {
+    "tripo": {
+      "provider": "Tripo Developers API",
+      "docs": "https://developers.tripo3d.ai/en/docs/generation-image-to-model/standard",
+      "endpoint": "POST https://openapi.tripo3d.ai/v3/generation/image-to-model",
+      "proposed_model": "v3.1-20260211",
+      "proposed_model_note": "Docs list v3.1-20260211 as recommended stable; H3.5 (v3.5-20261108) is Preview — optional second run only if founder approves extra cost.",
+      "settings": {
+        "texture": true,
+        "pbr": true,
+        "texture_quality": "standard",
+        "enable_image_autofix": false,
+        "prompt": "from common_generation_prompt.txt if API accepts text with image; else omit and record"
+      },
+      "export": "Retain signed model_url (GLB). Optional convert to OBJ via /models/convert ($0.05 basic).",
+      "account_required": "Tripo developer account + API key + prepaid balance",
+      "estimated_cost_usd": {
+        "primary_run_h31_textured": 0.3,
+        "optional_h35_textured": 0.4,
+        "optional_convert_obj": 0.05,
+        "max_if_primary_only": 0.35,
+        "max_if_h35_extra": 0.8
+      },
+      "commercial_rights": "Confirm current Tripo consumer/developer Terms on approval day before commercial product use.",
+      "privacy": "Image uploaded to Tripo; confirm retention/training policy on approval day."
+    },
+    "meshy": {
+      "provider": "Meshy API v2",
+      "docs": "https://docs.meshy.ai/en/api/v2/image-to-3d",
+      "endpoint": "POST https://api.meshy.ai/openapi/v2/image-to-3d",
+      "proposed_model": "meshy-7.1",
+      "proposed_model_note": "meshy-7.5 is latest/finest; propose 7.1 for balance. Founder may choose 7.5 (+same credit band).",
+      "settings": {
+        "ai_model": "meshy-7.1",
+        "should_texture": true,
+        "texture_model": "meshy-7",
+        "texture_resolution": "2k",
+        "texture_prompt": "from common_generation_prompt.txt (≤800 chars — prompt fits)",
+        "target_formats": ["glb"],
+        "geometry_resolution": "default (no Ultra surcharge unless approved)"
+      },
+      "export": "GLB default; retain any returned texture maps unmodified in candidates/meshy/raw/",
+      "account_required": "Meshy Pro or higher for API ($20/mo Pro). Web Workspace Free possible but Free outputs are CC BY 4.0.",
+      "estimated_cost_usd": {
+        "api_credits_textured_2k": 30,
+        "pro_subscription_monthly_usd": 20,
+        "note": "If already on Pro, marginal cost is credits only. Pilot max assumes one Pro month OR use of existing credits.",
+        "max_pilot_meshy_usd": 20
+      },
+      "commercial_rights": "Paid plans: private, full commercial, you own output. Free: CC BY 4.0 with attribution.",
+      "privacy": "Image uploaded to Meshy; review ToS/privacy before upload."
+    },
+    "rodin": {
+      "provider": "Hyper3D Rodin Gen-2.5",
+      "docs_api": "https://docs.hyper3d.ai/en/api-specification/rodin-gen2-5",
+      "docs_pricing": "https://hyper3d.ai/pricing",
+      "proposed_path": "web_creator_preferred_for_pilot",
+      "proposed_path_reason": "Native Rodin API requires Business plan (~$120/mo). For a 1-shot pilot, Creator web (pay-by-result) or fal/FlyMy gateway (~$0.40/run listed by third parties) avoids Business seat unless founder wants API automation now.",
+      "settings_web_or_api": {
+        "tier": "Gen-2.5-Medium",
+        "mesh_mode": "Raw",
+        "quality": "medium",
+        "geometry_file_format": "glb",
+        "images": ["approved-rock-reference.png"],
+        "prompt": "from common_generation_prompt.txt"
+      },
+      "export": "GLB + textures; store unmodified under candidates/rodin/raw/",
+      "account_required": "Hyper3D Creator (web) OR Business (API) OR fal/FlyMy account",
+      "estimated_cost_usd": {
+        "api_credits_gen25_base": "0.5 credits (Hyper3D units)",
+        "fal_or_flymy_third_party_list": "~0.40 USD per run (verify at purchase time)",
+        "creator_subscription_if_chosen_usd": 30,
+        "business_api_if_chosen_usd": 120,
+        "max_pilot_rodin_recommended_usd": 30
+      },
+      "commercial_rights": "Paid plans include commercial use per Hyper3D feature FAQ; confirm Terms on approval day.",
+      "privacy": "Rodin API: payloads/outputs retained 7 days, not used to train (docs.hyper3d.ai data-retention). Web ToS may differ — confirm path chosen."
+    }
+  },
+  "unavoidable_setting_differences": [
+    "Tripo uses model version IDs (v3.1-…); Meshy uses ai_model + texture_model; Rodin uses Gen-2.5 tier + mesh_mode — cannot be literally identical.",
+    "Meshy texture_prompt hard-caps 800 characters (common prompt fits).",
+    "Tripo may not accept the same long text prompt with image-to-model; if rejected, run image-only and record the omission.",
+    "Rodin native API needs Business; pilot may use web Creator or third-party gateway instead of identical API surface.",
+    "Seeds / RNG controls differ or are absent — bit-identical geometry across vendors is impossible."
+  ],
+  "maximum_cost_cap_request_usd": {
+    "recommended_pilot_ceiling": 55,
+    "breakdown": {
+      "tripo_primary": 0.35,
+      "meshy_pro_month_or_credits": 20,
+      "rodin_creator_or_single_run": 30,
+      "contingency": 4.65
+    },
+    "lean_ceiling_if_founder_rejects_subscriptions": 5,
+    "lean_path": "Tripo pay-as-you-go (~$0.30) + Meshy Free web one gen (CC BY — not ideal for product) OR Meshy Pro only + Tripo + Rodin via fal ~$0.40 without Rodin Creator seat"
+  },
+  "evaluation_after_download": {
+    "blender_project": "image_to_3d_pilot/Dent_ImageTo3D_Pilot_Eval.blend (created after downloads)",
+    "camera": "CAM_Front_Ortho only; identity mesh after axis fix; NO LR overwrite of review PNGs",
+    "raw_policy": "candidates/*/raw/ never remesh/decimate/smooth",
+    "inspection_copies": "candidates/*/inspection/ may receive non-destructive transforms only"
+  }
+}

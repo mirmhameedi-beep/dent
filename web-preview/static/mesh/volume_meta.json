@@ -1,0 +1,28 @@
+{
+  "format": "dent_density_f32_v1",
+  "grid_l": 72,
+  "dtype": "float32_le",
+  "order": "three_data3d_xyz_i_fastest",
+  "axis_map": {
+    "tex_x": "i",
+    "tex_y": "j",
+    "tex_z": "k"
+  },
+  "units": "density_absolute",
+  "iso_level": 120.0,
+  "origin": [
+    -1.0500030517578125,
+    -1.0500030517578125,
+    -1.0500030517578125
+  ],
+  "span": [
+    2.100006103515625,
+    2.100006103515625,
+    2.100006103515625
+  ],
+  "byte_length": 1492992,
+  "sha256": "ddd5248ccc4dd8354912f9d171c57e2eeaff5fc4a9687b4b938a4f83698794e2",
+  "filename": "dent_density_f32.bin",
+  "render_method": "option_a_volume_raymarch_iso120",
+  "note": "Authoritative provisional density for Option A trilinear ISO preview. Density values are unchanged from dent_stone_v1.bin."
+}

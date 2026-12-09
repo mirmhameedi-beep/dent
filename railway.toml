@@ -1,0 +1,10 @@
+# Applies to CLI deploys of the linked preview service only.
+# Production `dent` service uses GitHub/Nixpacks from /backend and must not use this file.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "web-preview/Dockerfile"
+
+[deploy]
+healthcheckPath = "/api/preview-meta"
+healthcheckTimeout = 45
+restartPolicyType = "ON_FAILURE"

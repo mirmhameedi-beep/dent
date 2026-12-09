@@ -1,0 +1,10 @@
+{
+  "material": "MAT_V3_Geological",
+  "albedo": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v3_review\\textures\\v3_albedo.png",
+  "roughness": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v3_review\\textures\\v3_roughness.png",
+  "height": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v3_review\\textures\\v3_height.png",
+  "photo_projection": "UVMap_Photo from object XZ (CAM right=\u2212X accounted)",
+  "metallic": 0.0,
+  "style": "matte charcoal basalt with muted copper inclusions; no gold/glow",
+  "texture_resolution": "1024\u00b2 procedural + 1024\u00d7607 photo"
+}

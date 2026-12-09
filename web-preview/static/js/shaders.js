@@ -1,0 +1,321 @@
+/** Option A density raymarch + approved studio material (GLSL).
+ *
+ * Authentic ISO=120 isosurface only — no display-only geometry sculpt.
+ * Material / lighting aligned to research/v1-decision-baseline render_approved_rock.py.
+ */
+export const VERT = /* glsl */ `
+varying vec3 vWorldPos;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+export const FRAG = /* glsl */ `
+precision highp float;
+precision highp sampler3D;
+
+uniform sampler3D uDensity;
+uniform float uIso;
+uniform vec3 uOrigin;
+uniform vec3 uSpan;
+uniform vec3 uCamPos;
+uniform vec2 uResolution;
+uniform float uGeometryOnly; // 1.0 = limestone albedo inspection; 0.0 = charcoal/copper
+
+varying vec3 vWorldPos;
+
+float latticeHash(vec3 c, float seed) {
+  float v = dot(c, vec3(374761.393, 668265.263, 2147483.647)) + seed * 1597334.677;
+  v = fract(sin(v) * 43758.5453);
+  return v * 2.0 - 1.0;
+}
+
+float hashNoise(vec3 p, float freq, float seed) {
+  vec3 xs = p * freq + vec3(seed * 13.7, seed * 29.3, seed * 47.1);
+  vec3 i = floor(xs);
+  vec3 f = fract(xs);
+  vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+  float c000 = latticeHash(i + vec3(0.0, 0.0, 0.0), seed);
+  float c100 = latticeHash(i + vec3(1.0, 0.0, 0.0), seed);
+  float c010 = latticeHash(i + vec3(0.0, 1.0, 0.0), seed);
+  float c110 = latticeHash(i + vec3(1.0, 1.0, 0.0), seed);
+  float c001 = latticeHash(i + vec3(0.0, 0.0, 1.0), seed);
+  float c101 = latticeHash(i + vec3(1.0, 0.0, 1.0), seed);
+  float c011 = latticeHash(i + vec3(0.0, 1.0, 1.0), seed);
+  float c111 = latticeHash(i + vec3(1.0, 1.0, 1.0), seed);
+
+  float c00 = mix(c000, c100, u.x);
+  float c10 = mix(c010, c110, u.x);
+  float c01 = mix(c001, c101, u.x);
+  float c11 = mix(c011, c111, u.x);
+  float c0 = mix(c00, c10, u.y);
+  float c1 = mix(c01, c11, u.y);
+  return mix(c0, c1, u.z);
+}
+
+vec3 worldToTex(vec3 w) {
+  return (w - uOrigin) / uSpan;
+}
+
+float sampleDens(vec3 w) {
+  vec3 t = worldToTex(w);
+  if (any(lessThan(t, vec3(0.0))) || any(greaterThan(t, vec3(1.0)))) return 0.0;
+  return texture(uDensity, t).r;
+}
+
+vec3 densGrad(vec3 w) {
+  float e = length(uSpan) * 0.0018;
+  return vec3(
+    sampleDens(w + vec3(e, 0.0, 0.0)) - sampleDens(w - vec3(e, 0.0, 0.0)),
+    sampleDens(w + vec3(0.0, e, 0.0)) - sampleDens(w - vec3(0.0, e, 0.0)),
+    sampleDens(w + vec3(0.0, 0.0, e)) - sampleDens(w - vec3(0.0, 0.0, e))
+  ) / (2.0 * e);
+}
+
+bool hitAabb(vec3 ro, vec3 rd, vec3 bmin, vec3 bmax, out float t0, out float t1) {
+  vec3 inv = 1.0 / rd;
+  vec3 tmin = (bmin - ro) * inv;
+  vec3 tmax = (bmax - ro) * inv;
+  vec3 t1v = min(tmin, tmax);
+  vec3 t2v = max(tmin, tmax);
+  t0 = max(max(t1v.x, t1v.y), t1v.z);
+  t1 = min(min(t2v.x, t2v.y), t2v.z);
+  return t1 >= max(t0, 0.0);
+}
+
+float facetedH(vec3 q) {
+  float r1 = 1.0 - abs(hashNoise(q, 14.0, 941.0));
+  float r2 = 1.0 - abs(hashNoise(q, 34.0, 977.0));
+  float r3 = hashNoise(q, 78.0, 997.0);
+  return 0.55 * r1 + 0.30 * r2 + 0.15 * r3;
+}
+
+vec3 evalAlbedo(vec3 w, vec3 n, float ao) {
+  float X = w.x;
+  float Y = w.y;
+  float Z = w.z;
+  float u = 0.78 * X + 0.44 * Y - 0.44 * Z;
+  float v = -0.34 * X + 0.88 * Y + 0.33 * Z;
+  float ww = 0.52 * X - 0.12 * Y + 0.85 * Z;
+  vec3 p = vec3(u, v, ww);
+  vec3 pw = vec3(X, Y, Z);
+
+  float n_broad = hashNoise(p, 2.8, 401.0);
+  float n_med = hashNoise(p, 8.5, 509.0);
+  float n_fine = hashNoise(p, 24.0, 617.0);
+  float n_grain = hashNoise(pw, 62.0, 733.0);
+  float n_micro = hashNoise(p, 115.0, 857.0);
+
+  float base_tone = 0.5 + 0.5 * n_broad;
+  float grain_var = 4.2 * n_med + 4.6 * n_fine + 3.8 * n_grain + 2.6 * n_micro;
+  // Deep charcoal / near-black basalt (kept dark even under key light)
+  vec3 albedo = vec3(
+    16.0 + 12.0 * base_tone + grain_var,
+    16.0 + 11.0 * base_tone + grain_var * 0.96,
+    18.0 + 12.0 * base_tone + grain_var * 0.94
+  );
+
+  float warp = hashNoise(p, 5.2, 821.0);
+  float ox_zone = clamp(
+    0.5 + 0.65 * hashNoise(p + vec3(0.25 * warp, -0.20 * warp, 0.22 * warp), 3.4, 443.0),
+    0.0, 1.0
+  );
+  float seam_field = exp(-pow(abs(n_med + 0.42 * n_fine + 0.18 * warp) / 0.22, 2.0));
+  float band_a = 0.5 + 0.5 * sin((2.4 * u + 1.7 * ww + 0.55 * warp) * 6.2831853);
+  float band_b = 0.5 + 0.5 * sin((1.1 * v - 2.0 * u + 0.35 * n_med) * 6.2831853 * 1.7);
+  float band = pow(clamp(band_a * 0.65 + band_b * 0.45, 0.0, 1.0), 1.35);
+  float crevice_bias = clamp((0.92 - ao) * 2.1, 0.0, 1.0);
+  float height_bias = clamp(1.05 - (Y + 0.20) / 0.95, 0.22, 1.0);
+  float rust_raw =
+    0.58 * ox_zone * (0.30 + 0.70 * crevice_bias) * height_bias
+    + 0.48 * seam_field * ox_zone * (0.35 + 0.65 * height_bias)
+    + 0.22 * abs(n_fine)
+    + 0.16 * band * (0.40 + 0.60 * ox_zone);
+  float rust_mask = clamp((rust_raw - 0.28) * 2.7, 0.0, 1.0);
+  rust_mask = clamp(rust_mask * (0.70 + 0.42 * clamp(0.5 + 0.5 * n_grain, 0.0, 1.0)), 0.0, 0.72);
+
+  float rv = clamp(0.5 + 0.45 * n_med + 0.35 * n_fine + 0.20 * n_grain, 0.0, 1.0);
+  // Muted oxidised copper / burnt-umber (not gold / not bright orange)
+  vec3 copper_col = vec3(110.0 + 58.0 * rv, 48.0 + 34.0 * rv, 22.0 + 16.0 * rv);
+  albedo = mix(albedo, copper_col, rust_mask);
+
+  float deep_crevice = clamp((0.76 - ao) * 3.8, 0.0, 1.0);
+  float quartz_pocket = clamp(0.55 + 0.70 * hashNoise(p, 5.2, 661.0), 0.0, 1.0);
+  float quartz_grains = clamp(0.45 + 0.65 * n_grain + 0.45 * n_micro, 0.0, 1.0);
+  float quartz_mask = clamp((deep_crevice * quartz_pocket * quartz_grains - 0.12) * 2.8, 0.0, 0.92);
+  vec3 quartz_col = vec3(202.0 + 26.0 * n_grain, 192.0 + 24.0 * n_grain, 178.0 + 22.0 * n_grain);
+  albedo = mix(albedo, quartz_col, quartz_mask);
+
+  float exposed_ridge = clamp((ao - 0.80) * 4.6, 0.0, 1.0) * clamp(0.45 + 0.60 * n_fine, 0.0, 1.0);
+  albedo = mix(albedo, vec3(114.0, 110.0, 108.0), 0.42 * exposed_ridge);
+
+  return clamp(albedo, 10.0, 240.0) / 255.0;
+}
+
+vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
+  float ao = 0.0;
+  for (int i = 0; i < 6; i++) {
+    float fi = float(i) + 1.0;
+    vec3 dir = normalize(n + 0.55 * vec3(
+      hashNoise(w + fi, 3.1, 11.0),
+      hashNoise(w + fi, 3.1, 23.0),
+      hashNoise(w + fi, 3.1, 37.0)
+    ));
+    float d = sampleDens(w + dir * (0.035 * fi));
+    ao += (d < uIso) ? 1.0 : 0.25;
+  }
+  ao = clamp(ao / 6.0, 0.2, 1.0);
+  ao = mix(ao, clamp(0.45 + 0.55 * n.y, 0.2, 1.0), 0.35);
+
+  float eps = 0.006;
+  float h0 = facetedH(w);
+  vec3 grad = vec3(
+    facetedH(w + vec3(eps, 0.0, 0.0)) - h0,
+    facetedH(w + vec3(0.0, eps, 0.0)) - h0,
+    facetedH(w + vec3(0.0, 0.0, eps)) - h0
+  ) / eps;
+  grad -= dot(grad, n) * n;
+  n = normalize(n - 0.028 * grad);
+
+  bool geoOnly = uGeometryOnly > 0.5;
+  vec3 albedo = geoOnly ? vec3(190.0, 187.0, 182.0) / 255.0 : evalAlbedo(w, n, ao);
+
+  vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));
+  vec3 rimDir = normalize(vec3(0.64, 0.66, -0.39));
+  vec3 fillDir = normalize(vec3(0.45, 0.25, 0.85));
+  vec3 viewDir = normalize(-rd);
+
+  float ndotl_key = max(0.0, dot(n, keyDir));
+  float ndotl_fill = max(0.0, dot(n, fillDir));
+  float ndotl_rim = max(0.0, dot(n, rimDir));
+
+  vec3 h_key = normalize(keyDir + viewDir);
+  vec3 h_rim = normalize(rimDir + viewDir);
+  float ndotv = max(0.02, dot(n, viewDir));
+  float fresnel = 0.04 + 0.42 * pow(1.0 - ndotv, 3.6);
+  float rough = clamp(0.74 + 0.16 * hashNoise(w, 24.0, 617.0), 0.56, 0.94);
+  float spec_exp = clamp(2.0 / max(pow(rough, 4.0), 0.07) - 2.0, 5.0, 36.0);
+  float spec_key = pow(max(0.0, dot(n, h_key)), spec_exp) * fresnel * (geoOnly ? 0.25 : 1.25);
+  float spec_rim = pow(max(0.0, dot(n, h_rim)), spec_exp * 0.75) * fresnel * (geoOnly ? 0.16 : 0.95);
+
+  vec3 keyCol = vec3(1.18, 1.09, 0.96);
+  vec3 fillCol = vec3(0.70, 0.76, 0.88);
+  vec3 rimCol = vec3(0.96, 0.98, 1.08);
+  vec3 ambCol = vec3(0.72, 0.75, 0.82);
+
+  float ao_deep = pow(ao, 1.65);
+  vec3 diff;
+  vec3 spec;
+  if (geoOnly) {
+    diff =
+        (0.20 * ambCol) * ao
+      + (0.78 * ndotl_key * keyCol) * (0.30 + 0.70 * ao)
+      + (0.15 * ndotl_fill * fillCol) * ao
+      + (0.16 * ndotl_rim * rimCol) * ao;
+    spec = (0.08 * spec_key * keyCol);
+  } else {
+    diff =
+        (0.18 * ambCol) * ao_deep
+      + (1.65 * ndotl_key * keyCol) * (0.18 + 0.82 * ao)
+      + (0.22 * ndotl_fill * fillCol) * ao_deep
+      + (0.62 * ndotl_rim * rimCol) * (0.35 + 0.65 * ao);
+    spec =
+      (0.40 * spec_key * keyCol + 0.32 * spec_rim * rimCol) * (0.28 + 0.72 * ao);
+  }
+
+  vec3 rgb = albedo * diff + spec;
+  float depthCue = 1.05 - 0.10 * clamp(tHit / 4.0, 0.0, 1.0);
+  rgb *= depthCue;
+
+  // ACES-ish tonemap (matches research renderer intent)
+  rgb = clamp(rgb, 0.0, 4.5);
+  rgb = (rgb * (2.51 * rgb + 0.03)) / (rgb * (2.43 * rgb + 0.59) + 0.14);
+  rgb = pow(clamp(rgb, 0.0, 1.0), vec3(1.06));
+  return rgb;
+}
+
+vec3 studioBg(vec2 uv) {
+  vec2 p = uv * 2.0 - 1.0;
+  p.x *= uResolution.x / max(uResolution.y, 1.0);
+  float r2 = dot(p, p);
+  float vig = clamp(1.0 - 0.42 * r2, 0.45, 1.0);
+  // Dark neutral geological studio
+  vec3 base = vec3(18.0, 18.0, 20.0) / 255.0;
+  vec3 c = base * vig;
+  float floor_m = smoothstep(-0.05, -0.90, p.y);
+  c = mix(c, vec3(28.0, 26.0, 24.0) / 255.0, 0.35 * floor_m);
+  return c;
+}
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec3 ro = uCamPos;
+  vec3 rd = normalize(vWorldPos - uCamPos);
+
+  vec3 bmin = uOrigin;
+  vec3 bmax = uOrigin + uSpan;
+  float tEnter;
+  float tExit;
+  if (!hitAabb(ro, rd, bmin, bmax, tEnter, tExit)) {
+    gl_FragColor = vec4(studioBg(uv), 1.0);
+    return;
+  }
+  tEnter = max(tEnter, 0.0);
+
+  float t = tEnter;
+  float dt = length(uSpan) / 320.0;
+  float prev = sampleDens(ro + rd * t);
+  bool hit = false;
+  float tHit = t;
+  for (int i = 0; i < 480; i++) {
+    t += dt;
+    if (t > tExit) break;
+    float d = sampleDens(ro + rd * t);
+    if (prev < uIso && d >= uIso) {
+      float a = t - dt;
+      float b = t;
+      for (int k = 0; k < 12; k++) {
+        float m = 0.5 * (a + b);
+        if (sampleDens(ro + rd * m) >= uIso) b = m; else a = m;
+      }
+      tHit = b;
+      hit = true;
+      break;
+    }
+    prev = d;
+  }
+
+  if (!hit) {
+    gl_FragColor = vec4(studioBg(uv), 1.0);
+    return;
+  }
+
+  vec3 pos = ro + rd * tHit;
+  vec3 g = densGrad(pos);
+  vec3 n = normalize(-g);
+  if (length(g) < 1e-6) n = normalize(-rd);
+
+  vec3 col = shadeStudio(pos, n, rd, tHit);
+  vec3 bg = studioBg(uv);
+  gl_FragColor = vec4(mix(bg, col, 0.99), 1.0);
+}
+`;
+
+export const BG_FRAG = /* glsl */ `
+precision highp float;
+uniform vec2 uResolution;
+void main() {
+  vec2 uv = gl_FragCoord.xy / uResolution;
+  vec2 p = uv * 2.0 - 1.0;
+  p.x *= uResolution.x / max(uResolution.y, 1.0);
+  float r2 = dot(p, p);
+  float vig = clamp(1.0 - 0.42 * r2, 0.45, 1.0);
+  vec3 base = vec3(18.0, 18.0, 20.0) / 255.0 * vig;
+  float floor_m = smoothstep(-0.05, -0.90, p.y);
+  base = mix(base, vec3(28.0, 26.0, 24.0) / 255.0, 0.35 * floor_m);
+  gl_FragColor = vec4(base, 1.0);
+}
+`;

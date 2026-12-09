@@ -1,0 +1,38 @@
+{
+  "provider": "Tripo Studio",
+  "status": "completed",
+  "path": "studio_web_free_credits",
+  "note": "Developers API wallet was empty (error 2010). Used Tripo Studio free credits instead. Studio Free plan blocks Export UI; raw GLB captured from viewer CDN signed URL (meshopt PBR).",
+  "api_key_created": "Dent lean rock pilot",
+  "api_attempt": {
+    "endpoint": "POST https://openapi.tripo3d.ai/v3/files",
+    "result": "blocked_insufficient_api_balance_code_2010"
+  },
+  "studio": {
+    "account": "mir.m.hameedi",
+    "plan": "basic/free",
+    "credits_before": 200,
+    "credits_after": 130,
+    "credits_spent": 70,
+    "endpoint": "POST https://api.tripo3d.ai/v2/studio/operation/image_to_model",
+    "project_id": "fbb41891-4451-45dd-a64a-35acc0398c20",
+    "operation_id": "01642853-63ea-4bfd-9e1d-d3cb26b6e9d2",
+    "ai_model": "H3.5 Preview",
+    "settings": {
+      "geometry_and_texture_members_only": false,
+      "generate_in_parts": false,
+      "texture_8k": false,
+      "privacy": "Public"
+    },
+    "reported_faces": 4992808,
+    "reported_vertices": 2538978,
+    "workspace_url": "https://studio.tripo3d.ai/workspace/generate/fbb41891-4451-45dd-a64a-35acc0398c20"
+  },
+  "input_file": "web-preview/modeling/image_to_3d_pilot/input/approved-rock-reference.png",
+  "local_glb": "web-preview/modeling/image_to_3d_pilot/candidates/tripo/raw/tripo_studio_h35_pbr_meshopt.glb",
+  "local_glb_bytes": 38226944,
+  "glb_variant": "tripo_pbr_model_*_meshopt.glb",
+  "estimated_cost_usd_if_api": 0.3,
+  "actual_cost": "70 Studio credits (free pool)",
+  "finished_at_local": "2026-12-09T19:40+05:30"
+}

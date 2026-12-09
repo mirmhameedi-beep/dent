@@ -1,0 +1,28 @@
+{
+  "status": "forensic_audit_NOT_approved",
+  "v24_created": false,
+  "mesh_modified": false,
+  "camera_diagnosis": {
+    "object_transform": "identity",
+    "intended_front": "+Y look -Y, Z up (XZ silhouette)",
+    "CAM_Front_Ortho": "correct look (0,-1,0)",
+    "v23_review_front_method": "temporary object Rx(90) + top ortho + image flip_ud",
+    "diagonal_stretch": "presentation pipeline + diagonal PCA + incomplete right mass; not a baked object rotation"
+  },
+  "silhouette": {
+    "prior_v23_iou": 0.6317,
+    "corrected_CAM_Front_Ortho_iou": 0.6304,
+    "peak_x_model": 0.742,
+    "peak_x_ref": 0.862,
+    "camera_fix_changes_iou": false
+  },
+  "geometry": {
+    "nonmanifold": 0,
+    "y_extrusion_walls": 0,
+    "mean_sharpness": 0.054,
+    "layered_underside_cause": "voxel remesh terracing + base Z plant",
+    "roundness_cause": "metaball heritage + weak fracture displace + remesh smoothing"
+  },
+  "recommendation": "rebuild angular volumetric masses; do not polish V2.3 with more remesh/displace; always review with CAM_Front_Ortho on unrotated mesh",
+  "continue_mesh": false
+}

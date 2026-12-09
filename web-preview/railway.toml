@@ -1,0 +1,12 @@
+# Preview-only Railway config. Do not apply to the production `dent` service.
+# Used when deploying with: railway up ./web-preview --path-as-root
+# Build context is the web-preview folder itself.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/api/preview-meta"
+healthcheckTimeout = 45
+restartPolicyType = "ON_FAILURE"
+startCommand = "python server.py"

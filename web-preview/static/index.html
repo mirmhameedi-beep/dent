@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dent — Physical Rock Preview</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/preview.css">
+</head>
+<body>
+  <div class="page">
+    <header class="brand-row">
+      <div class="brand">Dent</div>
+      <div class="badge">Physical Rock Preview</div>
+    </header>
+
+    <main class="stage">
+      <canvas id="viewer" aria-label="Physical rock 3D preview"></canvas>
+      <div class="overlay" id="loading">
+        <div class="status-card">Loading physical geometry…</div>
+      </div>
+      <div class="overlay" id="error" hidden>
+        <div class="status-card error" id="errorText">Failed to load rock.</div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="notice">Read-only preview — strikes are not yet enabled</div>
+      <div class="hint">Drag to rotate · Scroll or pinch to zoom · Right-drag / two-finger drag to pan</div>
+      <div class="meta" id="meta">Life remaining: …</div>
+    </footer>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="/js/viewer.js?v=approvedStudio2"></script>
+</body>
+</html>
+

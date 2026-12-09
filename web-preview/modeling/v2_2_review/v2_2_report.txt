@@ -1,0 +1,78 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "diagnosis": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v2_2_review\\V21_DIAGNOSIS.md",
+  "v21_root_cause": "2.5D silhouette occupancy-column extrusion: long Y-axis wall faces + ~34k non-manifold edges; front IoU measured only XZ footprint",
+  "v22_method": "overlapping metaball geological masses \u2192 mesh convert \u2192 voxel remesh (closed volume) \u2192 normal-space fracture displace \u2192 soft XZ silhouette constrain",
+  "previous_v21_iou": 0.8205,
+  "previous_v2_iou": 0.3084,
+  "silhouette_metrics": {
+    "iou": 0.49890978082346943,
+    "intersection": 35237,
+    "union": 70628,
+    "ref_moments": {
+      "centroid_x": 0.48379965304610784,
+      "peak_x": 0.8622129436325678,
+      "base_width_frac": 0.13333333333333333,
+      "aspect_wh": 1.5,
+      "fill": 0.30425130208333334
+    },
+    "model_moments": {
+      "centroid_x": 0.37472541175703006,
+      "peak_x": 0.5010438413361169,
+      "base_width_frac": 0.33125,
+      "aspect_wh": 1.5,
+      "fill": 0.3849739583333333
+    },
+    "deltas": {
+      "centroid_x": -0.10907424128907778,
+      "peak_x": -0.36116910229645094,
+      "base_width_frac": 0.19791666666666666,
+      "aspect_wh": 0.0,
+      "fill": 0.08072265624999997
+    },
+    "baseline_v2_iou": 0.3084,
+    "improvement": 0.19050978082346942,
+    "orientation": "ud"
+  },
+  "mesh": {
+    "verts": 11512,
+    "faces": 11575,
+    "nonmanifold_edges": 173,
+    "zero_area_faces": 0,
+    "parts_before_keep": 2,
+    "wall_like_streak_faces": 0,
+    "edge_face_hist": {
+      "0": 1,
+      "1": 67,
+      "2": 22963,
+      "3": 48,
+      "4": 50,
+      "5": 4,
+      "6": 3
+    },
+    "bounds_x": [
+      -0.9283451437950134,
+      0.8167592287063599
+    ],
+    "bounds_y": [
+      -0.771136462688446,
+      0.10757748782634735
+    ],
+    "bounds_z": [
+      0.0,
+      1.0242902040481567
+    ]
+  },
+  "blend": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\Dent_Rock_V2_2_Development.blend",
+  "glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\exports\\Dent_Rock_V2_2_Visual.glb",
+  "glb_bytes": 1252984,
+  "v2_preserved": true,
+  "v21_preserved": true,
+  "materials": "neutral clay only \u2014 no mineral veins",
+  "limitations": [
+    "Sides/rear authored from formation layout + noise, not photogrammetry",
+    "Silhouette soft-constrain may leave residual outline error",
+    "Metaball base can look rounded until further sculpt pass"
+  ],
+  "physics": "untouched"
+}

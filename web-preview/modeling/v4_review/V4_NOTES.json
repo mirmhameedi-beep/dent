@@ -1,0 +1,17 @@
+{
+  "approach": "simple silhouette solid + formation pulls + matte material",
+  "not_used": [
+    "photo projection",
+    "IoU optimisation",
+    "V3 mesh",
+    "external APIs"
+  ],
+  "verts": 4848,
+  "faces": 6876,
+  "dims": [
+    2.0204716324806213,
+    1.2710608839988708,
+    1.3427257537841797
+  ],
+  "material": "MAT_V4_MatteRock roughness 0.92 metallic 0"
+}

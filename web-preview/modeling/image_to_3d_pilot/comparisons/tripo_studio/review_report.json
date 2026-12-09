@@ -1,0 +1,59 @@
+{
+  "provider": "Tripo Studio",
+  "raw_glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\candidates\\tripo\\raw\\tripo_studio_h35_pbr_meshopt.glb",
+  "inspection_glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\candidates\\tripo\\inspection\\tripo_studio_h35_pbr_meshopt_INSPECTION.glb",
+  "mesh": {
+    "name": "ROCK_TRIPO_STUDIO",
+    "verts": 2538978,
+    "faces": 4992808,
+    "matrix_world_is_identity": true,
+    "axis_note": "applied_Rx-90_y_up_to_z_up",
+    "pre_fit_spans": [
+      0.98089599609375,
+      0.980316162109375,
+      0.57489013671875
+    ]
+  },
+  "camera": {
+    "location": [
+      0.0,
+      5.299527168273926,
+      0.4688693881034851
+    ],
+    "rotation_euler_deg": [
+      90.00000250447816,
+      0.0,
+      180.00000500895632
+    ],
+    "ortho_scale": 1.6959999799728394,
+    "look": [
+      0.0,
+      -1.0,
+      0.0
+    ],
+    "up": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "right": [
+      -1.0,
+      -0.0,
+      0.0
+    ]
+  },
+  "silhouette_metrics": {
+    "absolute_iou_true_cam": 0.5021585814017102,
+    "absolute_iou_lr_compare_only": 0.512791644708475,
+    "bbox_norm_iou_true_cam": 0.536428882122662,
+    "bbox_norm_iou_lr_compare_only": 0.5540035195776507,
+    "note": "LR metrics are compare-only; TRUE_CAM fronts were never overwritten"
+  },
+  "outputs": {
+    "front_sil_TRUE_CAM": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\comparisons\\tripo_studio\\front_sil_TRUE_CAM.png",
+    "front_clay_TRUE_CAM": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\comparisons\\tripo_studio\\front_clay_TRUE_CAM.png",
+    "front_textured_TRUE_CAM": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\comparisons\\tripo_studio\\front_textured_TRUE_CAM.png",
+    "front_clay_LR_COMPARE_ONLY": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\comparisons\\tripo_studio\\front_clay_LR_COMPARE_ONLY.png",
+    "front_sil_LR_COMPARE_ONLY": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\comparisons\\tripo_studio\\front_sil_LR_COMPARE_ONLY.png"
+  }
+}

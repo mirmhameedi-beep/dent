@@ -1,0 +1,82 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "method": "V2.2 volumetric base \u2192 densify \u2192 formation-guided angular sculpt (peak/center/left/base planes + photo crevice carve) \u2192 silhouette constrain \u2192 manifold remesh cleanup",
+  "formations": [
+    "dominant rear-right leaning peak (~0.86)",
+    "central interlocking angular masses",
+    "left secondary fractured formations",
+    "broad irregular lower base",
+    "photo-guided deep crevices carved into volume"
+  ],
+  "silhouette_metrics": {
+    "iou": 0.6316921218905106,
+    "intersection": 42890,
+    "union": 67897,
+    "ref_moments": {
+      "centroid_x": 0.48379965304610784,
+      "peak_x": 0.8622129436325678,
+      "base_width_frac": 0.13333333333333333,
+      "aspect_wh": 1.5,
+      "fill": 0.30425130208333334
+    },
+    "model_moments": {
+      "centroid_x": 0.46741736633619346,
+      "peak_x": 0.7421711899791231,
+      "base_width_frac": 0.12083333333333333,
+      "aspect_wh": 1.5,
+      "fill": 0.41701822916666664
+    },
+    "deltas": {
+      "centroid_x": -0.016382286709914373,
+      "peak_x": -0.12004175365344472,
+      "base_width_frac": -0.012499999999999997,
+      "aspect_wh": 0.0,
+      "fill": 0.1127669270833333
+    },
+    "baseline_v2_iou": 0.3084,
+    "improvement": 0.3232921218905106,
+    "orientation": "ud"
+  },
+  "baselines": {
+    "v2_iou": 0.3084,
+    "v21_iou": 0.8205,
+    "v22_iou": 0.4989
+  },
+  "mesh": {
+    "verts": 20666,
+    "faces": 20706,
+    "nonmanifold_edges": 0,
+    "zero_area_faces": 0,
+    "wall_like_streak_faces": 0,
+    "parts_before_keep": 10,
+    "edge_face_hist": {
+      "2": 41372
+    },
+    "bounds_x": [
+      -0.9447381496429443,
+      0.6370890736579895
+    ],
+    "bounds_y": [
+      -0.8334141373634338,
+      0.06820270419120789
+    ],
+    "bounds_z": [
+      0.000934833602514118,
+      1.084683895111084
+    ]
+  },
+  "blend": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\Dent_Rock_V2_3_Development.blend",
+  "glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\exports\\Dent_Rock_V2_3_Visual.glb",
+  "glb_bytes": 2481388,
+  "preserved": [
+    "V2",
+    "V2.1",
+    "V2.2"
+  ],
+  "materials": "neutral clay only",
+  "physics": "untouched",
+  "peak_refine": true,
+  "nonmanifold_edges": 0,
+  "verts": 24758,
+  "faces": 24783
+}

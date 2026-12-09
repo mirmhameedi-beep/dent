@@ -1,0 +1,13 @@
+{
+  "status": "clay_shape_accepted_padding_refit_done",
+  "accepted_at": "2026-12-09",
+  "accepted_by": "founder",
+  "notes": "Founder accepted clay 72^3 shape vs photo direction. Padding refit required before any freeze; completed with padding_ok=true (fit margin 5.0, min required 4.0). Asset remains PROVISIONAL_TRIPO_V2_BAKE_NOT_FROZEN and does not replace dent_stone_v1.bin.",
+  "asset_bin": "out/dent_stone_tripo_v2_bake.bin",
+  "physics_candidate_copy": "backend/physics/assets/candidates/dent_stone_tripo_v2_bake.bin",
+  "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
+  "padding_ok": true,
+  "iso_visible_cells": 40676,
+  "lifetime_L0": 1000000000,
+  "frozen": false
+}

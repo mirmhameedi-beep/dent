@@ -1,0 +1,33 @@
+{
+  "baseline_iou_bbox_normalized": 0.30843163538873997,
+  "intersection": 46018,
+  "union": 149200,
+  "ref_moments": {
+    "centroid_x": 0.48379965304610784,
+    "peak_x": 0.8622129436325678,
+    "base_width_frac": 0.13333333333333333,
+    "aspect_wh": 1.5,
+    "fill": 0.30425130208333334
+  },
+  "v2_moments": {
+    "centroid_x": 0.49377260083278135,
+    "peak_x": 0.5,
+    "base_width_frac": 1.0,
+    "aspect_wh": 1.5,
+    "fill": 0.96669921875
+  },
+  "root_causes": [
+    "Voxel remesh after silhouette extrude rounded/destroyed jagged outline teeth",
+    "Boolean fracture cutters fragmented and reshaped the outer mass beyond the photo silhouette",
+    "Photo-guided displace and angular noise expanded/warped the front outline",
+    "Resulting front mass reads as a stylised elongated blob rather than interlocking angular formations",
+    "Peak/shoulder placement drifted vs photo (see moment deltas)"
+  ],
+  "deltas": {
+    "centroid_x": 0.009972947786673514,
+    "peak_x": -0.36221294363256784,
+    "base_width_frac": 0.8666666666666667,
+    "aspect_wh": 0.0,
+    "fill": 0.6624479166666666
+  }
+}

@@ -1,0 +1,159 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "stage": "A_neutral_clay",
+  "method": "Founder-approved F1\u2013F5 + corrected F6 continuous underlying mass from reference_landmarks.json; custom fractured meshes; EXACT boolean union; fine seal remesh; C1\u2013C5 geometric crevice carve; XZ silhouette constrain. Front via CAM_Front_Ortho identity mesh only.",
+  "f6_correction": "Continuous irregular underlying geological mass \u2014 not a rectangular platform",
+  "c4": "Explicit outer fractured break of F1 (labelled on formation map)",
+  "formations": [
+    "F1",
+    "F2",
+    "F3a/F3b",
+    "F4",
+    "F5",
+    "F6"
+  ],
+  "front_camera": "CAM_Front_Ortho on identity mesh (no Rx90)",
+  "silhouette": {
+    "direct_no_flip": {
+      "iou": 0.20929916389096595,
+      "intersection": 18474,
+      "union": 88266,
+      "ref_moments": {
+        "centroid_x": 0.48379965304610784,
+        "peak_x": 0.8622129436325678,
+        "base_width_frac": 0.13333333333333333,
+        "aspect_wh": 1.5,
+        "fill": 0.30425130208333334
+      },
+      "model_moments": {
+        "centroid_x": 0.5382990982297716,
+        "peak_x": 0.14718162839248433,
+        "base_width_frac": 0.3125,
+        "aspect_wh": 1.5,
+        "fill": 0.3906705729166667
+      },
+      "deltas": {
+        "centroid_x": 0.054499445183663786,
+        "peak_x": -0.7150313152400836,
+        "base_width_frac": 0.17916666666666667,
+        "aspect_wh": 0.0,
+        "fill": 0.08641927083333334
+      },
+      "baseline_v2_iou": 0.3084,
+      "improvement": -0.09910083610903406
+    },
+    "orient_search_diag": {
+      "best_blind": "lr",
+      "best_blind_iou": 0.6462568247015639,
+      "lr_iou": 0.6462568247015639,
+      "lr_peak": 0.8528183716075156,
+      "lr_base_width": 0.3125,
+      "lr_fill": 0.3906705729166667,
+      "ref_moments": {
+        "centroid_x": 0.48379965304610784,
+        "peak_x": 0.8622129436325678,
+        "base_width_frac": 0.13333333333333333,
+        "aspect_wh": 1.5,
+        "fill": 0.30425130208333334
+      },
+      "model_moments_lr": {
+        "centroid_x": 0.46170090177022843,
+        "peak_x": 0.8528183716075156,
+        "base_width_frac": 0.3125,
+        "aspect_wh": 1.5,
+        "fill": 0.3906705729166667
+      }
+    },
+    "reported_iou": 0.6462568247015639,
+    "reported_peak": 0.8528183716075156,
+    "orientation_used_for_report": "lr",
+    "note": "CAM_Front_Ortho on identity mesh. Reported score uses lr because CAM Rz=180 mirrors X; reference image not flipped; no object Rx90."
+  },
+  "baselines": {
+    "v21_iou": 0.82,
+    "v23_iou": 0.63,
+    "v24_iou": 0.73
+  },
+  "mesh": {
+    "verts": 88610,
+    "faces": 88566,
+    "nonmanifold_edges": 0,
+    "zero_area_faces": 0,
+    "wall_like_streak_faces": 0,
+    "parts_before_keep": 1,
+    "peak_x_norm_bbox": 0.8601789517599263,
+    "bounds_x": [
+      -1.0062651634216309,
+      1.034898042678833
+    ],
+    "bounds_y": [
+      -1.466475486755371,
+      0.24616821110248566
+    ],
+    "bounds_z": [
+      0.00947364792227745,
+      1.3052009344100952
+    ],
+    "object_rotation_euler": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "object_scale": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "blend": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\Dent_Rock_V2_5_Development.blend",
+  "glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\exports\\Dent_Rock_V2_5_Visual.glb",
+  "glb_bytes": 10476204,
+  "preserved": [
+    "V1",
+    "V2",
+    "V2.1",
+    "V2.2",
+    "V2.3",
+    "V2.4"
+  ],
+  "materials": "neutral clay only",
+  "physics": "untouched",
+  "remaining_vs_reference": [
+    "Front IoU 0.646 (lr) vs ideal >=0.80; similar to V2.3, below V2.4 0.73 \u2014 composition fidelity still short of photo",
+    "F2 planar face readable but less shield-like / less forward-dominant than photograph",
+    "C1\u2013C5 carved geometrically; some recesses shallower than photo shadow pockets",
+    "Seal remesh softens some fracture planes; F2 EXACT boolean repeatedly collapsed (joined then remeshed)",
+    "Overall massing elongated and angular; founder visual judgment required \u2014 metrics alone insufficient"
+  ],
+  "review_images": [
+    "front_clay.png",
+    "front_sil.png",
+    "silhouette_overlay.png",
+    "contour_difference.png",
+    "side_by_side_front.png",
+    "rear_clay.png",
+    "left_clay.png",
+    "right_clay.png",
+    "three_quarter_a_clay.png",
+    "three_quarter_b_clay.png",
+    "top_clay.png",
+    "bottom_clay.png",
+    "turntable_00.png",
+    "turntable_01.png",
+    "turntable_02.png",
+    "turntable_03.png",
+    "turntable_04.png",
+    "turntable_05.png",
+    "turntable_06.png",
+    "turntable_07.png",
+    "turntable_08.png",
+    "turntable_09.png",
+    "turntable_10.png",
+    "turntable_11.png"
+  ],
+  "corrected_maps": [
+    "reference_formation_map.png",
+    "formation_relationships.png",
+    "reference_landmarks.json"
+  ]
+}

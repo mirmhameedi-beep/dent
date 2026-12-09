@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Local DCC / browser junk (too large or non-source)
+*.blend
+*.blend1
+review/_chrome_profile/
+
+# Ephemeral bake audit helpers
+modeling/image_to_3d_pilot/bake_72/_audit_bake.py
+modeling/image_to_3d_pilot/bake_72/_smoke_strike.py
+modeling/image_to_3d_pilot/**/_make_*.py
+modeling/image_to_3d_pilot/**/_render_*.py
+

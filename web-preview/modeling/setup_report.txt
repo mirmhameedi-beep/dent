@@ -1,0 +1,15 @@
+blend=C:\Users\DELL\Documents\dent\dent-preview-physical-rock-web\web-preview\modeling\Dent_Rock_Sculpt.blend
+exists=True
+size=1139943
+reference_src=C:\Users\DELL\Documents\dent\dent-preview-physical-rock-web\web-preview\references\approved-rock-reference.png
+reference_image=approved-rock-reference
+reference_size=(1024, 607)
+reference_packed=True
+reference_object=REF_Front_Approved_Rock
+reference_location=(0.0, -0.05, 0.675)
+clay_material=MAT_Neutral_Clay_Preview
+cameras=CAM_Front_Ortho,CAM_Left_Ortho,CAM_Rear_Ortho,CAM_Right_Ortho,CAM_ThreeQuarter_A,CAM_ThreeQuarter_B
+collections=01_Reference,02_Geometry,03_Materials,04_Lighting,05_Cameras
+render_engine=BLENDER_EEVEE
+objects=['CAM_Front_Ortho', 'CAM_Left_Ortho', 'CAM_Rear_Ortho', 'CAM_Right_Ortho', 'CAM_ThreeQuarter_A', 'CAM_ThreeQuarter_B', 'GUIDE_Ground_Plane', 'HOLDER_Clay_Material_Datablock', 'LIGHT_Fill_Area', 'LIGHT_Key_Sun', 'LIGHT_Rim_Area', 'NOTE_Authoritative_Reference_Only', 'ORIGIN_Modelling', 'REF_Front_Approved_Rock', 'REF_Front_RenderPlate']
+geometry_meshes=Plane,Plane.001
