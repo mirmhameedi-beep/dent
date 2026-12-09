@@ -1,0 +1,19 @@
+# Keep Railway preview image lean: serve static mesh + server only.
+modeling/
+references/
+review/
+blender_verify/
+tools/
+tests/
+docs/
+*.blend
+*.blend1
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+**/*.pyc
+.git/
+.gitignore
+Procfile
+RAILWAY_PREVIEW.md
+README.md
