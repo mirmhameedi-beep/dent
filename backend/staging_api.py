@@ -18,6 +18,7 @@ With DSN → StrikeService: idempotent, survives restart. Still NOT production.
 from __future__ import annotations
 
 import os
+import struct
 import threading
 import time
 import uuid
@@ -26,13 +27,16 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from physics.asset import LoadedStoneAsset, load_stone_binary
 from physics.constants import (
+    DFIX,
     EXPECTED_FINGERPRINT_HEX,
     FIX,
+    GRID_L,
     L0_LIFETIME,
     ORIGIN_FIX,
     PERMITTED_TOOLS,
@@ -267,6 +271,17 @@ app = FastAPI(
     docs_url="/staging/docs",
     redoc_url=None,
 )
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:8080",
+        "http://localhost:8080",
+        "http://127.0.0.1:8090",
+        "http://localhost:8090",
+    ],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 
 class StrikeIn(BaseModel):
@@ -290,6 +305,14 @@ class AimNormIn(BaseModel):
     w: float = Field(ge=0.0, le=1.0)
     tool_k: int = 1
     client_strike_uuid: str | None = None
+    origin_world: tuple[float, float, float] | None = Field(
+        default=None,
+        description="Optional camera/world origin so a viewer click can strike the visible face",
+    )
+    dir_world: tuple[float, float, float] | None = Field(
+        default=None,
+        description="Optional world-space ray direction paired with origin_world",
+    )
 
 
 def _world_from_uvw(u: float, v: float, w: float) -> tuple[int, int, int]:
@@ -298,6 +321,58 @@ def _world_from_uvw(u: float, v: float, w: float) -> tuple[int, int, int]:
         int(ORIGIN_FIX + v * SPAN_FIX),
         int(ORIGIN_FIX + w * SPAN_FIX),
     )
+
+
+def _world_vec_to_fix(vec: tuple[float, float, float]) -> tuple[int, int, int]:
+    return (int(round(vec[0] * FIX)), int(round(vec[1] * FIX)), int(round(vec[2] * FIX)))
+
+
+def _dir_world_to_fix(vec: tuple[float, float, float]) -> tuple[int, int, int]:
+    dx, dy, dz = _world_vec_to_fix(vec)
+    if dx == 0 and dy == 0 and dz == 0:
+        # Preserve a tiny non-zero aim if the float direction rounded away.
+        sx = 1 if vec[0] >= 0 else -1
+        sy = 1 if vec[1] >= 0 else -1
+        sz = 1 if vec[2] >= 0 else -1
+        mag = abs(vec[0]) + abs(vec[1]) + abs(vec[2])
+        if mag <= 0:
+            return (0, FIX, 0)
+        if abs(vec[0]) >= abs(vec[1]) and abs(vec[0]) >= abs(vec[2]):
+            return (sx * FIX, 0, 0)
+        if abs(vec[1]) >= abs(vec[2]):
+            return (0, sy * FIX, 0)
+        return (0, 0, sz * FIX)
+    return (dx, dy, dz)
+
+
+def _density_state() -> StoneState:
+    if _svc is not None:
+        st = _svc.cache.get(_stone_id)
+        if st is None:
+            with _lock:
+                _hydrate_cache_to_tip()
+                st = _svc.cache.get(_stone_id)
+        if st is None:
+            raise HTTPException(status_code=503, detail="durable staging density unavailable")
+        return st
+    with _lock:
+        return _stone_memory()
+
+
+def _density_f32_bytes(st: StoneState) -> bytes:
+    """Pack current density as little-endian float32, Three.js i-fastest layout."""
+    dens = st.density_view
+    L = GRID_L
+    buf = bytearray(L * L * L * 4)
+    pack = struct.Struct("<f").pack_into
+    inv = 1.0 / float(DFIX)
+    for k in range(L):
+        for j in range(L):
+            for i in range(L):
+                p_lex = (i * L + j) * L + k
+                p_tex = i + j * L + k * L * L
+                pack(buf, p_tex * 4, float(int(dens[p_lex])) * inv)
+    return bytes(buf)
 
 
 def _parse_client_uuid(raw: str | None, *, required: bool) -> uuid.UUID:
@@ -366,6 +441,25 @@ def stone(
         body["durable"] = False
         body["read_only_hint"] = False
         return body
+
+
+@app.get("/staging/density")
+def density(
+    x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
+) -> Response:
+    """Current tip density as the preview float32 volume (dfix/DFIX)."""
+    _require_staging_auth(x_dent_staging_token)
+    st = _density_state()
+    payload = _density_f32_bytes(st)
+    return Response(
+        content=payload,
+        media_type="application/octet-stream",
+        headers={
+            "X-Dent-Grid-L": str(GRID_L),
+            "X-Dent-State-Version": str(st.state_version),
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.post("/staging/reset")
@@ -535,8 +629,21 @@ def strike_aim(
     payload: AimNormIn,
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
 ) -> Any:
-    """Aim helper: ray from outside the box toward uvw target (staging convenience)."""
+    """Aim helper: ray from outside the box toward uvw target (staging convenience).
+
+    If origin_world + dir_world are supplied (preview click), use that camera ray
+    so the strike approaches the visible face. Otherwise keep the +Y approach.
+    """
     _require_staging_auth(x_dent_staging_token)
+    if (payload.origin_world is None) != (payload.dir_world is None):
+        raise HTTPException(
+            status_code=422,
+            detail="origin_world and dir_world must be provided together",
+        )
+    if payload.origin_world is not None and payload.dir_world is not None:
+        origin = _world_vec_to_fix(payload.origin_world)
+        direction = _dir_world_to_fix(payload.dir_world)
+        return _apply_strike(origin, direction, payload.tool_k, payload.client_strike_uuid)
     target = _world_from_uvw(payload.u, payload.v, payload.w)
     # Approach from +Y outside the volume.
     origin = (target[0], int(ORIGIN_FIX - SPAN_FIX // 2), target[2])
@@ -556,5 +663,6 @@ def root() -> dict[str, Any]:
         "stone": "/staging/stone",
         "strike": "POST /staging/strike",
         "strike_aim": "POST /staging/strike_aim",
+        "density": "GET /staging/density",
         "reset": "POST /staging/reset",
     }

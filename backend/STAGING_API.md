@@ -58,7 +58,8 @@ Durable strikes **require** `client_strike_uuid` (idempotency key).
 | GET | `/staging/health` | Liveness + mode + tip |
 | GET | `/staging/stone` | Current life / version / fingerprint |
 | POST | `/staging/strike` | Evaluate+apply (`origin_fix`, `dir_fix`, `tool_k`) |
-| POST | `/staging/strike_aim` | Aim with `u,v,w` in `[0,1]` + `tool_k` |
+| POST | `/staging/strike_aim` | Aim with `u,v,w` in `[0,1]` + `tool_k`. Optional `origin_world` + `dir_world` use a camera ray. |
+| GET | `/staging/density` | Current tip density as preview float32 volume |
 | POST | `/staging/reset` | Reload genesis (durable needs allow flag) |
 | GET | `/staging/docs` | OpenAPI |
 

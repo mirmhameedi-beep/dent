@@ -65,6 +65,31 @@ def test_staging_health_and_strike_aim_roundtrip():
         )
         assert bad.status_code == 422
 
+        dens = client.get("/staging/density")
+        assert dens.status_code == 200
+        assert dens.headers["content-type"].startswith("application/octet-stream")
+        assert len(dens.content) == 72 * 72 * 72 * 4
+
+        aimed = client.post(
+            "/staging/strike_aim",
+            json={
+                "u": 0.5,
+                "v": 0.45,
+                "w": 0.55,
+                "tool_k": 1,
+                "origin_world": [0.0, 2.4, 0.0],
+                "dir_world": [0.0, -1.0, 0.0],
+            },
+        )
+        assert aimed.status_code == 200
+        assert "applied" in aimed.json()
+
+        half = client.post(
+            "/staging/strike_aim",
+            json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1, "origin_world": [0.0, 2.4, 0.0]},
+        )
+        assert half.status_code == 422
+
         reset = client.post("/staging/reset")
         assert reset.status_code == 200
         assert reset.json()["state"]["life_spent"] == 0

@@ -122,6 +122,10 @@ def test_durable_health_strike_idempotency_and_reset(durable_client):
     assert stone.json()["durable"] is True
     assert stone.json()["life_spent"] == 1
 
+    dens = client.get("/staging/density")
+    assert dens.status_code == 200
+    assert len(dens.content) == 72 * 72 * 72 * 4
+
     reset = client.post("/staging/reset")
     assert reset.status_code == 200
     assert reset.json()["durable"] is True

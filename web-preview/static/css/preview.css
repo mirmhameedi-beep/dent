@@ -156,6 +156,27 @@ body {
   outline: none;
 }
 
+.tool-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
+.tool-btn.active {
+  border-color: rgba(184, 115, 51, 0.75);
+  color: #f0ebe4;
+  background: rgba(184, 115, 51, 0.16);
+}
+
+#viewer.strike-ready {
+  cursor: crosshair;
+}
+
+#viewer.strike-ready:active {
+  cursor: grabbing;
+}
+
 .hint {
   color: var(--dim);
   font-size: 0.78rem;

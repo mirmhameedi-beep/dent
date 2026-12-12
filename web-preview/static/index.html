@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600&family=IBM+Plex+Sans:wght@400;500&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/preview.css">
+  <link rel="stylesheet" href="/css/preview.css?v=strike1">
 </head>
 <body>
   <div class="page">
@@ -27,7 +27,13 @@
     </main>
 
     <footer class="footer">
-      <div class="notice">Read-only preview — strikes are not yet enabled</div>
+      <div class="notice" id="notice">Connecting to staging…</div>
+      <div class="tool-row" id="toolRow" aria-label="Strike tools">
+        <button type="button" class="view-btn tool-btn active" data-tool="1">Chisel · 1</button>
+        <button type="button" class="view-btn tool-btn" data-tool="100">Hammer · 100</button>
+        <button type="button" class="view-btn tool-btn" data-tool="1000">Drill · 1000</button>
+        <button type="button" class="view-btn" id="resetBtn" hidden>Restore genesis</button>
+      </div>
       <div class="view-row" id="viewRow" aria-label="Camera presets">
         <button type="button" class="view-btn" data-view="three_quarter">Hero</button>
         <button type="button" class="view-btn" data-view="front">Front</button>
@@ -35,8 +41,9 @@
         <button type="button" class="view-btn" data-view="bottom">Bottom</button>
         <button type="button" class="view-btn" data-view="rear">Rear</button>
       </div>
-      <div class="hint">Drag to rotate (you can flip under) · Scroll to zoom · Or tap <strong>Bottom</strong></div>
+      <div class="hint">Click the stone to strike · Drag to rotate · Scroll to zoom · Or tap <strong>Bottom</strong></div>
       <div class="meta" id="meta">Life remaining: …</div>
+      <div class="meta" id="strikeStatus" aria-live="polite"></div>
     </footer>
   </div>
 
@@ -48,7 +55,6 @@
     }
   }
   </script>
-  <script type="module" src="/js/viewer.js?v=bottomLight2"></script>
+  <script type="module" src="/js/viewer.js?v=strikeAim2"></script>
 </body>
 </html>
-
