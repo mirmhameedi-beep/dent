@@ -1,15 +1,22 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=bottomLight2";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=polish2";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
 const errorEl = document.getElementById("error");
 const errorText = document.getElementById("errorText");
 const metaEl = document.getElementById("meta");
+const noticeEl = document.getElementById("notice");
+const strikeStatusEl = document.getElementById("strikeStatus");
+const resetBtn = document.getElementById("resetBtn");
 
 const params = new URLSearchParams(window.location.search);
 const geometryOnly = params.get("mode") === "geometry";
+// Canonical rock = frozen Tripo rock 2 (2026-12-12). Its display-only colour volume + detail
+// map are always used (physics never reads them). ?rock=2 is kept as a harmless legacy alias.
+const rock2 = true;
+const meshBase = "/mesh";
 
 const renderer = new THREE.WebGLRenderer({
   canvas,
@@ -39,6 +46,13 @@ controls.target.set(0, 0.05, 0);
 
 let uniforms = null;
 let pivot = new THREE.Vector3();
+let volumeData = null;
+let volumeMeta = null;
+let densityTexture = null;
+let strikesEnabled = false;
+let strikeBusy = false;
+let selectedTool = 1;
+let previewMeta = null;
 
 function showError(message) {
   loadingEl.hidden = true;
@@ -62,29 +76,57 @@ function resize() {
 }
 window.addEventListener("resize", resize);
 
+function formatLife(value) {
+  return Number(value ?? 0).toLocaleString("en-US");
+}
+
+function updateMetaFromStone(stone, extra = "") {
+  const life = formatLife(stone?.life_remaining ?? previewMeta?.life_remaining ?? previewMeta?.L0_lifetime);
+  const version = stone?.state_version ?? previewMeta?.staging_state_version;
+  const mode = previewMeta?.staging_mode ? ` · ${previewMeta.staging_mode}` : "";
+  const ver = version == null ? "" : ` · v${version}`;
+  const modeNote = geometryOnly ? " · geometry inspection" : "";
+  metaEl.textContent = `Life remaining: ${life}${ver}${mode}${modeNote}${extra}`;
+}
+
 async function loadMeta() {
   try {
     const res = await fetch("/api/preview-meta", { cache: "no-store" });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || "meta unavailable");
-    const life = Number(data.life_remaining ?? data.L0_lifetime).toLocaleString("en-US");
-    const modeNote = geometryOnly ? " · geometry inspection" : "";
-    metaEl.textContent = `Initial life: ${life} units · read-only genesis state${modeNote}`;
+    previewMeta = data;
+    // Staging serves the frozen asset (rock 2), the same density the viewer renders.
+    strikesEnabled = Boolean(data.strikes_enabled) && !geometryOnly;
+    if (strikesEnabled) {
+      noticeEl.textContent = data.staging_durable
+        ? "Durable staging — click the frozen stone to strike"
+        : "Staging — click the frozen stone to strike";
+      canvas.classList.add("strike-ready");
+      if (resetBtn && data.durable_reset_allowed !== false) resetBtn.hidden = false;
+    } else if (geometryOnly) {
+      noticeEl.textContent = "Geometry inspection — strikes stay off in this view";
+      if (resetBtn) resetBtn.hidden = true;
+    } else {
+      noticeEl.textContent = "Read-only preview — staging is offline";
+      if (resetBtn) resetBtn.hidden = true;
+    }
+    updateMetaFromStone({ life_remaining: data.life_remaining, state_version: data.staging_state_version });
     return data;
   } catch (err) {
     metaEl.textContent = geometryOnly
       ? "Physical rock preview · geometry inspection"
       : "Physical rock preview";
+    if (noticeEl) noticeEl.textContent = "Read-only preview — staging is offline";
     console.warn(err);
     return null;
   }
 }
 
-async function loadVolume() {
-  const metaRes = await fetch("/mesh/volume_meta.json", { cache: "no-store" });
+async function loadStaticVolume() {
+  const metaRes = await fetch(`${meshBase}/volume_meta.json`, { cache: "no-store" });
   if (!metaRes.ok) throw new Error("volume meta missing — run generate_mesh.py");
   const meta = await metaRes.json();
-  const binRes = await fetch(`/mesh/${meta.filename}?v=${meta.sha256.slice(0, 12)}`, {
+  const binRes = await fetch(`${meshBase}/${meta.filename}?v=${meta.sha256.slice(0, 12)}`, {
     cache: "no-store",
   });
   if (!binRes.ok) throw new Error("volume bin missing");
@@ -94,6 +136,82 @@ async function loadVolume() {
     throw new Error(`volume size ${buf.byteLength} != ${expected}`);
   }
   return { meta, data: new Float32Array(buf) };
+}
+
+/** Optional display-only colour volume (RGBA8, sRGB albedo). Never read by physics. */
+async function loadColorVolume() {
+  try {
+    const metaRes = await fetch(`${meshBase}/color_meta.json`, { cache: "no-store" });
+    if (!metaRes.ok) return null;
+    const meta = await metaRes.json();
+    const binRes = await fetch(`${meshBase}/dent_color_rgba8.bin`, { cache: "no-store" });
+    if (!binRes.ok) return null;
+    const buf = await binRes.arrayBuffer();
+    const n = meta.grid_l;
+    if (buf.byteLength !== n * n * n * 4) return null;
+    const tex = new THREE.Data3DTexture(new Uint8Array(buf), n, n, n);
+    tex.format = THREE.RGBAFormat;
+    tex.type = THREE.UnsignedByteType;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.wrapS = tex.wrapT = tex.wrapR = THREE.ClampToEdgeWrapping;
+    tex.unpackAlignment = 1;
+    tex.needsUpdate = true;
+    return tex;
+  } catch (err) {
+    console.warn("colour volume unavailable", err);
+    return null;
+  }
+}
+
+/** Optional display-only fine-detail map taken from rock 2's own texture (mirrored repeat). */
+function loadDetailTexture() {
+  return new Promise((resolve) => {
+    new THREE.TextureLoader().load(
+      `${meshBase}/detail.png`,
+      (tex) => {
+        tex.wrapS = tex.wrapT = THREE.MirroredRepeatWrapping;
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = true;
+        tex.colorSpace = THREE.NoColorSpace;
+        tex.anisotropy = 4;
+        tex.needsUpdate = true;
+        resolve(tex);
+      },
+      undefined,
+      () => resolve(null),
+    );
+  });
+}
+
+async function loadLiveDensity(meta) {
+  const res = await fetch("/api/staging/density", { cache: "no-store" });
+  if (!res.ok) return null;
+  const buf = await res.arrayBuffer();
+  const expected = meta.grid_l ** 3 * 4;
+  if (buf.byteLength !== expected) return null;
+  return new Float32Array(buf);
+}
+
+async function loadVolume() {
+  const packed = await loadStaticVolume();
+  if (strikesEnabled) {
+    try {
+      const live = await loadLiveDensity(packed.meta);
+      if (live) packed.data = live;
+    } catch (err) {
+      console.warn(err);
+    }
+  }
+  return packed;
+}
+
+function applyVolume(data) {
+  if (!densityTexture || !volumeData) return;
+  volumeData.set(data);
+  densityTexture.image.data = volumeData;
+  densityTexture.needsUpdate = true;
 }
 
 /** Three-quarter elevated hero framing — broad base + off-centre peak visible. */
@@ -156,12 +274,167 @@ function setNamedView(name, origin, span) {
   pivot.copy(controls.target);
 }
 
+function sampleDens(x, y, z) {
+  if (!volumeData || !volumeMeta) return 0;
+  const origin = volumeMeta.origin;
+  const span = volumeMeta.span;
+  const L = volumeMeta.grid_l;
+  const tx = (x - origin[0]) / span[0];
+  const ty = (y - origin[1]) / span[1];
+  const tz = (z - origin[2]) / span[2];
+  if (tx < 0 || ty < 0 || tz < 0 || tx > 1 || ty > 1 || tz > 1) return 0;
+  const i = Math.min(L - 1, Math.max(0, Math.floor(tx * L)));
+  const j = Math.min(L - 1, Math.max(0, Math.floor(ty * L)));
+  const k = Math.min(L - 1, Math.max(0, Math.floor(tz * L)));
+  return volumeData[i + j * L + k * L * L];
+}
+
+function hitAabb(ro, rd, bmin, bmax) {
+  let t0 = 0;
+  let t1 = Infinity;
+  for (const axis of ["x", "y", "z"]) {
+    const inv = 1 / (rd[axis] || 1e-12);
+    let tmin = (bmin[axis] - ro[axis]) * inv;
+    let tmax = (bmax[axis] - ro[axis]) * inv;
+    if (tmin > tmax) {
+      const tmp = tmin;
+      tmin = tmax;
+      tmax = tmp;
+    }
+    t0 = Math.max(t0, tmin);
+    t1 = Math.min(t1, tmax);
+    if (t1 < t0) return null;
+  }
+  return { t0, t1 };
+}
+
+function pickIsoHit(ndcX, ndcY) {
+  if (!volumeMeta) return null;
+  const origin = volumeMeta.origin;
+  const span = volumeMeta.span;
+  const iso = volumeMeta.iso_level;
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
+  const ro = raycaster.ray.origin;
+  const rd = raycaster.ray.direction.clone().normalize();
+  const bmin = new THREE.Vector3(origin[0], origin[1], origin[2]);
+  const bmax = new THREE.Vector3(origin[0] + span[0], origin[1] + span[1], origin[2] + span[2]);
+  const hit = hitAabb(ro, rd, bmin, bmax);
+  if (!hit) return null;
+  const steps = 220;
+  const dt = Math.max(1e-4, (hit.t1 - hit.t0) / steps);
+  let prev = sampleDens(
+    ro.x + rd.x * hit.t0,
+    ro.y + rd.y * hit.t0,
+    ro.z + rd.z * hit.t0,
+  );
+  for (let t = hit.t0 + dt; t <= hit.t1; t += dt) {
+    const p = new THREE.Vector3(ro.x + rd.x * t, ro.y + rd.y * t, ro.z + rd.z * t);
+    const dens = sampleDens(p.x, p.y, p.z);
+    if (prev < iso && dens >= iso) {
+      const u = Math.min(1, Math.max(0, (p.x - origin[0]) / span[0]));
+      const v = Math.min(1, Math.max(0, (p.y - origin[1]) / span[1]));
+      const w = Math.min(1, Math.max(0, (p.z - origin[2]) / span[2]));
+      return {
+        u,
+        v,
+        w,
+        origin_world: [ro.x, ro.y, ro.z],
+        dir_world: [rd.x, rd.y, rd.z],
+        point: [p.x, p.y, p.z],
+      };
+    }
+    prev = dens;
+  }
+  return null;
+}
+
+function uuid4() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+async function refreshStoneAndVolume() {
+  try {
+    const stoneRes = await fetch("/api/staging/stone", { cache: "no-store" });
+    if (stoneRes.ok) {
+      const stone = await stoneRes.json();
+      updateMetaFromStone(stone);
+    }
+  } catch (err) {
+    console.warn(err);
+  }
+  if (volumeMeta) {
+    const live = await loadLiveDensity(volumeMeta);
+    if (live) applyVolume(live);
+  }
+}
+
+async function strikeAim(aim) {
+  if (!strikesEnabled || strikeBusy || !aim) return null;
+  strikeBusy = true;
+  strikeStatusEl.textContent = "Striking…";
+  try {
+    const res = await fetch("/api/staging/strike_aim", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        u: aim.u,
+        v: aim.v,
+        w: aim.w,
+        tool_k: selectedTool,
+        client_strike_uuid: uuid4(),
+        origin_world: aim.origin_world,
+        dir_world: aim.dir_world,
+      }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = payload.detail || payload.error || `HTTP ${res.status}`;
+      strikeStatusEl.textContent = `Strike rejected: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`;
+      return payload;
+    }
+    const applied = payload.applied ? "applied" : payload.reason || payload.outcome_kind || "no change";
+    const keff = payload.k_eff == null ? "" : ` · k_eff ${payload.k_eff}`;
+    strikeStatusEl.textContent = `Strike ${applied}${keff}`;
+    if (payload.after) updateMetaFromStone(payload.after);
+    await refreshStoneAndVolume();
+    window.__dentPreview.lastStrike = payload;
+    return payload;
+  } catch (err) {
+    strikeStatusEl.textContent = `Strike failed: ${err.message || err}`;
+    return null;
+  } finally {
+    strikeBusy = false;
+  }
+}
+
+async function strikeFromPointer(clientX, clientY) {
+  const rect = canvas.getBoundingClientRect();
+  const ndcX = ((clientX - rect.left) / rect.width) * 2 - 1;
+  const ndcY = -(((clientY - rect.top) / rect.height) * 2 - 1);
+  const aim = pickIsoHit(ndcX, ndcY);
+  if (!aim) {
+    strikeStatusEl.textContent = "No stone under that click";
+    return null;
+  }
+  return strikeAim(aim);
+}
+
 async function main() {
   await loadMeta();
   const { meta, data } = await loadVolume();
+  volumeMeta = meta;
+  volumeData = data;
   const L = meta.grid_l;
 
   const texture = new THREE.Data3DTexture(data, L, L, L);
+  densityTexture = texture;
   texture.format = THREE.RedFormat;
   texture.type = THREE.FloatType;
   texture.minFilter = THREE.LinearFilter;
@@ -169,9 +442,31 @@ async function main() {
   texture.unpackAlignment = 1;
   texture.needsUpdate = true;
 
+  const colorTex = rock2 && !geometryOnly ? await loadColorVolume() : null;
+  const detailTex = rock2 && !geometryOnly && params.get("detail") !== "0" ? await loadDetailTexture() : null;
+  const dummyDetail = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+  dummyDetail.needsUpdate = true;
+  const dummyColor = new THREE.Data3DTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, 1);
+  dummyColor.format = THREE.RGBAFormat;
+  dummyColor.type = THREE.UnsignedByteType;
+  dummyColor.needsUpdate = true;
+
   const origin = meta.origin;
   const span = meta.span;
   uniforms = {
+    uColor: { value: colorTex || dummyColor },
+    uHasColor: { value: colorTex ? 1.0 : 0.0 },
+    uDetail: { value: detailTex || dummyDetail },
+    uHasDetail: { value: detailTex ? 1.0 : 0.0 },
+    uDetailAmp: { value: params.get("damp") != null ? Number(params.get("damp")) : 0.10 },
+    uDetailBump: { value: params.get("dbump") != null ? Number(params.get("dbump")) : 0.0035 },
+    uDetailScale: { value: Number(params.get("dscale")) || 2.2 },
+    uColorGamma: { value: Number(params.get("cgamma")) || 1.0 },
+    uColorGain: { value: Number(params.get("cgain")) || 0.8 },
+    uColorContrast: { value: params.get("ccon") != null ? Number(params.get("ccon")) : 0.6 },
+    uColorMean: { value: params.get("cmean") != null ? Number(params.get("cmean")) : 0.36 },
+    uColorSat: { value: params.get("csat") != null ? Number(params.get("csat")) : 0.85 },
+    uUnderLift: { value: params.get("ulift") != null ? Number(params.get("ulift")) : 0.6 },
     uDensity: { value: texture },
     uIso: { value: meta.iso_level },
     uOrigin: { value: new THREE.Vector3().fromArray(origin) },
@@ -224,6 +519,13 @@ async function main() {
     captureDataUrl: () => canvas.toDataURL("image/png"),
     origin,
     span,
+    lastStrike: null,
+    pickIsoHit,
+    strikeFromNdc: async (ndcX, ndcY) => strikeAim(pickIsoHit(ndcX, ndcY)),
+    strikeFromPointer,
+    getMetaText: () => metaEl.textContent,
+    getStatusText: () => strikeStatusEl.textContent,
+    strikesEnabled: () => strikesEnabled,
   };
 
   const initialView = params.get("view");
@@ -252,10 +554,56 @@ async function main() {
     });
   });
 
+  document.querySelectorAll(".tool-btn[data-tool]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      selectedTool = Number(btn.getAttribute("data-tool")) || 1;
+      document.querySelectorAll(".tool-btn[data-tool]").forEach((other) => {
+        other.classList.toggle("active", other === btn);
+      });
+      markActive();
+    });
+  });
+
+  if (resetBtn) {
+    resetBtn.addEventListener("click", async () => {
+      if (!strikesEnabled) return;
+      strikeStatusEl.textContent = "Restoring genesis…";
+      try {
+        const res = await fetch("/api/staging/reset", { method: "POST" });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          strikeStatusEl.textContent = `Reset rejected: ${payload.detail || payload.error || res.status}`;
+          return;
+        }
+        strikeStatusEl.textContent = "Genesis restored";
+        if (payload.state) updateMetaFromStone(payload.state);
+        await refreshStoneAndVolume();
+      } catch (err) {
+        strikeStatusEl.textContent = `Reset failed: ${err.message || err}`;
+      }
+    });
+  }
+
+  let pointerDown = null;
+  canvas.addEventListener("pointerdown", (ev) => {
+    pointerDown = { x: ev.clientX, y: ev.clientY, t: Date.now() };
+  });
+  canvas.addEventListener("pointerup", async (ev) => {
+    if (!pointerDown) return;
+    const dx = ev.clientX - pointerDown.x;
+    const dy = ev.clientY - pointerDown.y;
+    const moved = Math.hypot(dx, dy);
+    pointerDown = null;
+    if (moved > 7) return;
+    if (!strikesEnabled) return;
+    markActive();
+    await strikeFromPointer(ev.clientX, ev.clientY);
+  });
+
   const clock = new THREE.Clock();
   function tick() {
     const dt = clock.getDelta();
-    if (idle && !params.get("view") && !params.get("still")) {
+    if (idle && !params.get("view") && !params.get("still") && !strikeBusy) {
       const off = camera.position.clone().sub(pivot);
       off.applyAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.08);
       camera.position.copy(pivot).add(off);

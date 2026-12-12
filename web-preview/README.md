@@ -9,9 +9,12 @@ mesh, and serves a Three.js viewer.
 
 ## Authoritative rock-design reference
 
-**`references/approved-rock-reference.png` is the sole authoritative rock-design reference.**
+**The rock is Tripo rock 2 (generated 2026-12-12), used unedited. The authoritative references are
+`references/current-rock-reference.png` (source photo) and `modeling/current_rock/dent_rock.glb`
+(the 3D rock; review renders in `references/current-rock-renders.png`).**
+The previous reference (`references/archive/approved-rock-reference_SUPERSEDED.png`) is superseded and kept only for history.
 
-- All visual modelling decisions must be checked against this image.
+- All visual modelling decisions must be checked against these references.
 - The approved design must be reproduced faithfully, not reinterpreted.
 - This reference controls silhouette, shape, proportions, geological formations,
   colour and surface character.
@@ -24,7 +27,7 @@ engineering evidence only — they are **not** competing design authorities.
 
 | Path | Responsibility |
 |------|----------------|
-| `references/approved-rock-reference.png` | Authoritative rock-design reference |
+| `references/current-rock-reference.png`, `modeling/current_rock/` | Authoritative rock-design reference (Tripo rock 2) |
 | `../backend/physics/` | Physical asset loading & `StoneState` (unchanged) |
 | `dent_preview/generate.py` | Orchestrates load → mesh → validate → write |
 | `dent_preview/iso_faces.py` | Density → triangle mesh |
@@ -45,6 +48,23 @@ python server.py
 
 Open `http://127.0.0.1:8080`.
 
+To strike the frozen stone from the viewer, run durable staging on `:8090`, then
+open the preview. Clicks go through the preview proxy to `POST /staging/strike_aim`
+(with a per-click `client_strike_uuid`). The preview origin is `:8080`; staging stays
+isolated from production.
+
+```bash
+# backend, durable
+set DENT_STAGING_DSN=postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+set DENT_STAGING_ALLOW_RESET=1
+uvicorn staging_api:app --host 127.0.0.1 --port 8090
+
+# web-preview
+python server.py
+```
+
+Optional: `DENT_STAGING_URL` (default `http://127.0.0.1:8090`) and `DENT_STAGING_TOKEN`.
+
 `generate_mesh.py` writes:
 
 - `static/mesh/dent_rock_genesis.glb`
@@ -55,7 +75,8 @@ Open `http://127.0.0.1:8080`.
 
 **Option A volume raymarch** at density ISO=120 on the provisional `72³` field.
 Visual appearance must be judged against
-`references/approved-rock-reference.png`, not against obsolete competing rock-design images.
+`references/current-rock-reference.png` / `modeling/current_rock/`, not against obsolete competing rock-design images.
+**Frozen 2026-12-12:** the canonical physics asset `dent_stone_v1.bin` is now the Tripo rock 2 72³ bake (fingerprint `0deede75…4b6a13`, L0 = 1e9). The previous canonical (Tripo v2, `9efc8783…`) and its freeze record/tool are archived in `backend/physics/assets/archive/`; its site mesh is in `static/mesh_archive_tripo_v2/`. The site's default `/mesh` is rock 2 (density from `generate_mesh.py`, plus the display-only 192³ colour volume `dent_color_rgba8.bin` and `detail.png`, which physics never reads). Look controls via URL: `ccon`, `csat`, `ulift`, `damp`, `dbump`, `dscale`, `detail=0`.
 
 **Authenticity rules (locked for this preview):**
 - Sample the exported density volume directly — **no display-only geometry sculpt**.

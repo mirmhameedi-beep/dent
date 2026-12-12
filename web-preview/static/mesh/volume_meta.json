@@ -21,7 +21,7 @@
     2.100006103515625
   ],
   "byte_length": 1492992,
-  "sha256": "ddd5248ccc4dd8354912f9d171c57e2eeaff5fc4a9687b4b938a4f83698794e2",
+  "sha256": "08be4eb0dcdd44b26003faf3332994f543ba934ba51e38873e683b56ce4bc16e",
   "filename": "dent_density_f32.bin",
   "render_method": "option_a_volume_raymarch_iso120",
   "note": "Authoritative provisional density for Option A trilinear ISO preview. Density values are unchanged from the canonical dent_stone_v1.bin."

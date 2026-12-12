@@ -17,6 +17,19 @@ precision highp float;
 precision highp sampler3D;
 
 uniform sampler3D uDensity;
+uniform sampler3D uColor;    // optional display-only baked colour (rock 2)
+uniform float uHasColor;     // 1.0 = use uColor as albedo
+uniform float uColorGamma;   // sRGB-encoded colour -> albedo (2.2 = linearise)
+uniform float uColorGain;    // albedo multiplier for the baked-colour path
+uniform float uColorContrast; // <1 compresses tone variation (soften dark stains)
+uniform float uColorMean;     // luminance the compression pivots on
+uniform float uColorSat;      // colour saturation (1 = baked)
+uniform float uUnderLift;     // extra underside/ambient fill for the baked-colour path
+uniform sampler2D uDetail;   // rock-2 fine-grain detail (high-pass luminance, 0.5 = neutral)
+uniform float uHasDetail;
+uniform float uDetailAmp;    // albedo modulation amount
+uniform float uDetailBump;   // shading-normal relief amount (display only; density unchanged)
+uniform float uDetailScale;  // world units -> detail tiles
 uniform float uIso;
 uniform vec3 uOrigin;
 uniform vec3 uSpan;
@@ -155,6 +168,17 @@ vec3 evalAlbedo(vec3 w, vec3 n, float ao) {
   return clamp(albedo, 10.0, 240.0) / 255.0;
 }
 
+/** Triplanar (mirrored-repeat) fine detail in [0,1]; 0.5 neutral. */
+float detailTri(vec3 w, vec3 n) {
+  vec3 a = pow(abs(n), vec3(4.0));
+  a /= (a.x + a.y + a.z + 1e-5);
+  vec3 p = w * uDetailScale;
+  float dx = textureLod(uDetail, p.yz, 1.5).r;
+  float dy = textureLod(uDetail, p.xz, 1.5).r;
+  float dz = textureLod(uDetail, p.xy, 1.5).r;
+  return dx * a.x + dy * a.y + dz * a.z;
+}
+
 vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   float ao = 0.0;
   for (int i = 0; i < 6; i++) {
@@ -178,10 +202,41 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
     facetedH(w + vec3(0.0, 0.0, eps)) - h0
   ) / eps;
   grad -= dot(grad, n) * n;
-  n = normalize(n - 0.028 * grad);
-
   bool geoOnly = uGeometryOnly > 0.5;
-  vec3 albedo = geoOnly ? vec3(190.0, 187.0, 182.0) / 255.0 : evalAlbedo(w, n, ao);
+  // Baked-colour mode (rock 2): the colour already carries the rock's own detail, so skip the
+  // procedural bump and use soft neutral studio light instead of the charcoal-tuned dramatic light.
+  bool colorMode = (uHasColor > 0.5) && !geoOnly;
+  float detailV = 0.5;
+  if (!colorMode) {
+    n = normalize(n - 0.028 * grad);
+  } else if (uHasDetail > 0.5) {
+    float de = 0.0022;
+    float d0 = detailTri(w, n);
+    vec3 dg = vec3(
+      detailTri(w + vec3(de, 0.0, 0.0), n) - d0,
+      detailTri(w + vec3(0.0, de, 0.0), n) - d0,
+      detailTri(w + vec3(0.0, 0.0, de), n) - d0
+    ) / de;
+    dg -= dot(dg, n) * n;
+    n = normalize(n - uDetailBump * dg);
+    detailV = d0;
+  }
+  vec3 albedo;
+  if (geoOnly) {
+    albedo = vec3(190.0, 187.0, 182.0) / 255.0;
+  } else if (colorMode) {
+    albedo = pow(texture(uColor, worldToTex(w)).rgb, vec3(uColorGamma)) * uColorGain;
+    // Polish: compress the patchy dark stains toward the rock's mean tone and drop their blue cast.
+    float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+    float lumT = uColorMean + (lum - uColorMean) * uColorContrast;
+    float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
+    vec3 grey = vec3(lum);
+    albedo = mix(grey, albedo, uColorSat) * ratio;
+    albedo *= 1.0 + uDetailAmp * (detailV - 0.5) * 2.0;
+    albedo = clamp(albedo, 0.0, 1.0);
+  } else {
+    albedo = evalAlbedo(w, n, ao);
+  }
 
   vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));
   vec3 rimDir = normalize(vec3(0.64, 0.66, -0.39));
@@ -221,6 +276,18 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
       + (0.16 * ndotl_rim * rimCol) * ao
       + (0.55 * ndotl_under * underCol) * ao;
     spec = (0.08 * spec_key * keyCol);
+  } else if (colorMode) {
+    vec3 sAmb = vec3(0.86, 0.87, 0.90);
+    vec3 sKey = vec3(1.06, 1.01, 0.95);
+    vec3 sFill = vec3(0.82, 0.85, 0.90);
+    diff =
+        (0.46 * sAmb) * mix(ao_deep, ao, 0.5 * uUnderLift)
+      + (0.78 * ndotl_key * sKey) * (0.30 + 0.70 * ao)
+      + (0.22 * ndotl_fill * sFill) * ao
+      + (0.20 * ndotl_rim * rimCol) * (0.35 + 0.65 * ao)
+      + (0.34 * (1.0 + 1.6 * uUnderLift) * ndotl_under * underCol) * (0.55 + 0.45 * ao)
+      + (0.10 * uUnderLift * sAmb);
+    spec = (0.05 * spec_key * keyCol) * (0.28 + 0.72 * ao);
   } else {
     diff =
         (0.18 * ambCol) * ao_deep
