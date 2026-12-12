@@ -22,3 +22,30 @@ backend/physics/*.pdb
 backend/physics/*.lib
 backend/physics/*.egg-info/
 
+
+# --- Dent rock modelling scratch (local only: large, regenerable or rejected candidates) ---
+# Provenance that IS tracked: current_rock/dent_rock.glb, bake/render scripts, frozen assets.
+web-preview/modeling/image_to_3d_pilot/_archive_old_rock/
+web-preview/modeling/image_to_3d_pilot/candidates/tripo/raw_v3/
+web-preview/modeling/image_to_3d_pilot/candidates/tripo/raw_v3b/
+web-preview/modeling/image_to_3d_pilot/comparisons/tripo_studio_v3/
+web-preview/modeling/image_to_3d_pilot/comparisons/tripo_studio_v3b/
+web-preview/modeling/image_to_3d_pilot/bake_72/out/
+web-preview/modeling/image_to_3d_pilot/bake_72/out_rock2/
+web-preview/modeling/current_rock/site_mesh_candidate_rock2/
+web-preview/modeling/current_rock/tex_*.png
+web-preview/modeling/current_rock/renders/*
+!web-preview/modeling/current_rock/renders/SHEET_rock2.png
+web-preview/modeling/current_rock/site_preview/*
+!web-preview/modeling/current_rock/site_preview/SHEET_final_rock2.png
+!web-preview/modeling/current_rock/site_preview/SHEET_polish2.png
+!web-preview/modeling/current_rock/site_preview/shoot.ps1
+!web-preview/modeling/current_rock/site_preview/make_sheet.py
+web-preview/static/mesh_archive_tripo_v2/dent_color_rgba8_128.bin
+web-preview/static/mesh_archive_tripo_v2/color_meta_128.json
+web-preview/static/mesh_archive_tripo_v2/detail_v1_squiggle.png
+
+# Run logs / temp
+*.log
+*.err
+web-preview/server_run.*

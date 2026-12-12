@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""CLI: generate the ROCK 2 candidate preview volume into static/mesh/rock2/ (does not touch static/mesh/*).
+
+Uses the provisional (not frozen) rock 2 candidate bake. View with  http://127.0.0.1:8080/?rock=2
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from dent_preview.generate import generate_physical_rock_mesh  # noqa: E402
+
+BAKE = ROOT / "modeling" / "image_to_3d_pilot" / "bake_72" / "out_rock2"
+OUT = ROOT / "static" / "mesh" / "rock2"
+
+
+def main() -> int:
+    OUT.mkdir(parents=True, exist_ok=True)
+    result = generate_physical_rock_mesh(
+        asset_path=BAKE / "dent_stone_tripo_rock2_bake.bin",
+        manifest_path=BAKE / "dent_stone_tripo_rock2_bake.manifest.json",
+        glb_path=OUT / "dent_rock_genesis.glb",
+        volume_path=OUT / "dent_density_f32.bin",
+        volume_meta_path=OUT / "volume_meta.json",
+        identity_path=OUT / "asset_identity.json",
+        report_path=OUT / "geometry_report.json",
+    )
+    print(json.dumps(
+        {
+            "ok": result["report"]["ok"],
+            "fingerprint": result["identity"]["physical_fingerprint_sha256"],
+            "iso_count": result["identity"]["iso_count"],
+            "volume": result["identity"]["volume_filename"],
+            "require_v1_fingerprint": result["identity"]["require_v1_fingerprint"],
+        },
+        indent=2,
+    ))
+    return 0 if result["report"]["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

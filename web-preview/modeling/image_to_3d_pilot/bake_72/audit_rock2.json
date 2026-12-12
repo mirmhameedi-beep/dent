@@ -1,0 +1,57 @@
+{
+  "PASS_FLAGS_OK": false,
+  "failed_false_flags": [
+    "replaces_v1"
+  ],
+  "checks": {
+    "file_exists": true,
+    "npy_exists": true,
+    "front_png": true,
+    "oblique_png": true,
+    "bake_metrics": true,
+    "L": true,
+    "L0": true,
+    "accounting_identity": true,
+    "fingerprint_matches_manifest": true,
+    "fingerprint_matches_recompute": true,
+    "not_same_as_v1_fp": true,
+    "iso_count_header": true,
+    "occupied_header": true,
+    "c_iso_bodies_manifest": true,
+    "c_nz_bodies_manifest": true,
+    "max_density_legacy": 240,
+    "min_nonzero_legacy": 30,
+    "all_hardness_positive": true,
+    "max_density_ok": true,
+    "min_nonzero_ok": true,
+    "padding": {
+      "i_min": 4,
+      "i_max": 67,
+      "j_min": 4,
+      "j_max": 56,
+      "k_min": 6,
+      "k_max": 65
+    },
+    "padding_ok_4": true,
+    "padding_ok_1_no_wall": true,
+    "v1_fp_unchanged": true,
+    "npy_bin_mismatches": 0,
+    "npy_bin_identical": true,
+    "bake_iso": 74222,
+    "bake_occupied": 81431,
+    "bake_q_base": 1088,
+    "v1_iso": 40676,
+    "v1_q_base": 598,
+    "mass_ratio_vs_v1": 1.8196,
+    "state_fp_ok": true,
+    "status": "PROVISIONAL_TRIPO_ROCK2_BAKE_NOT_FROZEN",
+    "replaces_v1": false,
+    "tools_locked": [
+      1,
+      100,
+      1000
+    ],
+    "evaluate_strike_sig": "(self, ray_origin_fix: 'tuple[int, int, int]', ray_dir_fix: 'tuple[int, int, int]', tool_k: 'int', *, allow_unpermitted_tool: 'bool' = False, compute_fingerprint: 'bool' = False, force_global_connectivity: 'bool' = False) -> 'StrikeProposal'",
+    "evaluate_strike_src_head": "    def evaluate_strike(\n        self,\n        ray_origin_fix: tuple[int, int, int],\n        ray_dir_fix: tuple[int, int, int],\n        tool_k: int,\n        *,\n        allow_unpermitted_tool: bool = False,\n        compute_fingerprint: bool = False,\n        force_global_connectivity: bool = False,\n    ) -> StrikeProposal:\n        \"\"\"Non-mutating authoritative strike evaluation.\n\n        Note: compute_fingerprint defaults to False to keep full-grid SHA-256\n        decoupled from the synchronous per-strike physics path. Pass\n        compute_fingerprint=True to explicitly compute fingerprint_after for"
+  }
+}
