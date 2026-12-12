@@ -50,17 +50,18 @@ ASSET_MAGIC: bytes = b"DENTSTN1"
 ASSET_FORMAT_VERSION: int = 1
 ASSET_HEADER_SIZE: int = 144
 
-# Frozen canonical genesis (Tripo H3.5 v2 → 72³ bake, founder freeze 2026-12-09).
-# Prior Stage 1 provisional pickle asset archived under assets/archive/.
+# Frozen canonical genesis (Tripo rock 2 → 72³ bake, founder freeze 2026-12-12).
+# Prior canonical (Tripo H3.5 v2, 2026-12-09, fingerprint 9efc8783...) and the Stage 1
+# provisional pickle asset are archived under assets/archive/.
 EXPECTED_FINGERPRINT_HEX: str = (
-    "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c"
+    "0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13"
 )
-EXPECTED_OCCUPIED_COUNT: int = 46_023
-EXPECTED_ISO_COUNT: int = 40_676
-EXPECTED_SUB_ISO_COUNT: int = 5_347
-EXPECTED_M0_DFIX: int = 598_041_952_256
-EXPECTED_Q_BASE_DFIX: int = 598
-EXPECTED_REMAINDER_DFIX: int = 41_952_256
+EXPECTED_OCCUPIED_COUNT: int = 81_431
+EXPECTED_ISO_COUNT: int = 74_222
+EXPECTED_SUB_ISO_COUNT: int = 7_209
+EXPECTED_M0_DFIX: int = 1_088_192_643_072
+EXPECTED_Q_BASE_DFIX: int = 1088
+EXPECTED_REMAINDER_DFIX: int = 192_643_072
 
 # Snapshot binary format constants
 SNAPSHOT_MAGIC: bytes = b"DENTSNP1"

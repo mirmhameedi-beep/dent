@@ -1,7 +1,7 @@
 """Two-tier topology-rejection tests per STAGE1_ENGINEERING_DESIGN.md Section 5 Test 6:
 
   - Tier A (Reachable Permitted-Tool Test): Starting from the unmodified canonical
-    frozen rock dent_stone_v1.bin (9efc8783...1c) with ZERO synthetic edits,
+    frozen rock dent_stone_v1.bin (rock 2, 0deede75...13) with ZERO synthetic edits,
     reach a split-prone state via legitimate accepted permitted strikes ONLY
     (k in {1, 100, 1000}), then verify that subsequent permitted splitting strikes
     (k = 1000, k = 100, and k = 1) are cleanly rejected with k_eff=0, zero life
@@ -14,8 +14,11 @@
 """
 from __future__ import annotations
 
+import os
 from array import array
 from pathlib import Path
+
+import pytest
 
 from physics.asset import load_stone_binary
 from physics.constants import (
@@ -28,8 +31,8 @@ from physics.state import StoneState
 from .conftest import cell_center_fix, ray_from_to_fix
 
 # Stage 1 needle-tip topology campaign remains proven on the archived provisional rock.
-# The frozen Tripo bake is broader / less tip-prone; a new reachable Tier A aim sequence
-# is a follow-up (see assets/ASSET_FREEZE_RECORD.json).
+# The frozen rock 2 is chunky / not tip-prone; its own Tier A (about 3.7k permitted drill
+# strikes at one spot) is opt-in: DENT_RUN_SLOW_TIER_A=1 (test_tier_a_..._on_frozen_rock2).
 _ARCHIVED_PROVISIONAL = (
     Path(__file__).resolve().parents[1]
     / "assets"
@@ -146,6 +149,57 @@ def test_tier_a_reachable_topology_rejection_permitted_tools_only():
             break
 
     assert reject_1_prop is not None, "Expected reachable k=1 topology rejection"
+    assert st.verify_full_fingerprint() == st.physical_fingerprint()
+
+
+@pytest.mark.skipif(
+    os.environ.get("DENT_RUN_SLOW_TIER_A") != "1",
+    reason="~3-4 minutes: set DENT_RUN_SLOW_TIER_A=1 to run Tier A on the frozen rock 2",
+)
+def test_tier_a_reachable_topology_rejection_on_frozen_rock2(loaded_asset):
+    """Tier A on the FROZEN rock 2 (permitted tool k=1000 only, zero synthetic edits).
+
+    Rock 2 is chunky with no thin necks, so a split-prone state is reached only after
+    thousands of legitimate drill strikes at one spot (~3.7k measured). Verifies the first
+    rejected strike is a clean topology_reject: k_eff=0, no life/action cost, bit-for-bit
+    unchanged state, and a single connected body.
+    """
+    st = StoneState.from_asset(loaded_asset, verify_invariants=False)
+    target = cell_center_fix(30, 50, 36)
+    origin = (target[0], target[1] + 20_000, target[2] + 140_000)
+    origin_fix, dir_fix = ray_from_to_fix(origin, target)
+
+    accepted = 0
+    reject = None
+    for _ in range(8000):
+        # Cheap pre-state snapshot (a rejected strike must leave all of this untouched);
+        # the full fingerprint is compared once, after the reject, against a full recompute.
+        dens_pre = bytes(st.density_view)
+        life_pre = st.life_spent
+        act_pre = st.action_count
+        mass_pre = st.mass_dfix
+        prop = st.evaluate_strike(origin_fix, dir_fix, 1000)
+        if prop.ok:
+            st.apply_proposal(prop)
+            accepted += 1
+            continue
+        reject = prop
+        assert prop.reason == "topology_reject"
+        assert prop.k_eff == 0
+        assert prop.allowance_dfix == 0
+        assert prop.removed_dfix == 0
+        assert prop.cell_deltas == ()
+        assert st.life_spent == life_pre
+        assert st.action_count == act_pre
+        assert st.mass_dfix == mass_pre
+        assert bytes(st.density_view) == dens_pre
+        assert st.physical_fingerprint() == st.verify_full_fingerprint()
+        assert st.connectivity_counts() == (1, 1)
+        break
+
+    assert accepted > 1000, "expected thousands of legitimate strikes before any split"
+    assert reject is not None, "expected a reachable k=1000 topology rejection on rock 2"
+    assert st.mass_dfix + st.consumed_ordinary == st.M0_dfix
     assert st.verify_full_fingerprint() == st.physical_fingerprint()
 
 

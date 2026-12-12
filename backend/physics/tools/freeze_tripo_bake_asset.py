@@ -1,6 +1,10 @@
-"""Promote approved Tripo→72³ bake to canonical dent_stone_v1.bin (founder freeze).
+"""Promote approved Tripo ROCK 2 -> 72^3 bake to canonical dent_stone_v1.bin (founder freeze).
 
 Does not touch production Railway. Archives are expected to exist under assets/archive/.
+
+History: the first freeze (2026-12-09) promoted Tripo H3.5 v2; it is archived as
+assets/archive/dent_stone_v1_tripo_v2_superseded.* (the tool of that freeze is kept as
+freeze_tripo_bake_asset_v2_superseded.py.txt). This version promotes rock 2 (2026-12-12).
 """
 from __future__ import annotations
 
@@ -18,6 +22,8 @@ from physics.constants import ASSET_FORMAT_VERSION, GRID_N, L0_LIFETIME  # noqa:
 
 import importlib.util  # noqa: E402
 
+FREEZE_DATE = "2026-12-12"
+
 
 def _bake_hardness():
     tools = Path(__file__).resolve().parent / "export_provisional_asset.py"
@@ -30,7 +36,7 @@ def _bake_hardness():
 
 def main() -> int:
     assets = Path(__file__).resolve().parents[1] / "assets"
-    src = assets / "candidates" / "dent_stone_tripo_v2_bake.bin"
+    src = assets / "candidates" / "dent_stone_tripo_rock2_bake.bin"
     out_bin = assets / "dent_stone_v1.bin"
     out_man = assets / "dent_stone_v1.manifest.json"
     freeze_rec = assets / "ASSET_FREEZE_RECORD.json"
@@ -43,25 +49,22 @@ def main() -> int:
     hardness = bake_hardness_q8_lut(seed=7)
 
     metadata = {
-        "asset_status": "FROZEN_CANONICAL_V1_TRIPO_BAKE",
+        "asset_status": "FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE",
         "format_version": ASSET_FORMAT_VERSION,
         "asset_approval_boundary": (
-            "Founder-frozen canonical genesis asset (2026-12-09). "
-            "Tripo H3.5 v2 → 72³ bake with padding refit. "
-            "Flatter underside accepted for v1; rocky-underside polish deferred. "
-            "L0=1e9 unchanged. Replaces Stage 1 provisional pickle-derived asset "
+            f"Founder-frozen canonical genesis asset ({FREEZE_DATE}). "
+            "Tripo rock 2 (used unedited) -> 72^3 bake with padding refit. "
+            "Rounded resting face accepted (presentation label only; no physics use). "
+            "L0=1e9 unchanged. Replaces the Tripo H3.5 v2 canonical asset "
             "(archived under assets/archive/)."
         ),
-        "candidate_name": "tripo_studio_h35_v2_bake_72_frozen",
-        "source_artifact": (
-            "web-preview/modeling/image_to_3d_pilot/candidates/tripo/raw_v2/"
-            "tripo_studio_h35_pbr_meshopt_v2.glb"
-        ),
+        "candidate_name": "tripo_studio_h35_rock2_bake_72_frozen",
+        "source_artifact": "web-preview/modeling/current_rock/dent_rock.glb",
         "hardness_seed": 7,
         "hardness_q8_min": min(hardness),
         "hardness_q8_max": max(hardness),
-        "freeze_date": "2026-12-09",
-        "underside_policy": "accepted_flatter_resting_face_v1",
+        "freeze_date": FREEZE_DATE,
+        "underside_policy": "accepted_rounded_resting_face_rock2",
     }
 
     blob, summary = pack_stone_binary(
@@ -88,9 +91,10 @@ def main() -> int:
             "hardness_seed": 7,
             "hardness_q8_min": metadata["hardness_q8_min"],
             "hardness_q8_max": metadata["hardness_q8_max"],
-            "replaces_stage1_provisional": True,
+            "replaces_tripo_v2_canonical": True,
+            "archived_previous": "assets/archive/dent_stone_v1_tripo_v2_superseded.bin",
             "archived_provisional": "assets/archive/dent_stone_v1_stage1_provisional.bin",
-            "freeze_date": "2026-12-09",
+            "freeze_date": FREEZE_DATE,
             "underside_policy": metadata["underside_policy"],
         },
         "verified_metrics": {
@@ -113,24 +117,43 @@ def main() -> int:
 
     record = {
         "event": "canonical_asset_freeze",
-        "frozen_at": "2026-12-09",
+        "frozen_at": FREEZE_DATE,
         "approved_by": "founder",
         "asset_path": "backend/physics/assets/dent_stone_v1.bin",
         "physical_fingerprint_sha256": verified.physical_fingerprint,
         "binary_file_sha256": verified.binary_file_sha256,
         "verified_metrics": manifest["verified_metrics"],
         "decisions": {
-            "tripo_visual": "approved",
+            "tripo_visual": "approved_rock2_used_unedited",
             "physics_bake_shape": "approved",
-            "underside": "accepted_flatter_for_v1_rocky_polish_deferred",
+            "underside": "accepted_rounded_resting_face_rock2",
+            "strike_economy": "accepted_absolute_material_per_strike_higher_than_v2",
             "L0": 1_000_000_000,
             "production_cutover": "not_authorised",
             "main_merge": "not_authorised",
         },
         "supersedes": {
-            "asset": "assets/archive/dent_stone_v1_stage1_provisional.bin",
-            "fingerprint": "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20",
+            "asset": "assets/archive/dent_stone_v1_tripo_v2_superseded.bin",
+            "fingerprint": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
+            "binary_file_sha256": "43dd631cfb580e5d323ea8d3cc18aa97a923ad08313c813541e624af84e5a5fc",
+            "earlier": {
+                "asset": "assets/archive/dent_stone_v1_stage1_provisional.bin",
+                "fingerprint": "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20",
+            },
         },
+        "display_only_not_frozen": [
+            "192^3 colour volume and detail map (web-preview/static/mesh)",
+            "look settings (ccon, csat, ulift, damp, dbump, dscale)",
+        ],
+        "test_policy": {
+            "asset_accounting_raycast_tier_b": "run against frozen rock 2 bake",
+            "tier_a_topology_needle": "retained on archived Stage 1 provisional (needle tip)",
+        },
+        "follow_ups": [
+            "colour for freshly exposed (carved) surfaces in the viewer",
+            "Tier A on frozen rock 2 is implemented as opt-in (DENT_RUN_SLOW_TIER_A=1, ~2.5 min); persistence topology-retry test uses an injected reject",
+            "Stage 2 / API / production cutover (separate authorisation)",
+        ],
     }
     freeze_rec.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(record, indent=2))

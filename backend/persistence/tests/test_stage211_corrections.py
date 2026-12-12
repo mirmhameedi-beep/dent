@@ -173,32 +173,65 @@ def test_completed_stone_retry(service, principal, stone_id, clean_db, asset):
 
 
 def test_topology_reject_retry(service, principal, stone_id):
-    target = cell_center_fix(19, 42, 36)
-    origin = (target[0] - 80_000, target[1] - 25_000, target[2])
-    o, d = ray_from_to_fix(origin, target)
-    reject = None
-    for _ in range(80):
-        r = service.process_strike(
-            principal, _req(stone_id, tool="drill", origin=o, direction=d)
+    """A stored topology_reject is replayed idempotently and costs no life.
+
+    The frozen rock 2 is chunky (no thin necks): a real topology reject needs thousands of
+    permitted drill strikes at one spot (~3.7k measured), too slow for this suite. The reject
+    itself is therefore injected, as in the insufficient-capacity test; the real-rock reject
+    behaviour is exercised by the physics tests (Tier A on the archived Stage 1 rock, Tier B
+    synthetic neck on the frozen rock).
+    """
+    calls = {"n": 0}
+
+    def override(state, request, k_req):
+        calls["n"] += 1
+        return StrikeProposal(
+            ok=False,
+            reason="topology_reject",
+            detail="iso_split",
+            k_req=k_req,
+            k_eff=0,
+            allowance_dfix=0,
+            removed_dfix=0,
+            ordinary_removed_dfix=0,
+            terminal_disposal_dfix=0,
+            base_state_version=state.state_version,
+            next_state_version=state.state_version,
+            next_life_spent=state.life_spent,
+            next_action_count=state.action_count,
+            next_completed=False,
+            hit_point_fix=None,
+            normal_fix=None,
+            hit_node_cell=None,
+            detached_swept_p=(),
+            candidate_count=0,
+            fingerprint_after=None,
+            fingerprint_version=None,
+            used_global_connectivity_fallback=False,
         )
-        if r.outcome_kind == "topology_reject":
-            reject = r
-            break
-        assert r.outcome_kind == "accepted", r
-    assert reject is not None
+
+    with service.connection() as conn:
+        life_before = conn.execute(
+            'SELECT life_spent FROM stones WHERE stone_id=%s', (stone_id,)
+        ).fetchone()["life_spent"]
+    service.evaluate_override = override
     cuid = uuid.uuid4()
-    req = _req(stone_id, tool="drill", cuid=cuid, origin=o, direction=d)
-    # Force another topology reject on this geometry tip
+    req = _req(stone_id, tool="drill", cuid=cuid)
     r1 = service.process_strike(principal, req)
     assert r1.outcome_kind == "topology_reject"
+    assert r1.k_eff == 0
+    assert calls["n"] == 1
+    service.evaluate_override = None  # must not re-evaluate on retry
     r2 = service.process_strike(principal, req)
     assert r2.idempotent_replay and r2.outcome_kind == "topology_reject"
-    with service.connection() as conn:
-        life = conn.execute(
-            "SELECT life_spent FROM stones WHERE stone_id=%s", (stone_id,)
-        ).fetchone()["life_spent"]
-    # Retries must not consume more life after rejection was stored
     assert r2.k_eff == 0
+    assert calls["n"] == 1
+    with service.connection() as conn:
+        life_after = conn.execute(
+            'SELECT life_spent FROM stones WHERE stone_id=%s', (stone_id,)
+        ).fetchone()["life_spent"]
+    # Neither the rejection nor its retry may consume life.
+    assert life_after == life_before
 
 
 def test_tombstone_and_concurrent_duplicate(service, principal, stone_id, clean_db):
@@ -414,16 +447,19 @@ def test_partition_boundary_rejects_unmapped_seq(clean_db, asset, stone_id):
     svc.bootstrap_stone(stone_id)
     with svc.connection() as conn:
         status0 = get_partition_status(conn)
-    assert status0.current_upper_exclusive == INITIAL_PARTITION_UPPER_EXCLUSIVE
+    # test_partition_provisioning_when_owner adds partitions with DDL that TRUNCATE does not
+    # undo, so the mapped range may already extend past the initial 100M on a reused database.
+    # Assert on the live boundary (first unmapped seq), not on a fresh-database constant.
+    assert status0.current_upper_exclusive >= INITIAL_PARTITION_UPPER_EXCLUSIVE
+    assert not status0.next_partition_exists
+    first_unmapped = status0.current_upper_exclusive
 
     with psycopg.connect(clean_db) as conn:
         conn.execute("BEGIN")
         with pytest.raises(psycopg.Error):
             conn.execute(
                 _EVENT_INSERT_SQL,
-                _synthetic_event_params(
-                    stone_id, asset, INITIAL_PARTITION_UPPER_EXCLUSIVE
-                ),
+                _synthetic_event_params(stone_id, asset, first_unmapped),
             )
         conn.rollback()
 
