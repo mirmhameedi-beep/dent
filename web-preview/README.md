@@ -158,6 +158,25 @@ error never triggers a full download. The life counter follows the `X-Dent-Life-
 `DENT_PREVIEW_POLL_MS` sets the interval (clamped to 1000-60000; `0` turns live updates off). Cost per
 viewer is about 300 B x 15 checks/min = 4.5 KB/min while idle.
 
+Capacity (measured with `tools/load_sim.py`, which starts its own throwaway servers and simulates viewers
+that poll like `viewer.js`; one laptop running both the servers and the load generator, pure-Python
+physics, in-memory staging, 2 strikes/s of Chisel):
+
+| Viewers | Server CPU (one core = 100%) | p95 delta poll | p95 strike | Strike reaches viewers (p50 / p95) |
+|---|---|---|---|---|
+| 200 | 32% | 81 ms | 72 ms | 2.0 s / 4.0 s |
+| 500 | 65% | 75 ms | 74 ms | 2.0 s / 4.0 s |
+| about 1000 | about 100%, errors begin | seconds | seconds | not trustworthy: the test machine itself is saturated |
+
+Two things made that possible. Viewers asking the same question within a second share one staging answer
+(`_SharedReads` in `server.py`: one delta per `since`, and the full density gzipped once instead of per
+viewer; any strike or reset through the proxy drops it, so nobody is answered from before their own
+strike). And the rest of the cost is the proxy, not staging (about 54% vs 6% CPU at 1000 viewers), so
+that is where to look first if more headroom is needed. Egress while viewers watch is set by the strike
+rate and the tools used, not by viewer count alone: about 25 KB per viewer per minute at 2 Chisel strikes/s
+(Hammer and Drill deltas are larger). One full density download (about 120 KB) happens per viewer on load
+and after a reset. Treat these as a floor measured on a laptop, and re-run on the real host.
+
 Fonts are self-hosted under `static/fonts/` (the same Latin woff2 files Google Fonts served, 69 KB in
 total, cached immutably, preloaded). The page makes no third-party request and the CSP only allows
 `'self'` for styles and fonts. A font's MIME type is registered explicitly in `server.py`, because

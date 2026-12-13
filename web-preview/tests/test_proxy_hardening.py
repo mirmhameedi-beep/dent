@@ -167,6 +167,117 @@ def test_cdn_header_is_ignored_unless_proxy_trusted_and_must_be_an_ip(srv, monke
     assert c2.post("/api/staging/strike_aim", json=body, headers=forged("junk-2")).status_code == 429
 
 
+def _counting_upstream(srv, monkeypatch, make):
+    """Replace the staging call with `make(path)` and count how often the proxy really asks."""
+    calls = []
+
+    def fake(method, path, body=None, content_type=None):
+        calls.append((method, path))
+        return make(method, path)
+
+    monkeypatch.setattr(srv, "_staging_request", fake)
+    return calls
+
+
+def test_viewers_share_one_upstream_delta_answer(srv, monkeypatch):
+    from fastapi.responses import Response
+
+    calls = _counting_upstream(srv, monkeypatch, lambda m, p: Response(status_code=204))
+    c = client(srv)
+    for _ in range(10):
+        assert c.get("/api/staging/delta", params={"since": 4, "epoch": "ab"}).status_code == 204
+    assert len(calls) == 1  # ten polls, one staging round trip
+    c.get("/api/staging/delta", params={"since": 5, "epoch": "ab"})  # a different question is asked
+    assert len(calls) == 2
+
+
+def test_strike_and_reset_drop_the_shared_answers(srv, monkeypatch):
+    from fastapi.responses import Response
+
+    calls = _counting_upstream(srv, monkeypatch, lambda m, p: Response(status_code=204))
+    c = client(srv)
+    delta = lambda: c.get("/api/staging/delta", params={"since": 1, "epoch": "ab"})  # noqa: E731
+    delta(); delta()
+    assert len(calls) == 1
+    c.post("/api/staging/strike_aim", json={"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1})
+    delta()  # the striker must never be answered from before its own strike
+    assert [p for m, p in calls if m == "GET"].__len__() == 2
+    monkeypatch.setenv("DENT_PREVIEW_ADMIN_TOKEN", "t0ken")
+    assert c.post("/api/staging/reset", json={}, headers={"X-Dent-Admin-Token": "t0ken"}).status_code == 204
+    delta()
+    assert [p for m, p in calls if m == "GET"].__len__() == 3
+
+
+def test_shared_answers_expire_and_errors_are_not_kept(srv, monkeypatch):
+    from fastapi.responses import JSONResponse, Response
+
+    calls = _counting_upstream(srv, monkeypatch, lambda m, p: JSONResponse({"ok": False}, status_code=502))
+    c = client(srv)
+    for _ in range(3):
+        assert c.get("/api/staging/delta", params={"since": 1, "epoch": "ab"}).status_code == 502
+    assert len(calls) == 3  # an outage is never served from memory
+    calls.clear()
+    monkeypatch.setattr(srv, "_staging_request", lambda *a, **k: (calls.append(1), Response(status_code=204))[1])
+    srv._READS.ttl = 0.0  # everything is stale immediately
+    for _ in range(3):
+        c.get("/api/staging/delta", params={"since": 1, "epoch": "ab"})
+    assert len(calls) == 3
+
+
+def test_a_request_that_started_before_a_strike_is_not_kept(srv):
+    from fastapi.responses import Response
+
+    reads = srv._SharedReads()
+    calls = []
+
+    def upstream():
+        calls.append(1)
+        reads.invalidate()  # a strike lands while this answer is being fetched
+        return Response(status_code=204)
+
+    reads.fetch(("delta", "1", "ab"), upstream)
+    reads.fetch(("delta", "1", "ab"), upstream)
+    assert len(calls) == 2  # the pre-strike answer was not stored
+
+
+def test_full_density_is_gzipped_once_not_per_viewer(srv, monkeypatch):
+    import gzip as _gzip
+    import os as _os
+
+    from fastapi.responses import Response
+
+    raw = _os.urandom(2000) + bytes(1_500_000)  # compressible, like the real volume
+    calls = _counting_upstream(
+        srv, monkeypatch,
+        lambda m, p: Response(content=raw, media_type="application/octet-stream", headers={"X-Dent-State-Version": "7"}),
+    )
+    compressions = []
+    real = _gzip.compress
+    monkeypatch.setattr(srv.gzip, "compress", lambda b, *a, **k: (compressions.append(1), real(b, *a, **k))[1])
+    c = client(srv)
+    sizes = []
+    for _ in range(5):
+        r = c.get("/api/staging/density")  # httpx asks for gzip and decodes it
+        assert r.status_code == 200 and r.content == raw and r.headers["X-Dent-State-Version"] == "7"
+        assert r.headers["Content-Encoding"] == "gzip"
+        sizes.append(int(r.headers["content-length"]))
+    assert max(sizes) < len(raw) / 50
+    assert len(calls) == 1 and len(compressions) == 1
+    plain = c.get("/api/staging/density", headers={"Accept-Encoding": "identity"})
+    assert plain.content == raw and "content-encoding" not in plain.headers  # no gzip, no gzip
+
+
+def test_shared_answers_do_not_bypass_rate_limits(srv, monkeypatch):
+    from fastapi.responses import Response
+
+    monkeypatch.setenv("DENT_PREVIEW_READ_BURST", "2")
+    monkeypatch.setenv("DENT_PREVIEW_READ_PER_SEC", "0.001")
+    calls = _counting_upstream(srv, monkeypatch, lambda m, p: Response(status_code=204))
+    c = client(srv)
+    codes = [c.get("/api/staging/delta", params={"since": 1, "epoch": "ab"}).status_code for _ in range(4)]
+    assert codes == [204, 204, 429, 429] and len(calls) == 1
+
+
 def test_oversized_strike_body_rejected(srv):
     c = client(srv)
     big = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1, "pad": "x" * 10_000}

@@ -325,6 +325,86 @@ def _staging_json(path: str) -> dict | None:
         return None
 
 
+class _SharedReads:
+    """One upstream answer shared by every viewer asking the same thing within a moment.
+
+    Many viewers poll the same delta (same since/epoch) and, after a reset or restart, all fetch the
+    same full density. Without this, each of them costs a staging round trip, and each full density
+    is gzipped again (1.5 MB) per viewer. Entries live `ttl` seconds, are dropped by any strike or
+    reset passing through this proxy, are bounded in bytes, and are never filled from a request that
+    started before the last invalidation. 5xx answers are never kept. A viewer that gets a slightly
+    old answer just catches up on its next poll.
+    """
+
+    def __init__(self, ttl: float = 1.0, max_bytes: int = 16_000_000) -> None:
+        self.ttl = ttl
+        self.max_bytes = max_bytes
+        self._lock = threading.Lock()
+        self._entries: dict[tuple, dict] = {}
+        self._key_locks: dict[tuple, threading.Lock] = {}
+        self._gen = 0
+        self.upstream_calls = 0  # for tests and logging
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._gen += 1
+            self._entries.clear()
+            self._key_locks.clear()
+
+    def _fresh(self, key: tuple):
+        entry = self._entries.get(key)
+        if entry and time.monotonic() - entry["at"] < self.ttl:
+            return entry
+        return None
+
+    def fetch(self, key: tuple, upstream) -> dict:
+        """Return {"status", "body", "media", "headers", "gz"} for key, calling upstream() on a miss."""
+        with self._lock:
+            hit = self._fresh(key)
+            if hit:
+                return hit
+            gen = self._gen
+            key_lock = self._key_locks.setdefault(key, threading.Lock())
+        with key_lock:  # concurrent identical requests wait for one upstream call
+            with self._lock:
+                hit = self._fresh(key)
+                if hit:
+                    return hit
+            self.upstream_calls += 1
+            resp = upstream()
+            entry = {
+                "at": time.monotonic(),
+                "status": resp.status_code,
+                "body": bytes(resp.body),
+                "media": resp.media_type,
+                "headers": {
+                    k: v for k, v in resp.headers.items() if k.lower() not in {"content-length", "content-type"}
+                },
+                "gz": None,
+            }
+            with self._lock:
+                if resp.status_code < 500 and gen == self._gen:
+                    if sum(len(e["body"]) for e in self._entries.values()) + len(entry["body"]) > self.max_bytes:
+                        self._entries.clear()
+                    self._entries[key] = entry
+            return entry
+
+
+_READS = _SharedReads()
+
+
+def _shared_response(entry: dict, accept_gzip: bool, compress: bool = False) -> Response:
+    headers = dict(entry["headers"])
+    body = entry["body"]
+    if compress and accept_gzip and entry["status"] == 200 and len(body) >= _GZIP_MIN_BYTES:
+        if entry["gz"] is None:
+            entry["gz"] = gzip.compress(body, 5, mtime=0)  # once per entry, not once per viewer
+        body = entry["gz"]
+        headers["Content-Encoding"] = "gzip"
+        headers["Vary"] = "Accept-Encoding"
+    return Response(content=body, status_code=entry["status"], media_type=entry["media"], headers=headers)
+
+
 # Public projection of /staging/health: no asset path, stone/principal ids, uptime.
 _HEALTH_PUBLIC = (
     "ok",
@@ -512,7 +592,8 @@ def proxy_density(request: Request):
     limited = _rate_limited(request, "density")
     if limited:
         return limited
-    return _staging_request("GET", "/staging/density")
+    entry = _READS.fetch(("density",), lambda: _staging_request("GET", "/staging/density"))
+    return _shared_response(entry, "gzip" in request.headers.get("accept-encoding", "").lower(), compress=True)
 
 
 _DELTA_SINCE_RE = re.compile(r"^[0-9]{1,15}$")
@@ -530,7 +611,11 @@ def proxy_delta(request: Request):
     # Validated here so nothing but digits / lower-case hex is ever put into the upstream URL.
     if not _DELTA_SINCE_RE.fullmatch(since) or not _DELTA_EPOCH_RE.fullmatch(epoch):
         return JSONResponse({"ok": False, "reason": "bad_query"}, status_code=422)
-    return _staging_request("GET", f"/staging/delta?since={since}&epoch={epoch}")
+    entry = _READS.fetch(
+        ("delta", since, epoch),
+        lambda: _staging_request("GET", f"/staging/delta?since={since}&epoch={epoch}"),
+    )
+    return _shared_response(entry, False)  # the middleware gzips the (small) body
 
 
 @app.post("/api/staging/strike_aim")
@@ -541,12 +626,15 @@ async def proxy_strike_aim(request: Request):
     body = await _read_capped(request, MAX_STRIKE_BODY)
     if body is None:
         return _too_large()
-    return _staging_request(
-        "POST",
-        "/staging/strike_aim",
-        body=body,
-        content_type=request.headers.get("content-type") or "application/json",
-    )
+    try:
+        return _staging_request(
+            "POST",
+            "/staging/strike_aim",
+            body=body,
+            content_type=request.headers.get("content-type") or "application/json",
+        )
+    finally:
+        _READS.invalidate()  # the rock may have changed: nobody gets a pre-strike answer after this
 
 
 @app.post("/api/staging/reset")
@@ -565,12 +653,15 @@ async def proxy_reset(request: Request):
     body = await _read_capped(request, MAX_RESET_BODY)
     if body is None:
         return _too_large()
-    return _staging_request(
-        "POST",
-        "/staging/reset",
-        body=body or b"{}",
-        content_type=request.headers.get("content-type") or "application/json",
-    )
+    try:
+        return _staging_request(
+            "POST",
+            "/staging/reset",
+            body=body or b"{}",
+            content_type=request.headers.get("content-type") or "application/json",
+        )
+    finally:
+        _READS.invalidate()
 
 
 @app.get("/")
