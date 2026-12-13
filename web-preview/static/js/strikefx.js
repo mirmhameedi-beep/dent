@@ -110,6 +110,11 @@ export class StrikeFx {
     }
   }
 
+  /** True while anything is animating (the viewer renders at full rate only then). */
+  get active() {
+    return this.marks.length > 0 || this.rejects.length > 0 || this.particles.length > 0;
+  }
+
   clear() {
     this.marks.length = 0;
     this.rejects.length = 0;

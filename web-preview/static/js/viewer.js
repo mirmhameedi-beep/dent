@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=smooth2";
-import { StrikeFx } from "./strikefx.js?v=fx3";
+import { StrikeFx } from "./strikefx.js?v=fx4";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
@@ -665,6 +665,8 @@ async function main() {
     strikeFx,
     /** Testing: the density the viewer currently displays, and which server version it is. */
     density: () => ({ data: volumeData, version: densityVersion, epoch: densityEpoch }),
+    /** Testing: number of frames rendered so far (to verify the idle cap). */
+    frames: () => renderer.info.render.frame,
     /** Fire the feedback effects at a clicked surface point without striking (testing). */
     previewFx: (ndcX, ndcY, k = 1, kind = "hit") => {
       const aim = pickIsoHit(ndcX, ndcY);
@@ -765,9 +767,26 @@ async function main() {
     await strikeFromPointer(ev.clientX, ev.clientY);
   });
 
+  // Idle frame cap. The raymarch is the expensive part of the page; while nobody is touching the
+  // rock the slow ambient turn looks identical at 30 fps and costs half the GPU/battery. Full rate
+  // whenever the user interacts (drag, wheel, damping), a strike is in flight, or effects play.
+  const IDLE_FRAME_S = 1 / 30;
+  let held = false; // a pointer is down on the canvas (orbiting)
+  canvas.addEventListener("pointerdown", () => { held = true; });
+  const release = () => { if (held) { held = false; markActive(); } };
+  window.addEventListener("pointerup", release);
+  window.addEventListener("pointercancel", release);
+  canvas.addEventListener("wheel", markActive, { passive: true });
+
   const clock = new THREE.Clock();
+  let pending = 0; // time since the last rendered frame
   function tick() {
-    const dt = clock.getDelta();
+    requestAnimationFrame(tick);
+    pending += clock.getDelta();
+    const calm = idle && !held && !strikeBusy && !(strikeFx && strikeFx.active);
+    if (calm && pending < IDLE_FRAME_S - 0.004) return;
+    const dt = pending;
+    pending = 0;
     if (idle && !params.get("view") && !params.get("still") && !strikeBusy) {
       const off = camera.position.clone().sub(pivot);
       off.applyAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.08);
@@ -779,7 +798,6 @@ async function main() {
     uniforms.uCamPos.value.copy(camera.position);
     renderer.render(scene, camera);
     if (strikeFx) strikeFx.update(fxHold ? 0 : dt);
-    requestAnimationFrame(tick);
   }
 
   // ?fxdemo=1 : cycle sample effects (all three tools, plus a refused strike) for visual review.

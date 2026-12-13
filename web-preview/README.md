@@ -139,6 +139,10 @@ separate `/stone` call. The server builds the delta by diffing consecutive densi
 (`backend/staging_delta.py`), so it is identical for in-memory and durable staging. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
 budget regress. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
 
+Rendering cost: the raymarch is the heavy part, so while nobody is interacting (no drag, wheel, strike
+in flight or strike effects) the viewer renders at most 30 frames per second; any interaction returns
+it to the display's full rate. The pixel ratio and the look are unchanged. Hidden tabs already pause.
+
 ## Railway (isolated preview only)
 
 Deploy **only** as a separate service (suggested name `dent-rock-preview`) with:
