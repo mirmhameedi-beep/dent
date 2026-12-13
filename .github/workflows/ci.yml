@@ -92,6 +92,35 @@ jobs:
       - run: pip install -r web-preview/requirements.txt httpx==0.28.1 pytest==8.3.4
       - run: pytest web-preview/tests -v
 
+  container:
+    # The combined deploy image (deploy/Dockerfile): it must build, boot both processes, serve the
+    # page, accept a strike and keep staging off the public port. Nothing is pushed anywhere.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/Dockerfile -t dent-rock .
+      - name: Image size
+        run: docker image ls dent-rock --format '{{.Size}}'
+      - name: Boot and smoke test
+        run: |
+          docker run -d --name dent -p 8080:8080 dent-rock
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8080/api/preview-meta >/dev/null && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8080/api/preview-meta | grep -q poll_ms
+          curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
+          curl -fsS -X POST http://127.0.0.1:8080/api/staging/strike_aim \
+            -H 'Content-Type: application/json' \
+            -d '{"u":0.5,"v":0.45,"w":0.55,"tool_k":100}' | grep -q ordinary_carve
+          # staging must not be reachable from outside the container
+          if curl -fsS --max-time 3 http://127.0.0.1:8090/staging/health; then
+            echo "staging is reachable from outside the container"; exit 1
+          fi
+      - if: failure()
+        run: docker logs dent
+
   web:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
