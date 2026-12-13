@@ -21,6 +21,8 @@ uniform sampler3D uColor;    // optional display-only baked colour (rock 2)
 uniform float uHasColor;     // 1.0 = use uColor as albedo
 uniform float uColorGamma;   // sRGB-encoded colour -> albedo (2.2 = linearise)
 uniform float uColorGain;    // albedo multiplier for the baked-colour path
+uniform float uNormEps;       // normal sampling distance as a fraction of |span| (0.0018 = old)
+uniform float uEdgeAA;        // silhouette anti-aliasing strength (0 = off)
 uniform float uColorContrast; // <1 compresses tone variation (soften dark stains)
 uniform float uColorMean;     // luminance the compression pivots on
 uniform float uColorSat;      // colour saturation (1 = baked)
@@ -80,7 +82,8 @@ float sampleDens(vec3 w) {
 }
 
 vec3 densGrad(vec3 w) {
-  float e = length(uSpan) * 0.0018;
+  // ~0.5 voxel: sub-voxel central differences on a trilinear field give per-cell facets.
+  float e = length(uSpan) * uNormEps;
   return vec3(
     sampleDens(w + vec3(e, 0.0, 0.0)) - sampleDens(w - vec3(e, 0.0, 0.0)),
     sampleDens(w + vec3(0.0, e, 0.0)) - sampleDens(w - vec3(0.0, e, 0.0)),
@@ -343,10 +346,13 @@ void main() {
   float prev = sampleDens(ro + rd * t);
   bool hit = false;
   float tHit = t;
+  float maxD = prev;   // highest density seen along the ray (silhouette coverage)
+  float tMax = t;
   for (int i = 0; i < 480; i++) {
     t += dt;
     if (t > tExit) break;
     float d = sampleDens(ro + rd * t);
+    if (d > maxD) { maxD = d; tMax = t; }
     if (prev < uIso && d >= uIso) {
       float a = t - dt;
       float b = t;
@@ -361,8 +367,29 @@ void main() {
     prev = d;
   }
 
+  vec3 bg = studioBg(uv);
+  // World size of one pixel at the volume (derivatives of the box-surface position).
+  float px = max(length(dFdx(vWorldPos)), length(dFdy(vWorldPos)));
+  bool aa = uEdgeAA > 0.0 && !(uGeometryOnly > 0.5);
+
   if (!hit) {
-    gl_FragColor = vec4(studioBg(uv), 1.0);
+    // Silhouette coverage: how far outside the iso-surface the ray's closest approach is,
+    // in pixels. Half-plane coverage cov = 0.5 - dist/px, so edge pixels blend smoothly.
+    if (aa && maxD > 1e-3) {
+      vec3 pm = ro + rd * tMax;
+      vec3 gm = densGrad(pm);
+      float gl = length(gm);
+      if (gl > 1e-4) {
+        float dist = (uIso - maxD) / gl;                 // world distance outside the surface
+        float cov = clamp(0.5 - dist / (px * 1.15), 0.0, 1.0) * uEdgeAA;
+        if (cov > 0.004) {
+          vec3 colE = shadeStudio(pm, normalize(-gm), rd, tMax);
+          gl_FragColor = vec4(mix(bg, colE, 0.99 * cov), 1.0);
+          return;
+        }
+      }
+    }
+    gl_FragColor = vec4(bg, 1.0);
     return;
   }
 
@@ -371,9 +398,24 @@ void main() {
   vec3 n = normalize(-g);
   if (length(g) < 1e-6) n = normalize(-rd);
 
+  float cov = 1.0;
+  if (aa) {
+    // Grazing hits: keep marching a few steps; if the ray barely enters the rock the pixel is
+    // only partly covered (inside half of the same half-plane model).
+    float mD = uIso;
+    float tt = tHit;
+    for (int k = 0; k < 6; k++) {
+      tt += dt;
+      mD = max(mD, sampleDens(ro + rd * tt));
+    }
+    float gl = max(length(g), 1e-4);
+    float depth = (mD - uIso) / gl;                       // world penetration depth
+    cov = clamp(0.5 + depth / (px * 1.15), 0.0, 1.0);
+    cov = mix(1.0, cov, uEdgeAA);
+  }
+
   vec3 col = shadeStudio(pos, n, rd, tHit);
-  vec3 bg = studioBg(uv);
-  gl_FragColor = vec4(mix(bg, col, 0.99), 1.0);
+  gl_FragColor = vec4(mix(bg, col, 0.99 * cov), 1.0);
 }
 `;
 

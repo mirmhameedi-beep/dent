@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=polish2";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=smooth2";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
@@ -463,6 +463,8 @@ async function main() {
     uDetailScale: { value: Number(params.get("dscale")) || 2.2 },
     uColorGamma: { value: Number(params.get("cgamma")) || 1.0 },
     uColorGain: { value: Number(params.get("cgain")) || 0.8 },
+    uNormEps: { value: params.get("neps") != null ? Number(params.get("neps")) : 0.003 },
+    uEdgeAA: { value: params.get("aa") != null ? Number(params.get("aa")) : 1.0 },
     uColorContrast: { value: params.get("ccon") != null ? Number(params.get("ccon")) : 0.6 },
     uColorMean: { value: params.get("cmean") != null ? Number(params.get("cmean")) : 0.36 },
     uColorSat: { value: params.get("csat") != null ? Number(params.get("csat")) : 0.85 },
