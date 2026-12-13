@@ -4,19 +4,96 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0" # weekly: slow tier (long replays, concurrency races, perf, Tier A)
 
 jobs:
   backend:
+    # Fast tier (default addopts in backend/pytest.ini): physics, persistence on a real
+    # PostgreSQL service, staging API, legacy MVP tests. Skipped on the weekly schedule.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # persistence deps are isolated on purpose (see backend/persistence/requirements.txt);
+      # numpy enables the fast density-packing path in the staging API.
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy
+      - run: pytest backend -v
+
+  backend-slow:
+    # Slow tier: `pytest -m slow` plus the opt-in Tier A topology test on the frozen rock and the
+    # full-sample capture benchmark. Weekly and on demand; never blocks pull requests.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_RUN_SLOW_TIER_A: "1"
+      DENT_PERF_SAMPLES: "200"
+      DENT_PERF_WARMUP: "10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy
+      - run: pytest backend -v -m "slow or perf"
+
+  web-preview:
+    # Preview proxy hardening tests (reset policy, rate limits, body caps, headers, CSP).
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r backend/requirements.txt httpx==0.28.1 pytest==8.3.4
-      - run: pytest backend -v
+          cache: pip
+      - run: pip install -r web-preview/requirements.txt httpx==0.28.1 pytest==8.3.4
+      - run: pytest web-preview/tests -v
 
   web:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +103,7 @@ jobs:
       - run: node --test backend/tests/web/*.test.mjs
 
   app:
+    if: github.event_name != 'schedule'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4

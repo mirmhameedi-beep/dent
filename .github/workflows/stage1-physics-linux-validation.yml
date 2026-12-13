@@ -63,7 +63,9 @@ jobs:
           PYTHONPATH: backend
         run: |
           set -euo pipefail
-          pytest backend/physics/tests -v 2>&1 | tee artifacts/pytest-results.txt
+          # backend/pytest.ini defaults to the fast tier; this validation workflow must keep
+          # running the complete physics suite, slow tests included.
+          pytest backend/physics/tests -v -m "slow or not slow" 2>&1 | tee artifacts/pytest-results.txt
 
       - name: Run 500-strike-per-tool and complete asset startup benchmark
         env:
