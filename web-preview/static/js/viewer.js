@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=smooth2";
+import { StrikeFx } from "./strikefx.js?v=fx3";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
@@ -53,6 +54,10 @@ let strikesEnabled = false;
 let strikeBusy = false;
 let selectedTool = 1;
 let previewMeta = null;
+let strikeFx = null;
+let fxHold = false; // ?fxdemo=hold freezes effect time for a deterministic review capture
+const TOOL_NAMES = { 1: "Chisel", 100: "Hammer", 1000: "Drill" };
+const FIX_SCALE = 65536; // backend world fixed-point scale (physics FIX)
 
 function showError(message) {
   loadingEl.hidden = true;
@@ -349,6 +354,68 @@ function pickIsoHit(ndcX, ndcY) {
   return null;
 }
 
+/** Trilinear density (smooth, unlike sampleDens' nearest voxel) for normals. */
+function sampleDensSmooth(x, y, z) {
+  if (!volumeData || !volumeMeta) return 0;
+  const { origin, span, grid_l: L } = volumeMeta;
+  const fx = ((x - origin[0]) / span[0]) * L - 0.5;
+  const fy = ((y - origin[1]) / span[1]) * L - 0.5;
+  const fz = ((z - origin[2]) / span[2]) * L - 0.5;
+  const i0 = Math.floor(fx);
+  const j0 = Math.floor(fy);
+  const k0 = Math.floor(fz);
+  const ax = fx - i0;
+  const ay = fy - j0;
+  const az = fz - k0;
+  const at = (i, j, k) => {
+    if (i < 0 || j < 0 || k < 0 || i >= L || j >= L || k >= L) return 0;
+    return volumeData[i + j * L + k * L * L];
+  };
+  let acc = 0;
+  for (let dk = 0; dk < 2; dk++) {
+    for (let dj = 0; dj < 2; dj++) {
+      for (let di = 0; di < 2; di++) {
+        const w = (di ? ax : 1 - ax) * (dj ? ay : 1 - ay) * (dk ? az : 1 - az);
+        acc += w * at(i0 + di, j0 + dj, k0 + dk);
+      }
+    }
+  }
+  return acc;
+}
+
+/** Outward surface normal at a world point from the density gradient (display-only). */
+function surfaceNormal(p, fallbackDir) {
+  const e = (volumeMeta ? volumeMeta.span[0] / volumeMeta.grid_l : 0.03) * 0.8;
+  const gx = sampleDensSmooth(p[0] + e, p[1], p[2]) - sampleDensSmooth(p[0] - e, p[1], p[2]);
+  const gy = sampleDensSmooth(p[0], p[1] + e, p[2]) - sampleDensSmooth(p[0], p[1] - e, p[2]);
+  const gz = sampleDensSmooth(p[0], p[1], p[2] + e) - sampleDensSmooth(p[0], p[1], p[2] - e);
+  const len = Math.hypot(gx, gy, gz);
+  if (len > 1e-6) return [-gx / len, -gy / len, -gz / len];
+  if (fallbackDir) return [-fallbackDir[0], -fallbackDir[1], -fallbackDir[2]];
+  return [0, 1, 0];
+}
+
+function strikeMessage(payload, tool, applied) {
+  const name = TOOL_NAMES[tool] || `Tool ${tool}`;
+  const reason = payload.reason || payload.outcome_kind || "";
+  if (applied) {
+    const spent = payload.k_eff == null ? tool : payload.k_eff;
+    return `${name} landed · ${Number(spent).toLocaleString()} life spent`;
+  }
+  switch (reason) {
+    case "topology_reject":
+      return "Refused — that strike would split the stone. Nothing was spent.";
+    case "miss":
+      return "Missed — click on the stone.";
+    case "insufficient_local_capacity":
+      return "Too little material there for that tool. Nothing was spent.";
+    case "invalid_tool":
+      return "That tool isn't available.";
+    default:
+      return `No change${reason ? ` (${reason})` : ""}. Nothing was spent.`;
+  }
+}
+
 function uuid4() {
   if (crypto.randomUUID) return crypto.randomUUID();
   const bytes = new Uint8Array(16);
@@ -379,6 +446,9 @@ async function strikeAim(aim) {
   if (!strikesEnabled || strikeBusy || !aim) return null;
   strikeBusy = true;
   strikeStatusEl.textContent = "Striking…";
+  // Surface normal BEFORE the strike changes the density (effects fly out of this surface).
+  const hitNormal = aim.point ? surfaceNormal(aim.point, aim.dir_world) : null;
+  const toolAtClick = selectedTool;
   try {
     const res = await fetch("/api/staging/strike_aim", {
       method: "POST",
@@ -399,9 +469,20 @@ async function strikeAim(aim) {
       strikeStatusEl.textContent = `Strike rejected: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`;
       return payload;
     }
-    const applied = payload.applied ? "applied" : payload.reason || payload.outcome_kind || "no change";
-    const keff = payload.k_eff == null ? "" : ` · k_eff ${payload.k_eff}`;
-    strikeStatusEl.textContent = `Strike ${applied}${keff}`;
+    const landed = Boolean(payload.applied);
+    strikeStatusEl.textContent = strikeMessage(payload, toolAtClick, landed);
+    if (strikeFx && aim.point) {
+      // Prefer the engine's exact hit point; fall back to the clicked surface point.
+      const hp = Array.isArray(payload.hit_point_fix) && payload.hit_point_fix.length === 3
+        ? payload.hit_point_fix.map((v) => v / FIX_SCALE)
+        : aim.point;
+      const reason = payload.reason || payload.outcome_kind || "";
+      if (landed) {
+        strikeFx.strike({ point: hp, normal: hitNormal, k: payload.k_eff || toolAtClick, kind: "hit" });
+      } else if (reason === "topology_reject" || reason === "insufficient_local_capacity") {
+        strikeFx.strike({ point: aim.point, normal: hitNormal, k: toolAtClick, kind: "reject" });
+      }
+    }
     if (payload.after) updateMetaFromStone(payload.after);
     await refreshStoneAndVolume();
     window.__dentPreview.lastStrike = payload;
@@ -512,8 +593,18 @@ async function main() {
   resize();
   loadingEl.hidden = true;
 
+  strikeFx = new StrikeFx({ viewer: canvas, camera, THREE });
+
   // Review / capture helpers (console + ?view=)
   window.__dentPreview = {
+    strikeFx,
+    /** Fire the feedback effects at a clicked surface point without striking (testing). */
+    previewFx: (ndcX, ndcY, k = 1, kind = "hit") => {
+      const aim = pickIsoHit(ndcX, ndcY);
+      if (!aim) return false;
+      strikeFx.strike({ point: aim.point, normal: surfaceNormal(aim.point, aim.dir_world), k, kind });
+      return true;
+    },
     setView: (name) => setNamedView(name, origin, span),
     setGeometryOnly: (on) => {
       uniforms.uGeometryOnly.value = on ? 1.0 : 0.0;
@@ -578,6 +669,7 @@ async function main() {
           return;
         }
         strikeStatusEl.textContent = "Genesis restored";
+        if (strikeFx) strikeFx.clear();
         if (payload.state) updateMetaFromStone(payload.state);
         await refreshStoneAndVolume();
       } catch (err) {
@@ -615,7 +707,40 @@ async function main() {
     controls.update();
     uniforms.uCamPos.value.copy(camera.position);
     renderer.render(scene, camera);
+    if (strikeFx) strikeFx.update(fxHold ? 0 : dt);
     requestAnimationFrame(tick);
+  }
+
+  // ?fxdemo=1 : cycle sample effects (all three tools, plus a refused strike) for visual review.
+  // Display-only; never contacts staging.
+  if (params.get("fxdemo")) {
+    const spots = [
+      [0.0, 0.05, 1], [-0.25, -0.05, 100], [0.3, 0.15, 1000],
+      [0.05, -0.3, 100], [-0.12, 0.2, 1], [0.2, -0.12, 1000],
+    ];
+    const fire = (i, kind) => {
+      const [x, y, k] = spots[i % spots.length];
+      const aim = pickIsoHit(x, y);
+      if (!aim) return;
+      strikeFx.strike({ point: aim.point, normal: surfaceNormal(aim.point, aim.dir_world), k, kind });
+    };
+    if (params.get("fxdemo") === "hold") {
+      // Deterministic still: one burst per tool, advanced a fixed 0.1 s, then frozen for capture.
+      // Waits for the volume to be ready; fires once.
+      window.__fxHoldPending = true;
+      setTimeout(() => {
+        spots.forEach((_, i) => fire(i, i === 5 ? "reject" : "hit"));
+        strikeFx.update(0.05);
+        strikeFx.update(0.05);
+        fxHold = true;
+      }, 1500);
+    } else {
+      let n = 0;
+      setInterval(() => {
+        fire(n, n % 7 === 6 ? "reject" : "hit");
+        n += 1;
+      }, 650);
+    }
   }
   tick();
 }
