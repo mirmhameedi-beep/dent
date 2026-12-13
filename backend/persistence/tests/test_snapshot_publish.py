@@ -658,6 +658,55 @@ def test_concurrent_same_seq_identical(service, stone_id, principal, asset, clea
     assert len({r.snapshot_id for r in results}) == 1
 
 
+def test_concurrent_conflicting_same_seq_exactly_one_wins(service, stone_id, principal, asset, clean_db):
+    """Two different artifacts racing for the same sequence: one is published, the other refused."""
+    _accept_n(service, stone_id, principal, 1)
+    storage = InMemoryObjectStorage()
+    cap = service.capture_pinned_state(stone_id, use_fast_core=False)
+    key = _store_capture(storage, cap)
+    real = verify_stored_snapshot(
+        dsn=service.dsn,
+        storage=storage,
+        object_key=key,
+        asset=asset,
+        expected_stone_id=stone_id,
+        expected_seq=1,
+        use_fast_core=False,
+    )
+    variants = [
+        replace(real, content_sha256="a" * 64, physical_fingerprint="b" * 64),
+        replace(real, content_sha256="c" * 64, physical_fingerprint="d" * 64),
+    ]
+    barrier = threading.Barrier(6)
+    outcomes: list[tuple[int, str]] = []  # (variant index, "PUBLISHED" | "IDEMPOTENT" | "CONFLICT")
+
+    def worker(i: int):
+        barrier.wait(timeout=10)
+        with psycopg.connect(clean_db) as conn:
+            try:
+                r = publish_verified_snapshot(conn, variants[i % 2])
+                conn.commit()
+                outcomes.append((i % 2, r.status.name))
+            except SnapshotSameSeqConflictError:
+                conn.rollback()
+                outcomes.append((i % 2, "CONFLICT"))
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        for f in [pool.submit(worker, i) for i in range(6)]:
+            f.result(timeout=60)
+
+    assert len(outcomes) == 6
+    published = [o for o in outcomes if o[1] == "PUBLISHED"]
+    assert len(published) == 1  # never two writers for one sequence
+    winner = published[0][0]
+    for variant, status in outcomes:
+        # the winning artifact's repeats are idempotent; the other artifact is always refused
+        assert status in (("PUBLISHED", "IDEMPOTENT") if variant == winner else ("CONFLICT",))
+    pointer = _pointer(clean_db, stone_id)
+    assert pointer["last_snapshot_seq"] == 1
+    assert pointer["last_verified_physical_fingerprint"] == variants[winner].physical_fingerprint
+
+
 def test_failed_verification_leaves_pointer_unchanged(
     service, stone_id, principal, asset, clean_db
 ):

@@ -139,6 +139,16 @@ separate `/stone` call. The server builds the delta by diffing consecutive densi
 (`backend/staging_delta.py`), so it is identical for in-memory and durable staging. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
 budget regress. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
 
+Client identity for rate limits: with `DENT_TRUST_PROXY=1` the last `X-Forwarded-For` hop is used. If a CDN
+such as Cloudflare sits in front, that hop is the CDN edge and every visitor would share one bucket, so
+also set `DENT_CLIENT_IP_HEADER=cf-connecting-ip` (the value must parse as an IP, else the last hop is
+used). Only do this when the origin accepts traffic from the CDN alone; otherwise a client can set the
+header itself.
+
+Container: `deploy/Dockerfile` compiles the Cython fast core in a separate stage (same recipe as the
+Stage 1 Linux CI) and fails the build if it does not load. `--build-arg FAST_CORE=0` builds the
+pure-Python fallback instead (identical results, slower strikes).
+
 Shared rock: other people's strikes appear without a reload. A visible tab asks the same delta endpoint
 every `poll_ms` (server-set in `/api/preview-meta`, default 4 s, jittered ±20 %). An unchanged check is a
 204 of about 300 bytes; after 5 quiet checks in a row the interval stretches to at most 4x, and any

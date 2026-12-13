@@ -15,9 +15,11 @@ backend/physics/tools
 backend/physics/assets/archive
 backend/physics/assets/candidates
 backend/physics/*.pdb
-backend/physics/*.pyx
-backend/physics/setup.py
 backend/physics/pyproject.toml
+backend/physics/_fast_core*.so
+backend/physics/_fast_core*.pyd
+backend/physics/_fast_core.c
+backend/physics/build
 backend/main.py
 backend/test_main.py
 backend/static

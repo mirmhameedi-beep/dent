@@ -24,6 +24,7 @@ import base64
 import gzip
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import mimetypes
@@ -125,8 +126,21 @@ def _client_key(request: Request) -> str:
     Behind a trusted reverse proxy (Railway) set DENT_TRUST_PROXY=1 to key on the
     last X-Forwarded-For hop (the one our own proxy appended). Otherwise key on
     the socket peer, so a client cannot dodge limits by forging the header.
+
+    Behind a CDN that appends its own hop (Cloudflare), the last hop is the CDN edge and every
+    visitor would share a bucket. Name the header the CDN sets (DENT_CLIENT_IP_HEADER, for example
+    cf-connecting-ip) and that one is used instead. Only do this when the origin accepts traffic
+    from the CDN alone, otherwise a client could set the header itself. The value must parse as
+    an IP address; anything else falls back to the last forwarded hop.
     """
     if _env_flag("DENT_TRUST_PROXY"):
+        header = os.environ.get("DENT_CLIENT_IP_HEADER", "").strip().lower()
+        if header:
+            candidate = request.headers.get(header, "").strip()
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
         xff = request.headers.get("x-forwarded-for", "")
         if xff:
             return xff.split(",")[-1].strip() or "unknown"

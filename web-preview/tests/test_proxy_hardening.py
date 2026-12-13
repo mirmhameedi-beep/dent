@@ -18,6 +18,7 @@ _ENV = (
     "DENT_PREVIEW_ADMIN_TOKEN",
     "DENT_PREVIEW_PUBLIC_RESET",
     "DENT_TRUST_PROXY",
+    "DENT_CLIENT_IP_HEADER",
     "DENT_PREVIEW_STRIKE_BURST",
     "DENT_PREVIEW_STRIKE_PER_SEC",
     "DENT_PREVIEW_RESET_BURST",
@@ -127,6 +128,43 @@ def test_trusted_proxy_keys_on_last_hop(srv, monkeypatch):
     assert c.post("/api/staging/strike_aim", json=body, headers=h1).status_code == 200
     assert c.post("/api/staging/strike_aim", json=body, headers=h1).status_code == 429
     assert c.post("/api/staging/strike_aim", json=body, headers=h2).status_code == 200
+
+
+def test_cdn_client_ip_header_gives_each_visitor_their_own_bucket(srv, monkeypatch):
+    # Behind a CDN the last X-Forwarded-For hop is the CDN edge, shared by everyone.
+    monkeypatch.setenv("DENT_TRUST_PROXY", "1")
+    monkeypatch.setenv("DENT_CLIENT_IP_HEADER", "CF-Connecting-IP")
+    monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "1")
+    monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
+    c = client(srv, "10.1.1.1")
+    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+
+    def post(visitor):
+        return c.post(
+            "/api/staging/strike_aim", json=body,
+            headers={"X-Forwarded-For": f"{visitor}, 172.70.0.1", "CF-Connecting-IP": visitor},
+        ).status_code
+
+    assert post("1.1.1.1") == 200
+    assert post("1.1.1.1") == 429  # same visitor is limited
+    assert post("2.2.2.2") == 200  # another visitor behind the same edge is not
+
+
+def test_cdn_header_is_ignored_unless_proxy_trusted_and_must_be_an_ip(srv, monkeypatch):
+    monkeypatch.setenv("DENT_CLIENT_IP_HEADER", "cf-connecting-ip")
+    monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "1")
+    monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
+    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+    c = client(srv)
+    forged = lambda ip: {"cf-connecting-ip": ip}  # noqa: E731
+    # Not trusted: a forged header changes nothing, the second request is still limited.
+    assert c.post("/api/staging/strike_aim", json=body, headers=forged("3.3.3.3")).status_code == 200
+    assert c.post("/api/staging/strike_aim", json=body, headers=forged("4.4.4.4")).status_code == 429
+    # Trusted, but junk values cannot mint endless buckets: they all fall back to one key.
+    monkeypatch.setenv("DENT_TRUST_PROXY", "1")
+    c2 = client(srv, "10.9.9.9")
+    assert c2.post("/api/staging/strike_aim", json=body, headers=forged("junk-1")).status_code == 200
+    assert c2.post("/api/staging/strike_aim", json=body, headers=forged("junk-2")).status_code == 429
 
 
 def test_oversized_strike_body_rejected(srv):
