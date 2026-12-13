@@ -9,7 +9,7 @@
   "physical_fingerprint_sha256": "0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13",
   "provenance": {
     "candidate_name": "tripo_studio_h35_rock2_bake_72",
-    "source_artifact": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\current_rock\\dent_rock.glb",
+    "source_artifact": "web-preview/modeling/current_rock/dent_rock.glb",
     "hardness_seed": 7,
     "hardness_q8_min": 193,
     "hardness_q8_max": 437,
@@ -46,7 +46,7 @@
     "binary_size_bytes": 1399378
   },
   "bake_metrics": {
-    "source_glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\current_rock\\dent_rock.glb",
+    "source_glb": "web-preview/modeling/current_rock/dent_rock.glb",
     "grid_L": 72,
     "origin": -1.05,
     "span": 2.1,

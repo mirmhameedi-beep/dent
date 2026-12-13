@@ -9,7 +9,7 @@
   "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
   "provenance": {
     "candidate_name": "tripo_studio_h35_v2_bake_72",
-    "source_artifact": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\candidates\\tripo\\raw_v2\\tripo_studio_h35_pbr_meshopt_v2.glb",
+    "source_artifact": "web-preview/modeling/image_to_3d_pilot/candidates/tripo/raw_v2/tripo_studio_h35_pbr_meshopt_v2.glb",
     "hardness_seed": 7,
     "hardness_q8_min": 193,
     "hardness_q8_max": 437,
@@ -46,7 +46,7 @@
     "binary_size_bytes": 1116218
   },
   "bake_metrics": {
-    "source_glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\candidates\\tripo\\raw_v2\\tripo_studio_h35_pbr_meshopt_v2.glb",
+    "source_glb": "web-preview/modeling/image_to_3d_pilot/candidates/tripo/raw_v2/tripo_studio_h35_pbr_meshopt_v2.glb",
     "grid_L": 72,
     "origin": -1.05,
     "span": 2.1,
