@@ -107,6 +107,27 @@ Visual appearance must be judged against
   material never mutates density.
 - `?mode=geometry` renders limestone-neutral inspection shading for shape review.
 
+**Deliberate exception: visible strike dents (product decision, display-only).** A real carve is
+tiny next to the 72³ voxel size (one Chisel strike removes about 1e-3 of the 0-240 density scale,
+far below a pixel), so on the true density a strike is invisible. For player feedback the viewer
+therefore shows, wherever the live density is below the frozen genesis (`/mesh/dent_density_f32.bin`),
+a bounded bowl plus a paler "fresh stone" tint (`static/js/dents.js`, tint in `shaders.js`):
+
+- Derived only from `current - genesis`, so it is identical for every viewer, survives reloads and a
+  restore-to-genesis clears it. Physics, the staging API, picking of strikes' physical result and
+  `window.__dentPreview.density()` still use the true density; clicks pick against what is shown.
+- Strength is relative (a strong strike dominates its weaker neighbours), logarithmic in the carve
+  magnitude, and bounded (about 18 / 750 / 1100 surface cells opened for Chisel / Hammer / Drill on
+  the frozen rock), so dents can never eat the rock. With nothing struck the output is bit-identical to
+  the genesis density and the shader tint is a no-op.
+- `?dents=0` turns the whole thing off (the original, purely physical look).
+- Tuning lives in `DENT_PARAMS`. `backend/tests/web/dents.test.mjs` replays the real carves of one
+  Chisel/Hammer/Drill strike (`tools/make_dent_fixtures.py` regenerates
+  `backend/tests/web/fixtures/dent_carves.json`) and pins visibility, tool ordering, the bounds and
+  that incremental updates equal a full rebuild.
+- Flying stone chips, dust puffs and grit are a separate 2D overlay (`static/js/strikefx.js`); they
+  appear when the server confirms the strike and the dent follows with the next density sync.
+
 `generate_mesh.py` exports:
 - `static/mesh/dent_density_f32.bin` — authoritative density volume for the GPU
 - `static/mesh/volume_meta.json`

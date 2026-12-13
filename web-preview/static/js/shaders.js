@@ -19,6 +19,8 @@ precision highp sampler3D;
 uniform sampler3D uDensity;
 uniform sampler3D uColor;    // optional display-only baked colour (rock 2)
 uniform float uHasColor;     // 1.0 = use uColor as albedo
+uniform sampler3D uDent;      // display-only "fresh stone" tint of the struck dents (R8, 0..1)
+uniform float uHasDent;       // 1.0 = uDent is a real volume
 uniform float uColorGamma;   // sRGB-encoded colour -> albedo (2.2 = linearise)
 uniform float uColorGain;    // albedo multiplier for the baked-colour path
 uniform float uNormEps;       // normal sampling distance as a fraction of |span| (0.0018 = old)
@@ -239,6 +241,13 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
     albedo = clamp(albedo, 0.0, 1.0);
   } else {
     albedo = evalAlbedo(w, n, ao);
+  }
+  // Freshly struck stone is paler and warmer than the weathered skin around it. Exactly a no-op
+  // where nothing was struck (f = 0) and when the viewer has no dent field (uHasDent = 0).
+  if (uHasDent > 0.5) {
+    float f = texture(uDent, worldToTex(w)).r;
+    vec3 fresh = clamp(albedo * 1.5 + vec3(0.075, 0.068, 0.056), 0.0, 1.0);
+    albedo = mix(albedo, fresh, f * 0.85);
   }
 
   vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));

@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=smooth2";
-import { StrikeFx } from "./strikefx.js?v=fx4";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent1";
+import { DentField } from "./dents.js?v=dent2";
+import { StrikeFx } from "./strikefx.js?v=fx7";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
@@ -53,6 +54,11 @@ let volumeMeta = null;
 let densityVersion = null;
 let densityEpoch = null;
 let densityTexture = null;
+// Display-only dents: the raymarched density is the physical density with a visible bowl carved
+// at every place the rock was struck (see dents.js). volumeData stays the real physics density.
+let dentField = null;
+let dentTexture = null;
+const dentsEnabled = params.get("dents") !== "0";
 let strikesEnabled = false;
 let strikeBusy = false;
 let selectedTool = 1;
@@ -267,8 +273,7 @@ async function syncDensityNow({ full = false } = {}) {
           }
           if (ok) {
             for (let i = 0; i < n; i += 1) volumeData[idx[i]] = val[i];
-            densityTexture.image.data = volumeData;
-            densityTexture.needsUpdate = true;
+            pushDensity(idx);
             densityVersion = version;
             const life = res.headers.get("X-Dent-Life-Remaining");
             if (life !== null) updateMetaFromStone({ life_remaining: Number(life), state_version: version });
@@ -331,19 +336,41 @@ async function loadVolume() {
   // downloaded the static genesis volume first and then the live one on top of it.
   if (strikesEnabled) {
     try {
-      const live = await loadLiveDensity(meta);
-      if (live) return { meta, data: live };
+      // The dents are "current minus genesis", so fetch the (cacheable, content-hashed) genesis
+      // alongside; if it is unavailable the rock simply shows no dents.
+      const [live, genesis] = await Promise.all([
+        loadLiveDensity(meta),
+        dentsEnabled ? loadStaticDensity(meta).catch(() => null) : Promise.resolve(null),
+      ]);
+      if (live) return { meta, data: live, genesis };
     } catch (err) {
       console.warn(err);
     }
   }
-  return { meta, data: await loadStaticDensity(meta) };
+  return { meta, data: await loadStaticDensity(meta), genesis: null };
 }
 
 function applyVolume(data) {
   if (!densityTexture || !volumeData) return;
   volumeData.set(data);
-  densityTexture.image.data = volumeData;
+  pushDensity(null);
+}
+
+/** What the screen shows (and what clicks pick against): physics density plus the visual dents. */
+function shownData() {
+  return dentField ? dentField.display : volumeData;
+}
+
+/** Re-derive the dents for changed cells (null = everything) and upload the textures. */
+function pushDensity(changedIdx) {
+  if (dentField) {
+    if (changedIdx) dentField.updateCells(volumeData, changedIdx);
+    else dentField.rebuildAll(volumeData);
+    densityTexture.image.data = dentField.display;
+    if (dentTexture) dentTexture.needsUpdate = true;
+  } else {
+    densityTexture.image.data = volumeData;
+  }
   densityTexture.needsUpdate = true;
 }
 
@@ -408,7 +435,8 @@ function setNamedView(name, origin, span) {
 }
 
 function sampleDens(x, y, z) {
-  if (!volumeData || !volumeMeta) return 0;
+  const data = shownData();
+  if (!data || !volumeMeta) return 0;
   const origin = volumeMeta.origin;
   const span = volumeMeta.span;
   const L = volumeMeta.grid_l;
@@ -419,7 +447,7 @@ function sampleDens(x, y, z) {
   const i = Math.min(L - 1, Math.max(0, Math.floor(tx * L)));
   const j = Math.min(L - 1, Math.max(0, Math.floor(ty * L)));
   const k = Math.min(L - 1, Math.max(0, Math.floor(tz * L)));
-  return volumeData[i + j * L + k * L * L];
+  return data[i + j * L + k * L * L];
 }
 
 function hitAabb(ro, rd, bmin, bmax) {
@@ -484,7 +512,8 @@ function pickIsoHit(ndcX, ndcY) {
 
 /** Trilinear density (smooth, unlike sampleDens' nearest voxel) for normals. */
 function sampleDensSmooth(x, y, z) {
-  if (!volumeData || !volumeMeta) return 0;
+  const data = shownData();
+  if (!data || !volumeMeta) return 0;
   const { origin, span, grid_l: L } = volumeMeta;
   const fx = ((x - origin[0]) / span[0]) * L - 0.5;
   const fy = ((y - origin[1]) / span[1]) * L - 0.5;
@@ -497,7 +526,7 @@ function sampleDensSmooth(x, y, z) {
   const az = fz - k0;
   const at = (i, j, k) => {
     if (i < 0 || j < 0 || k < 0 || i >= L || j >= L || k >= L) return 0;
-    return volumeData[i + j * L + k * L * L];
+    return data[i + j * L + k * L * L];
   };
   let acc = 0;
   for (let dk = 0; dk < 2; dk++) {
@@ -639,12 +668,16 @@ async function main() {
   const detailPromise = rock2 && !geometryOnly && params.get("detail") !== "0"
     ? loadDetailTexture()
     : Promise.resolve(null);
-  const { meta, data } = await loadVolume();
+  const { meta, data, genesis } = await loadVolume();
   volumeMeta = meta;
   volumeData = data;
   const L = meta.grid_l;
+  if (genesis && genesis.length === data.length) {
+    dentField = new DentField(genesis, L);
+    dentField.rebuildAll(data);
+  }
 
-  const texture = new THREE.Data3DTexture(data, L, L, L);
+  const texture = new THREE.Data3DTexture(dentField ? dentField.display : data, L, L, L);
   densityTexture = texture;
   texture.format = THREE.RedFormat;
   texture.type = THREE.FloatType;
@@ -661,9 +694,23 @@ async function main() {
   dummyColor.type = THREE.UnsignedByteType;
   dummyColor.needsUpdate = true;
 
+  // Fresh-stone tint of the dents (R8). A 1^3 dummy when there is no dent field, so the shader
+  // always has a valid sampler and uHasDent=0 leaves the approved look untouched.
+  dentTexture = dentField
+    ? new THREE.Data3DTexture(dentField.dent, L, L, L)
+    : new THREE.Data3DTexture(new Uint8Array([0]), 1, 1, 1);
+  dentTexture.format = THREE.RedFormat;
+  dentTexture.type = THREE.UnsignedByteType;
+  dentTexture.minFilter = THREE.LinearFilter;
+  dentTexture.magFilter = THREE.LinearFilter;
+  dentTexture.unpackAlignment = 1;
+  dentTexture.needsUpdate = true;
+
   const origin = meta.origin;
   const span = meta.span;
   uniforms = {
+    uDent: { value: dentTexture },
+    uHasDent: { value: dentField ? 1.0 : 0.0 },
     uColor: { value: colorTex || dummyColor },
     uHasColor: { value: colorTex ? 1.0 : 0.0 },
     uDetail: { value: detailTex || dummyDetail },

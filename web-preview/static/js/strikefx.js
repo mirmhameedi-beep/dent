@@ -2,20 +2,27 @@
 // Every effect is anchored to a WORLD-space hit point and re-projected each frame, so it
 // follows the rock while you orbit. Nothing here touches physics, density or the staging API.
 //
-//   spark  - a few short warm streaks, ~150 ms (the "tick" of metal on stone)
-//   dust   - fine grey particles that drift out of the hit and settle, ~1-1.6 s
-//   mark   - a faint copper ring on the surface that fades over ~8 s (a trace of where it landed)
+//   chip   - angular, tumbling fragments of stone, lit on one facet and shaded on the other,
+//            thrown out of the hit on a gravity arc (the main "stone breaking" read)
+//   dust   - soft pale puffs that bloom out of the hit and thin away, ~0.5-0.9 s
+//   grit   - fine fast specks around the chips
+//   spark  - a few short warm streaks, ~100 ms (the "tick" of metal on stone; Hammer/Drill only)
 //   reject - a brief cool-grey ring when a strike was refused (split guard, no material)
 //
-// Restrained on purpose: the rock is quiet and geological, so the effects are small and fade fast.
+// The dent that stays behind is drawn by the rock shader itself (dents.js); there is no overlay
+// ring any more. Sizes and speeds are authored in screen pixels at the zoom the strike happened at
+// (converted to world units on spawn), so a strike always reads clearly and scales if you zoom.
 
-const TOOL_SCALE = { 1: 1.0, 100: 1.6, 1000: 2.4 };
-const DUST_COUNT = { 1: 6, 100: 11, 1000: 18 };
-const SPARK_COUNT = { 1: 3, 100: 5, 1000: 7 };
-const MARK_LIFE = 8.0;
+const CHIP_COUNT = { 1: 12, 100: 24, 1000: 38 };
+const CHIP_SIZE = { 1: [4.5, 8.5], 100: [6.0, 13.0], 1000: [7.0, 16.0] }; // px, min..max
+const CHIP_SPEED = { 1: [150, 360], 100: [190, 470], 1000: [230, 580] }; // px / s
+const DUST_COUNT = { 1: 4, 100: 8, 1000: 13 };
+const DUST_SIZE = { 1: [7, 15], 100: [10, 24], 1000: [13, 32] }; // px radius at end of life
+const GRIT_COUNT = { 1: 10, 100: 22, 1000: 34 };
+const SPARK_COUNT = { 1: 0, 100: 3, 1000: 5 };
 const REJECT_LIFE = 1.4;
-const MAX_MARKS = 28;
-const GRAVITY = -0.38; // world units / s^2 (dust settles)
+const GRAVITY_PX = 430; // px / s^2 pulling chips down the screen's world-down direction
+const TOOL_SCALE = { 1: 1.0, 100: 1.6, 1000: 2.4 };
 
 function scaleFor(map, k) {
   if (map[k] != null) return map[k];
@@ -29,6 +36,20 @@ function rand(a, b) {
 function smooth(e0, e1, x) {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
+}
+
+/** A jagged 5-6 vertex shard in unit space (long axis ~1), so no two chips look alike. */
+function makeShard() {
+  const n = Math.random() < 0.5 ? 5 : 6;
+  const stretch = rand(1.0, 1.7);
+  const pts = [];
+  const phase = Math.random() * Math.PI * 2;
+  for (let i = 0; i < n; i++) {
+    const a = phase + ((i + rand(-0.28, 0.28)) / n) * Math.PI * 2;
+    const r = rand(0.55, 1.0);
+    pts.push([Math.cos(a) * r * stretch, Math.sin(a) * r]);
+  }
+  return pts;
 }
 
 export class StrikeFx {
@@ -52,7 +73,6 @@ export class StrikeFx {
     });
     viewer.parentElement.appendChild(this.canvas);
     this.ctx = this.canvas.getContext("2d");
-    this.marks = [];
     this.rejects = [];
     this.particles = [];
     this._v = new THREE.Vector3();
@@ -67,7 +87,7 @@ export class StrikeFx {
     let n = normal ? new THREE.Vector3(normal[0], normal[1], normal[2]) : new THREE.Vector3(0, 1, 0);
     if (n.lengthSq() < 1e-8) n.set(0, 1, 0);
     n.normalize();
-    // Tangent basis on the surface for rings and the sideways spread of particles.
+    // Tangent basis on the surface for the sideways spread of the fragments.
     const helper = Math.abs(n.y) < 0.9 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
     const t1 = new THREE.Vector3().crossVectors(n, helper).normalize();
     const t2 = new THREE.Vector3().crossVectors(n, t1).normalize();
@@ -79,44 +99,92 @@ export class StrikeFx {
       return;
     }
 
-    this.marks.push({ p, n, t1, t2, r: 0.04 * s, age: 0 });
-    if (this.marks.length > MAX_MARKS) this.marks.shift();
+    // px -> world at this zoom, so authored pixel sizes/speeds hold regardless of the camera.
+    const w = 1 / Math.max(1e-3, this._pxPerWorld(p));
+    const up = new THREE.Vector3(0, 1, 0);
+    const spawn = p.clone().addScaledVector(n, 0.004);
+    const spread = () =>
+      n
+        .clone()
+        .multiplyScalar(rand(0.45, 1.0))
+        .addScaledVector(t1, rand(-0.95, 0.95))
+        .addScaledVector(t2, rand(-0.95, 0.95))
+        .addScaledVector(up, rand(0.05, 0.55))
+        .normalize();
+
+    const [sMin, sMax] = scaleFor(CHIP_SIZE, k);
+    const [vMin, vMax] = scaleFor(CHIP_SPEED, k);
+    const nChip = scaleFor(CHIP_COUNT, k);
+    for (let i = 0; i < nChip; i++) {
+      // Skew small: mostly small flakes, a few real chunks.
+      const big = Math.pow(Math.random(), 2.2);
+      const size = (sMin + (sMax - sMin) * big) * w;
+      // Bigger pieces are heavier and slower.
+      const speed = (vMin + (vMax - vMin) * Math.random()) * (1 - 0.35 * big) * w;
+      this.particles.push({
+        kind: "chip",
+        pos: spawn.clone().addScaledVector(t1, rand(-0.5, 0.5) * size).addScaledVector(t2, rand(-0.5, 0.5) * size),
+        vel: spread().multiplyScalar(speed),
+        age: 0,
+        ttl: rand(0.8, 1.35),
+        size,
+        shard: makeShard(),
+        rot: Math.random() * Math.PI * 2,
+        spin: rand(-11, 11),
+        flip: Math.random() * Math.PI * 2,
+        flipRate: rand(4, 13),
+        tone: rand(0.0, 1.0),
+        grav: GRAVITY_PX * w,
+      });
+    }
+
+    const [dMin, dMax] = scaleFor(DUST_SIZE, k);
+    const nDust = scaleFor(DUST_COUNT, k);
+    for (let i = 0; i < nDust; i++) {
+      this.particles.push({
+        kind: "dust",
+        pos: spawn.clone(),
+        vel: spread().multiplyScalar(rand(18, 70) * w),
+        age: 0,
+        ttl: rand(0.5, 0.9),
+        size: rand(dMin, dMax) * w,
+        grav: -26 * w, // a gentle rise, then it thins out
+      });
+    }
+
+    const nGrit = scaleFor(GRIT_COUNT, k);
+    for (let i = 0; i < nGrit; i++) {
+      this.particles.push({
+        kind: "grit",
+        pos: spawn.clone(),
+        vel: spread().multiplyScalar(rand(150, 420) * w),
+        age: 0,
+        ttl: rand(0.28, 0.6),
+        size: rand(0.9, 1.7) * w,
+        grav: GRAVITY_PX * 0.8 * w,
+      });
+    }
 
     const nSpark = scaleFor(SPARK_COUNT, k);
     for (let i = 0; i < nSpark; i++) {
-      const sp = Math.sqrt(s); // sparks barely scale with the tool; only their number does
-      const v = n
-        .clone()
-        .multiplyScalar(rand(0.25, 0.6) * sp)
-        .addScaledVector(t1, rand(-0.5, 0.5) * sp)
-        .addScaledVector(t2, rand(-0.5, 0.5) * sp);
-      this.particles.push({ kind: "spark", pos: p.clone(), vel: v, age: 0, ttl: rand(0.07, 0.13), size: 1 });
-    }
-    const nDust = scaleFor(DUST_COUNT, k);
-    for (let i = 0; i < nDust; i++) {
-      const v = n
-        .clone()
-        .multiplyScalar(rand(0.04, 0.22) * s)
-        .addScaledVector(t1, rand(-0.2, 0.2) * s)
-        .addScaledVector(t2, rand(-0.2, 0.2) * s);
       this.particles.push({
-        kind: "dust",
-        pos: p.clone().addScaledVector(n, 0.004),
-        vel: v,
+        kind: "spark",
+        pos: spawn.clone(),
+        vel: spread().multiplyScalar(rand(180, 360) * w),
         age: 0,
-        ttl: rand(0.8, 1.6),
-        size: rand(0.0025, 0.0065) * Math.sqrt(s),
+        ttl: rand(0.07, 0.13),
+        size: 1,
+        grav: GRAVITY_PX * 0.3 * w,
       });
     }
   }
 
   /** True while anything is animating (the viewer renders at full rate only then). */
   get active() {
-    return this.marks.length > 0 || this.rejects.length > 0 || this.particles.length > 0;
+    return this.rejects.length > 0 || this.particles.length > 0;
   }
 
   clear() {
-    this.marks.length = 0;
     this.rejects.length = 0;
     this.particles.length = 0;
   }
@@ -151,10 +219,11 @@ export class StrikeFx {
   _pxPerWorld(p) {
     const dist = this.camera.position.distanceTo(p);
     const fov = (this.camera.fov * Math.PI) / 180;
-    return this._h / (2 * Math.tan(fov / 2) * Math.max(dist, 0.05));
+    const h = this._h || this.viewer.clientHeight || 600;
+    return h / (2 * Math.tan(fov / 2) * Math.max(dist, 0.05));
   }
 
-  /** 0..1: how squarely the surface at p faces the camera (hide marks on the far side). */
+  /** 0..1: how squarely the surface at p faces the camera. */
   _facing(p, n) {
     const to = this.camera.position.clone().sub(p).normalize();
     return smooth(0.02, 0.28, to.dot(n));
@@ -183,6 +252,49 @@ export class StrikeFx {
     c.stroke();
   }
 
+  /** One tumbling shard: lit facet, shadow facet, a hairline edge so it reads on pale rock. */
+  _chip(c, q, sx, sy, px, alpha) {
+    const flip = Math.cos(q.flip + q.age * q.flipRate); // pseudo-3D tumble: squashes through edge-on
+    const sq = 0.28 + 0.72 * Math.abs(flip);
+    const cr = Math.cos(q.rot + q.age * q.spin);
+    const sr = Math.sin(q.rot + q.age * q.spin);
+    const pts = q.shard.map(([x, y]) => {
+      const u = x * px;
+      const v = y * px * sq;
+      return [sx + u * cr - v * sr, sy + u * sr + v * cr];
+    });
+    const lit = flip >= 0;
+    const t = q.tone;
+    const base = [196 + 26 * t, 186 + 24 * t, 170 + 22 * t];
+    const dark = [104 + 22 * t, 96 + 20 * t, 88 + 18 * t];
+    const rgb = (col, k) => `rgba(${col[0] * k | 0},${col[1] * k | 0},${col[2] * k | 0},${alpha.toFixed(3)})`;
+
+    c.beginPath();
+    pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.closePath();
+    c.fillStyle = rgb(lit ? base : dark, 1);
+    c.fill();
+
+    // Second facet: the half of the shard turned away from the light.
+    const half = Math.ceil(pts.length / 2);
+    c.beginPath();
+    c.moveTo(sx, sy);
+    for (let i = 0; i <= half; i++) {
+      const [x, y] = pts[i % pts.length];
+      c.lineTo(x, y);
+    }
+    c.closePath();
+    c.fillStyle = rgb(lit ? dark : base, 1);
+    c.fill();
+
+    c.beginPath();
+    pts.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.closePath();
+    c.strokeStyle = `rgba(48,42,38,${(alpha * 0.55).toFixed(3)})`;
+    c.lineWidth = 0.7;
+    c.stroke();
+  }
+
   /** Advance by dt seconds and repaint. Call once per animation frame. */
   update(dt) {
     dt = Math.min(Math.max(dt, 0), 0.1);
@@ -191,21 +303,7 @@ export class StrikeFx {
     const dpr = this._dpr || 1;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, this._w, this._h);
-    if (!this.marks.length && !this.rejects.length && !this.particles.length) return;
-
-    // Marks: faint copper rings that settle and fade.
-    for (const m of this.marks) m.age += dt;
-    this.marks = this.marks.filter((m) => m.age < MARK_LIFE);
-    for (const m of this.marks) {
-      const k = m.age / MARK_LIFE;
-      const grow = 1 + 0.25 * (1 - Math.exp(-m.age * 6)); // a quick settle outward, then still
-      const saved = m.r;
-      m.r = saved * grow;
-      const fade = (1 - k) * (1 - k);
-      this._ring(c, m, 0.38 * fade, [196, 128, 64], 1.2);
-      this._ring(c, { ...m, r: m.r * 0.4 }, 0.2 * fade, [196, 128, 64], 0.9);
-      m.r = saved;
-    }
+    if (!this.rejects.length && !this.particles.length) return;
 
     // Rejects: one cool ring that expands and vanishes.
     for (const r of this.rejects) r.age += dt;
@@ -218,31 +316,52 @@ export class StrikeFx {
       r.r = saved;
     }
 
-    // Particles.
     for (const q of this.particles) {
       q.age += dt;
-      if (q.kind === "dust") {
-        q.vel.y += GRAVITY * dt;
-        q.vel.multiplyScalar(Math.max(0, 1 - 2.2 * dt)); // air drag: puffs, then hangs
-      } else {
-        q.vel.y += GRAVITY * 0.6 * dt;
-      }
+      q.vel.y -= q.grav * dt;
+      if (q.kind === "dust") q.vel.multiplyScalar(Math.max(0, 1 - 3.2 * dt));
+      else if (q.kind === "chip") q.vel.multiplyScalar(Math.max(0, 1 - 0.2 * dt));
       q.prev = (q.prev || q.pos.clone()).copy(q.pos);
       q.pos.addScaledVector(q.vel, dt);
     }
     this.particles = this.particles.filter((q) => q.age < q.ttl);
 
+    // Back to front: dust behind, then grit, chips on top.
     for (const q of this.particles) {
       if (q.kind !== "dust") continue;
       const s = this._project(q.pos);
       if (!s) continue;
-      const life = 1 - q.age / q.ttl;
-      const a = 0.17 * life * smooth(0.0, 0.12, q.age);
-      const rad = Math.max(0.6, q.size * this._pxPerWorld(q.pos) * (1.0 + 0.5 * (1 - life)));
-      c.fillStyle = `rgba(176,168,158,${a.toFixed(3)})`;
+      const u = q.age / q.ttl;
+      const a = 0.34 * (1 - u) * (1 - u) * smooth(0.0, 0.06, q.age);
+      const rad = Math.max(2, q.size * this._pxPerWorld(q.pos) * (0.35 + 0.65 * Math.sqrt(u)));
+      const g = c.createRadialGradient(s.x, s.y, 0, s.x, s.y, rad);
+      g.addColorStop(0, `rgba(208,198,184,${a.toFixed(3)})`);
+      g.addColorStop(0.55, `rgba(188,178,164,${(a * 0.55).toFixed(3)})`);
+      g.addColorStop(1, "rgba(176,166,152,0)");
+      c.fillStyle = g;
       c.beginPath();
       c.arc(s.x, s.y, rad, 0, Math.PI * 2);
       c.fill();
+    }
+
+    for (const q of this.particles) {
+      if (q.kind !== "grit") continue;
+      const s = this._project(q.pos);
+      if (!s) continue;
+      const a = (1 - q.age / q.ttl) * 0.9;
+      const r = Math.max(0.8, q.size * this._pxPerWorld(q.pos));
+      c.fillStyle = `rgba(214,204,188,${a.toFixed(3)})`;
+      c.fillRect(s.x - r * 0.5, s.y - r * 0.5, r, r);
+    }
+
+    for (const q of this.particles) {
+      if (q.kind !== "chip") continue;
+      const s = this._project(q.pos);
+      if (!s) continue;
+      const u = q.age / q.ttl;
+      const alpha = smooth(1.0, 0.72, u) * smooth(0.0, 0.03, q.age); // opaque, then a quick fade
+      if (alpha <= 0.01) continue;
+      this._chip(c, q, s.x, s.y, Math.max(1.6, q.size * this._pxPerWorld(q.pos)), alpha);
     }
 
     c.globalCompositeOperation = "lighter";
@@ -253,8 +372,8 @@ export class StrikeFx {
       const b = this._project(q.pos.clone().addScaledVector(q.vel, -0.022));
       if (!a || !b) continue;
       const life = 1 - q.age / q.ttl;
-      c.strokeStyle = `rgba(255,214,150,${(0.7 * life).toFixed(3)})`;
-      c.lineWidth = 1.0;
+      c.strokeStyle = `rgba(255,214,150,${(0.75 * life).toFixed(3)})`;
+      c.lineWidth = 1.1;
       c.beginPath();
       c.moveTo(b.x, b.y);
       c.lineTo(a.x, a.y);
