@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -62,74 +63,91 @@ _TOOL_CLASS = {1: "chisel", 100: "hammer", 1000: "drill"}
 _MAX_WORLD_ABS = 1000.0
 _MAX_FIX_ABS = int(_MAX_WORLD_ABS * FIX)
 
-_lock = threading.RLock()
-_state: StoneState | None = None
-_asset: LoadedStoneAsset | None = None
-_asset_fp: str | None = None
-_asset_path: Path = _ASSET_DEFAULT
-_started_at: float = 0.0
-_strike_count_process: int = 0
-_mode: str = "staging_in_memory"
-_svc: Any = None  # StrikeService | None; typed Any to keep psycopg optional
-_dsn: str = ""
-_staging_token: str = ""
-_allow_durable_reset: bool = False
-_stone_id: uuid.UUID = _DEFAULT_STONE_ID
-_principal_id: uuid.UUID = _DEFAULT_PRINCIPAL_ID
+
+@dataclass
+class _Runtime:
+    """All mutable process state of the staging API in one place.
+
+    Module-level code only reads and writes `_RT.<field>`; there are no `global` statements.
+    `lifespan` fills it at boot, `reset()` replaces the stone, and nothing else is shared.
+    """
+
+    lock: threading.RLock = field(default_factory=threading.RLock)  # guards the in-memory stone
+    state: StoneState | None = None  # in-memory stone (None in durable mode)
+    asset: LoadedStoneAsset | None = None
+    asset_fp: str | None = None
+    asset_path: Path = _ASSET_DEFAULT
+    started_at: float = 0.0
+    strike_count: int = 0
+    mode: str = "staging_in_memory"
+    svc: Any = None  # StrikeService | None; typed Any to keep psycopg optional
+    dsn: str = ""
+    staging_token: str = ""
+    allow_durable_reset: bool = False
+    stone_id: uuid.UUID = _DEFAULT_STONE_ID
+    principal_id: uuid.UUID = _DEFAULT_PRINCIPAL_ID
+    # Density serving: packed-volume cache and the strike delta log (see staging_delta.py).
+    density_cache: tuple[tuple[Any, ...], bytes] | None = None
+    density_cache_lock: threading.Lock = field(default_factory=threading.Lock)
+    density_gen: int = 0  # bumped on reset so a slow in-flight pack cannot alias a new timeline
+    delta_log: Any = field(default_factory=lambda: DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None)
+    connectivity_cache: tuple[tuple[int, int], tuple[int, int]] | None = None
+
+
+_RT = _Runtime()
+
 
 
 def _refresh_env() -> None:
     """Read env at boot (and on reload) so tests can monkeypatch."""
-    global _asset_path, _staging_token, _dsn, _allow_durable_reset, _stone_id, _principal_id
-    _asset_path = Path(os.environ.get("DENT_STAGING_ASSET", str(_ASSET_DEFAULT)))
-    _staging_token = os.environ.get("DENT_STAGING_TOKEN", "").strip()
-    _dsn = (
+    _RT.asset_path = Path(os.environ.get("DENT_STAGING_ASSET", str(_ASSET_DEFAULT)))
+    _RT.staging_token = os.environ.get("DENT_STAGING_TOKEN", "").strip()
+    _RT.dsn = (
         os.environ.get("DENT_STAGING_DSN", "").strip()
         or os.environ.get("DENT_STAGE21_DSN", "").strip()
     )
-    _allow_durable_reset = os.environ.get("DENT_STAGING_ALLOW_RESET", "").strip() in {
+    _RT.allow_durable_reset = os.environ.get("DENT_STAGING_ALLOW_RESET", "").strip() in {
         "1",
         "true",
         "TRUE",
         "yes",
         "YES",
     }
-    _stone_id = uuid.UUID(os.environ.get("DENT_STAGING_STONE_ID", str(_DEFAULT_STONE_ID)))
-    _principal_id = uuid.UUID(
+    _RT.stone_id = uuid.UUID(os.environ.get("DENT_STAGING_STONE_ID", str(_DEFAULT_STONE_ID)))
+    _RT.principal_id = uuid.UUID(
         os.environ.get("DENT_STAGING_PRINCIPAL_ID", str(_DEFAULT_PRINCIPAL_ID))
     )
 
 
 def _require_staging_auth(token: str | None) -> None:
-    if not _staging_token:
+    if not _RT.staging_token:
         return
     if not token or not hmac.compare_digest(
-        token.encode("utf-8"), _staging_token.encode("utf-8")
+        token.encode("utf-8"), _RT.staging_token.encode("utf-8")
     ):
         raise HTTPException(status_code=401, detail="staging auth required")
 
 
 def _load_asset() -> LoadedStoneAsset:
-    global _asset_fp
-    asset = load_stone_binary(_asset_path, verify_connectivity=True)
+    asset = load_stone_binary(_RT.asset_path, verify_connectivity=True)
     if asset.physical_fingerprint != EXPECTED_FINGERPRINT_HEX:
         raise RuntimeError(
             f"staging asset fingerprint {asset.physical_fingerprint} "
             f"!= frozen expected {EXPECTED_FINGERPRINT_HEX}"
         )
-    _asset_fp = asset.physical_fingerprint
+    _RT.asset_fp = asset.physical_fingerprint
     return asset
 
 
 def _load_genesis_memory() -> StoneState:
-    assert _asset is not None
-    return StoneState.from_asset(_asset, verify_invariants=True)
+    assert _RT.asset is not None
+    return StoneState.from_asset(_RT.asset, verify_invariants=True)
 
 
 def _stone_memory() -> StoneState:
-    if _state is None:
+    if _RT.state is None:
         raise HTTPException(status_code=503, detail="staging stone not loaded")
-    return _state
+    return _RT.state
 
 
 def _public_state_from_memory(st: StoneState, *, fingerprint: bool = True) -> dict[str, Any]:
@@ -171,11 +189,11 @@ def _public_state_from_db_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _fetch_durable_stone_row() -> dict[str, Any]:
-    if _svc is None:
+    if _RT.svc is None:
         raise HTTPException(status_code=503, detail="durable staging not loaded")
-    with _svc.connection() as conn:
+    with _RT.svc.connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM stones WHERE stone_id = %s", (_stone_id,))
+            cur.execute("SELECT * FROM stones WHERE stone_id = %s", (_RT.stone_id,))
             row = cur.fetchone()
     if row is None:
         raise HTTPException(status_code=503, detail="staging stone row missing")
@@ -186,27 +204,26 @@ def _hydrate_cache_to_tip() -> None:
     """After bootstrap (ON CONFLICT DO NOTHING), sync process cache to durable tip."""
     from persistence.reconstruction import reconstruct_to_seq
 
-    assert _svc is not None and _asset is not None
-    with _svc.connection() as conn:
+    assert _RT.svc is not None and _RT.asset is not None
+    with _RT.svc.connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT seq FROM stones WHERE stone_id = %s", (_stone_id,))
+            cur.execute("SELECT seq FROM stones WHERE stone_id = %s", (_RT.stone_id,))
             row = cur.fetchone()
         if row is None:
             return
         seq = int(row["seq"])
         recon = reconstruct_to_seq(
             conn,
-            stone_id=_stone_id,
-            asset=_asset,
+            stone_id=_RT.stone_id,
+            asset=_RT.asset,
             target_seq=seq,
-            asset_binary_sha256=_svc.asset_binary_sha256,
-            hardness_sha256=_svc.hardness_sha256,
+            asset_binary_sha256=_RT.svc.asset_binary_sha256,
+            hardness_sha256=_RT.svc.hardness_sha256,
         )
-        _svc.cache.set(_stone_id, recon.state)
+        _RT.svc.cache.set(_RT.stone_id, recon.state)
 
 
 def _boot_durable(asset: LoadedStoneAsset) -> None:
-    global _svc, _mode
     try:
         import psycopg
         from persistence.migrate import apply_migrations
@@ -217,18 +234,18 @@ def _boot_durable(asset: LoadedStoneAsset) -> None:
             "(pip install -r persistence/requirements.txt)"
         ) from exc
 
-    with psycopg.connect(_dsn) as conn:
-        apply_migrations(conn, dsn=_dsn)
+    with psycopg.connect(_RT.dsn) as conn:
+        apply_migrations(conn, dsn=_RT.dsn)
 
-    _svc = StrikeService(_dsn, asset, _asset_path, cache=StoneCache())
-    _svc.bootstrap_stone(_stone_id)
+    _RT.svc = StrikeService(_RT.dsn, asset, _RT.asset_path, cache=StoneCache())
+    _RT.svc.bootstrap_stone(_RT.stone_id)
     _hydrate_cache_to_tip()
-    _mode = "staging_postgres"
+    _RT.mode = "staging_postgres"
 
 
 def _delete_durable_stone() -> None:
     """Remove staging stone row + dependents (child tables first)."""
-    assert _svc is not None
+    assert _RT.svc is not None
     tables = (
         "snapshot_jobs",
         "stone_snapshots",
@@ -236,7 +253,7 @@ def _delete_durable_stone() -> None:
         "strike_events",
         "stones",
     )
-    with _svc.connection() as conn:
+    with _RT.svc.connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
@@ -254,28 +271,27 @@ def _delete_durable_stone() -> None:
                 if table in existing:
                     cur.execute(
                         f"DELETE FROM {table} WHERE stone_id = %s",  # noqa: S608
-                        (_stone_id,),
+                        (_RT.stone_id,),
                     )
         conn.commit()
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _state, _asset, _started_at, _strike_count_process, _svc, _mode
-    with _lock:
+    with _RT.lock:
         _refresh_env()
-        _asset = _load_asset()
-        _started_at = time.time()
-        _strike_count_process = 0
-        if _dsn:
-            _boot_durable(_asset)
-            _state = None
+        _RT.asset = _load_asset()
+        _RT.started_at = time.time()
+        _RT.strike_count = 0
+        if _RT.dsn:
+            _boot_durable(_RT.asset)
+            _RT.state = None
         else:
-            _svc = None
-            _mode = "staging_in_memory"
-            _state = _load_genesis_memory()
+            _RT.svc = None
+            _RT.mode = "staging_in_memory"
+            _RT.state = _load_genesis_memory()
     yield
-    if _svc is not None:
+    if _RT.svc is not None:
         try:
             from persistence.db import close_all_pools
 
@@ -397,43 +413,37 @@ def _dir_world_to_fix(vec: tuple[float, float, float]) -> tuple[int, int, int]:
 
 
 def _density_state() -> StoneState:
-    if _svc is not None:
-        st = _svc.cache.get(_stone_id)
+    if _RT.svc is not None:
+        st = _RT.svc.cache.get(_RT.stone_id)
         if st is None:
-            with _lock:
+            with _RT.lock:
                 _hydrate_cache_to_tip()
-                st = _svc.cache.get(_stone_id)
+                st = _RT.svc.cache.get(_RT.stone_id)
         if st is None:
             raise HTTPException(status_code=503, detail="durable staging density unavailable")
         return st
-    with _lock:
+    with _RT.lock:
         return _stone_memory()
 
 
-_density_cache: tuple[tuple[Any, ...], bytes] | None = None
-_density_cache_lock = threading.Lock()
-_density_gen = 0  # bumped on reset so a slow in-flight pack cannot alias a new timeline
 _BOOT_ID = uuid.uuid4().hex[:8]  # a restart is a new timeline for delta clients
 
-_delta_log = DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None
 
 
-_connectivity_cache: tuple[tuple[int, int], tuple[int, int]] | None = None
 
 
 def _connectivity_cached(st: StoneState) -> tuple[int, int]:
     """Exact component counts, recomputed only when the state changed.
 
-    A full flood fill is about 1 s in pure Python and this is called under `_lock`, so an
-    uncached public route could keep strikes waiting. Callers hold `_lock` (memory mode).
+    A full flood fill is about 1 s in pure Python and this is called under `_RT.lock`, so an
+    uncached public route could keep strikes waiting. Callers hold `_RT.lock` (memory mode).
     """
-    global _connectivity_cache
-    key = (_density_gen, st.state_version)
-    hit = _connectivity_cache
+    key = (_RT.density_gen, st.state_version)
+    hit = _RT.connectivity_cache
     if hit is not None and hit[0] == key:
         return hit[1]
     counts = st.connectivity_counts()
-    _connectivity_cache = (key, counts)
+    _RT.connectivity_cache = (key, counts)
     return counts
 
 
@@ -449,10 +459,10 @@ def _snapshot_density(st: StoneState) -> tuple[bytes, int, int]:
     the version is read *before* the copy: the data can only be newer than its label, never older,
     and delta clients are told about the extra cells again (harmless, values are absolute).
     """
-    if _svc is None:
-        with _lock:
-            return bytes(st.density_view), st.state_version, _density_gen
-    gen = _density_gen
+    if _RT.svc is None:
+        with _RT.lock:
+            return bytes(st.density_view), st.state_version, _RT.density_gen
+    gen = _RT.density_gen
     version = st.state_version
     return bytes(st.density_view), version, gen
 
@@ -462,25 +472,24 @@ def _density_f32_cached(st: StoneState) -> tuple[bytes, int, str]:
 
     Returns (payload, state_version, epoch). Repeated GETs at the same version cost nothing.
     """
-    global _density_cache
-    if _svc is None:
-        with _lock:
-            key: tuple[Any, ...] = ("mem", _density_gen, st.state_version)
-            hit = _density_cache
+    if _RT.svc is None:
+        with _RT.lock:
+            key: tuple[Any, ...] = ("mem", _RT.density_gen, st.state_version)
+            hit = _RT.density_cache
             if hit is not None and hit[0] == key:
-                return hit[1], st.state_version, _epoch(_density_gen)
+                return hit[1], st.state_version, _epoch(_RT.density_gen)
     else:
-        key = ("dur", _density_gen, str(_stone_id), st.state_version)
-        hit = _density_cache
+        key = ("dur", _RT.density_gen, str(_RT.stone_id), st.state_version)
+        hit = _RT.density_cache
         if hit is not None and hit[0] == key:
-            return hit[1], st.state_version, _epoch(_density_gen)
+            return hit[1], st.state_version, _epoch(_RT.density_gen)
     snap, version, gen = _snapshot_density(st)
-    key = (key[0], gen, version) if key[0] == "mem" else (key[0], gen, str(_stone_id), version)
+    key = (key[0], gen, version) if key[0] == "mem" else (key[0], gen, str(_RT.stone_id), version)
     payload = _pack_density_f32(memoryview(snap).cast("I"))
-    with _density_cache_lock:
-        _density_cache = (key, payload)
-    if _delta_log is not None:
-        _delta_log.publish(snap, version, _epoch(gen))
+    with _RT.density_cache_lock:
+        _RT.density_cache = (key, payload)
+    if _RT.delta_log is not None:
+        _RT.delta_log.publish(snap, version, _epoch(gen))
     return payload, version, _epoch(gen)
 
 
@@ -533,29 +542,29 @@ def _parse_client_uuid(raw: str | None, *, required: bool) -> uuid.UUID:
 def health() -> dict[str, Any]:
     body: dict[str, Any] = {
         "ok": True,
-        "mode": _mode,
+        "mode": _RT.mode,
         "production": False,
-        "postgres": _svc is not None,
-        "asset_path": str(_asset_path),
-        "asset_fingerprint": _asset_fp,
+        "postgres": _RT.svc is not None,
+        "asset_path": str(_RT.asset_path),
+        "asset_fingerprint": _RT.asset_fp,
         "expected_fingerprint": EXPECTED_FINGERPRINT_HEX,
-        "started_at": _started_at,
-        "process_strikes": _strike_count_process,
+        "started_at": _RT.started_at,
+        "process_strikes": _RT.strike_count,
         "L0": L0_LIFETIME,
         "tools": list(PERMITTED_TOOLS),
-        "auth_required": bool(_staging_token),
-        "durable_reset_allowed": _allow_durable_reset if _svc is not None else True,
+        "auth_required": bool(_RT.staging_token),
+        "durable_reset_allowed": _RT.allow_durable_reset if _RT.svc is not None else True,
     }
-    if _svc is not None:
+    if _RT.svc is not None:
         row = _fetch_durable_stone_row()
-        body["stone_id"] = str(_stone_id)
-        body["principal_id"] = str(_principal_id)
+        body["stone_id"] = str(_RT.stone_id)
+        body["principal_id"] = str(_RT.principal_id)
         body["state_version"] = int(row["state_version"])
         body["life_remaining"] = int(row["L0"]) - int(row["life_spent"])
         body["seq"] = int(row["seq"])
     else:
         st = _stone_memory()
-        with _lock:
+        with _RT.lock:
             body["state_version"] = st.state_version
             body["life_remaining"] = st.life_remaining
     return body
@@ -566,14 +575,14 @@ def stone(
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
 ) -> dict[str, Any]:
     _require_staging_auth(x_dent_staging_token)
-    if _svc is not None:
+    if _RT.svc is not None:
         row = _fetch_durable_stone_row()
         body = _public_state_from_db_row(row)
-        body["stone_id"] = str(_stone_id)
+        body["stone_id"] = str(_RT.stone_id)
         body["durable"] = True
         body["read_only_hint"] = False
         return body
-    with _lock:
+    with _RT.lock:
         st = _stone_memory()
         body = _public_state_from_memory(st)
         c_iso, c_nz = _connectivity_cached(st)
@@ -615,17 +624,17 @@ def delta(
     204: the caller is already at the tip.  410: cannot answer exactly, fetch /staging/density.
     """
     _require_staging_auth(x_dent_staging_token)
-    if _delta_log is None:
+    if _RT.delta_log is None:
         return JSONResponse({"ok": False, "resync": True, "reason": "delta_unavailable"}, 410)
     st = _density_state()
-    if st.state_version != _delta_log.version:
+    if st.state_version != _RT.delta_log.version:
         snap, version, gen = _snapshot_density(st)
-        _delta_log.publish(snap, version, _epoch(gen))
-    result = _delta_log.delta_since(since, epoch)
-    headers = {"X-Dent-Epoch": _delta_log.epoch or "", "Cache-Control": "no-store"}
+        _RT.delta_log.publish(snap, version, _epoch(gen))
+    result = _RT.delta_log.delta_since(since, epoch)
+    headers = {"X-Dent-Epoch": _RT.delta_log.epoch or "", "Cache-Control": "no-store"}
     if result is None:
         return JSONResponse({"ok": False, "resync": True, "reason": "resync"}, 410, headers=headers)
-    headers["X-Dent-State-Version"] = str(_delta_log.version)
+    headers["X-Dent-State-Version"] = str(_RT.delta_log.version)
     if result == SAME:
         return Response(status_code=204, headers=headers)
     headers["X-Dent-Delta-Count"] = str(result.count)
@@ -637,37 +646,36 @@ def reset(
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
 ) -> dict[str, Any]:
     """Reload genesis. Durable mode requires DENT_STAGING_ALLOW_RESET=1."""
-    global _state, _strike_count_process, _started_at, _density_cache, _density_gen
     _require_staging_auth(x_dent_staging_token)
-    with _lock:
-        with _density_cache_lock:
+    with _RT.lock:
+        with _RT.density_cache_lock:
             # State versions restart at 0 after a reset; a stale entry could alias.
-            _density_gen += 1
-            _density_cache = None
-        if _delta_log is not None:
+            _RT.density_gen += 1
+            _RT.density_cache = None
+        if _RT.delta_log is not None:
             # New timeline: delta clients resync with one full download.
-            _delta_log.reset(_epoch(_density_gen))
-        if _svc is not None:
-            if not _allow_durable_reset:
+            _RT.delta_log.reset(_epoch(_RT.density_gen))
+        if _RT.svc is not None:
+            if not _RT.allow_durable_reset:
                 raise HTTPException(
                     status_code=403,
                     detail="durable reset disabled; set DENT_STAGING_ALLOW_RESET=1",
                 )
             _delete_durable_stone()
-            _svc.bootstrap_stone(_stone_id)
+            _RT.svc.bootstrap_stone(_RT.stone_id)
             _hydrate_cache_to_tip()
-            _strike_count_process = 0
-            _started_at = time.time()
+            _RT.strike_count = 0
+            _RT.started_at = time.time()
             row = _fetch_durable_stone_row()
             return {
                 "ok": True,
                 "durable": True,
                 "state": _public_state_from_db_row(row),
             }
-        _state = _load_genesis_memory()
-        _strike_count_process = 0
-        _started_at = time.time()
-        return {"ok": True, "durable": False, "state": _public_state_from_memory(_state)}
+        _RT.state = _load_genesis_memory()
+        _RT.strike_count = 0
+        _RT.started_at = time.time()
+        return {"ok": True, "durable": False, "state": _public_state_from_memory(_RT.state)}
 
 
 def _apply_strike_memory(
@@ -676,11 +684,10 @@ def _apply_strike_memory(
     tool_k: int,
     client_strike_uuid: str | None,
 ) -> dict[str, Any]:
-    global _strike_count_process
     if tool_k not in PERMITTED_TOOLS:
         raise HTTPException(status_code=422, detail=f"tool_k must be one of {PERMITTED_TOOLS}")
 
-    with _lock:
+    with _RT.lock:
         st = _stone_memory()
         version_before = st.state_version
         prop = st.evaluate_strike(origin_fix, dir_fix, tool_k)
@@ -688,7 +695,7 @@ def _apply_strike_memory(
         if prop.ok:
             st.apply_proposal(prop)
             applied = True
-            _strike_count_process += 1
+            _RT.strike_count += 1
 
         # The changed cells are not echoed here: viewers fetch them from GET /staging/delta.
         return {
@@ -719,26 +726,25 @@ def _apply_strike_durable(
     tool_k: int,
     client_strike_uuid: str | None,
 ) -> Response:
-    global _strike_count_process
     from persistence.contracts import AuthenticatedPrincipal, StrikeRequest
 
     if tool_k not in PERMITTED_TOOLS:
         raise HTTPException(status_code=422, detail=f"tool_k must be one of {PERMITTED_TOOLS}")
-    if _svc is None:
+    if _RT.svc is None:
         raise HTTPException(status_code=503, detail="durable staging not loaded")
 
     cuid = _parse_client_uuid(client_strike_uuid, required=True)
-    principal = AuthenticatedPrincipal(principal_id=_principal_id)
+    principal = AuthenticatedPrincipal(principal_id=_RT.principal_id)
     req = StrikeRequest(
-        stone_id=_stone_id,
+        stone_id=_RT.stone_id,
         client_strike_uuid=cuid,
         origin_fix=origin_fix,
         dir_fix=dir_fix,
         tool_class=_TOOL_CLASS[tool_k],
     )
-    result = _svc.process_strike(principal, req)
+    result = _RT.svc.process_strike(principal, req)
     if result.outcome_kind == "accepted" and not result.idempotent_replay:
-        _strike_count_process += 1
+        _RT.strike_count += 1
 
     after = _public_state_from_db_row(_fetch_durable_stone_row())
     body: dict[str, Any] = {
@@ -748,7 +754,7 @@ def _apply_strike_durable(
         "reason": result.reason,
         "detail": result.detail,
         "client_strike_uuid": str(cuid),
-        "stone_id": str(_stone_id),
+        "stone_id": str(_RT.stone_id),
         "k_req": result.k_req,
         "k_eff": result.k_eff,
         "event_seq": result.event_seq,
@@ -769,7 +775,7 @@ def _apply_strike(
     tool_k: int,
     client_strike_uuid: str | None,
 ) -> Any:
-    if _svc is not None:
+    if _RT.svc is not None:
         return _apply_strike_durable(origin_fix, dir_fix, tool_k, client_strike_uuid)
     return _apply_strike_memory(origin_fix, dir_fix, tool_k, client_strike_uuid)
 
@@ -821,7 +827,7 @@ def strike_aim(
 def root() -> dict[str, Any]:
     return {
         "service": "dent-staging-physics",
-        "mode": _mode,
+        "mode": _RT.mode,
         "docs": "/staging/docs",
         "health": "/staging/health",
         "stone": "/staging/stone",
