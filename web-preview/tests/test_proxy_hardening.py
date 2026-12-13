@@ -290,6 +290,8 @@ def test_cold_first_load_stays_inside_budget(srv):
         "/js/strikefx.js",
         "/vendor/three/three.module.min.js?v=0.170.0",
         "/vendor/three/addons/controls/OrbitControls.js",
+        "/fonts/ibm-plex-sans-400-500-latin.woff2?v=1",
+        "/fonts/cormorant-garamond-600-latin.woff2?v=1",
         "/mesh/volume_meta.json",
         "/mesh/color_meta.json",
         f"/mesh/dent_color_rgba8.bin?v={ver['color']}",
@@ -310,3 +312,26 @@ def test_delta_route_validates_query_and_only_forwards_clean_values(srv):
     assert srv._calls == []  # nothing malformed ever reached staging
     assert c.get("/api/staging/delta?since=12&epoch=0a1b2c3d4").status_code == 200
     assert srv._calls == [("GET", "/staging/delta?since=12&epoch=0a1b2c3d4")]
+
+def test_fonts_are_self_hosted_and_cached_forever(srv):
+    import re
+
+    c = client(srv)
+    html = c.get("/").text
+    css = c.get("/css/preview.css").text
+    # No third-party origin anywhere a browser would fetch from.
+    for text in (html, css):
+        assert not re.search(r"https?://(?!www\.w3\.org)", text), "external URL in page assets"
+    csp = c.get("/").headers["content-security-policy"]
+    assert "style-src 'self';" in csp and "font-src 'self';" in csp
+    assert "googleapis" not in csp and "gstatic" not in csp
+    # Every font the CSS points at exists, is a real woff2 and is cached immutably.
+    urls = re.findall(r'url\("(/fonts/[^"]+)"\)', css)
+    assert len(urls) == 2
+    for u in urls:
+        r = c.get(u)
+        assert r.status_code == 200 and r.content[:4] == b"wOF2", u
+        # nosniff + a wrong type (e.g. text/plain) makes browsers reject the font.
+        assert r.headers["content-type"].split(";")[0] == "font/woff2", u
+        assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
+        assert "content-encoding" not in r.headers  # already compressed; no double work

@@ -43,6 +43,9 @@ from fastapi.staticfiles import StaticFiles
 mimetypes.add_type("model/gltf-binary", ".glb")
 mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
+# Explicit: with `X-Content-Type-Options: nosniff` a wrong type (some hosts map woff2 to text/plain)
+# makes the browser refuse the font.
+mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("application/octet-stream", ".bin")
 
 log = logging.getLogger("dent.preview")
@@ -570,8 +573,8 @@ def _csp() -> str:
         [
             "default-src 'self'",
             f"script-src {script_src}",
-            "style-src 'self' https://fonts.googleapis.com",
-            "font-src https://fonts.gstatic.com",
+            "style-src 'self'",
+            "font-src 'self'",
             "img-src 'self' data: blob:",
             "connect-src 'self'",
             "worker-src 'self' blob:",
@@ -613,9 +616,9 @@ async def _compress_and_cache(request: Request, call_next):
     path = request.url.path
     h = response.headers
     if response.status_code in (200, 304) and "cache-control" not in h:
-        if path.startswith("/vendor/") and "v" in request.query_params:
+        if path.startswith(("/vendor/", "/fonts/")) and "v" in request.query_params:
             h["Cache-Control"] = _CACHE_IMMUTABLE
-        elif path == "/" or path.startswith(("/js/", "/css/", "/vendor/")):
+        elif path == "/" or path.startswith(("/js/", "/css/", "/vendor/", "/fonts/")):
             h["Cache-Control"] = _CACHE_REVALIDATE
     if (
         request.method != "GET"
@@ -643,6 +646,7 @@ async def _compress_and_cache(request: Request, call_next):
 app.mount("/css", StaticFiles(directory=str(STATIC / "css")), name="css")
 app.mount("/js", StaticFiles(directory=str(STATIC / "js")), name="js")
 app.mount("/vendor", StaticFiles(directory=str(STATIC / "vendor")), name="vendor")
+app.mount("/fonts", StaticFiles(directory=str(STATIC / "fonts")), name="fonts")
 
 
 def main() -> None:
