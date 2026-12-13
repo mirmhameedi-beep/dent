@@ -215,6 +215,10 @@ async function loadLiveDensity(meta) {
   const epoch = res.headers.get("X-Dent-Epoch");
   densityVersion = Number.isFinite(version) && epoch ? version : null;
   densityEpoch = densityVersion === null ? null : epoch;
+  const life = res.headers.get("X-Dent-Life-Remaining");
+  if (life !== null && densityVersion !== null) {
+    updateMetaFromStone({ life_remaining: Number(life), state_version: densityVersion });
+  }
   return new Float32Array(buf);
 }
 
@@ -223,42 +227,102 @@ async function loadLiveDensity(meta) {
  * changed (a few hundred bytes to ~20 KB); the full 1.5 MB volume is the fallback when the server
  * cannot answer exactly (reset, restart, too far behind, or any error).
  */
-async function syncDensity({ full = false } = {}) {
-  if (!volumeMeta || !volumeData) return;
+let syncChain = Promise.resolve();
+/**
+ * Syncs run strictly one at a time. The viewer syncs after its own strikes AND on a timer for
+ * other people's strikes; if two overlapped, an older delta could land after a newer one and put
+ * stale values back. Resolves true if the displayed rock changed.
+ */
+function syncDensity(opts = {}) {
+  const run = syncChain.then(() => syncDensityNow(opts));
+  syncChain = run.catch(() => {});
+  return run;
+}
+
+async function syncDensityNow({ full = false } = {}) {
+  if (!volumeMeta || !volumeData) return false;
   if (!full && densityVersion !== null && densityEpoch) {
+    let res;
     try {
-      const res = await fetch(
+      res = await fetch(
         `/api/staging/delta?since=${densityVersion}&epoch=${densityEpoch}`,
         { cache: "no-store" },
       );
-      if (res.status === 204) return;
-      if (res.status === 200) {
+    } catch (err) {
+      console.warn(err);
+      return false; // offline blip: the next check retries; never answer it with a 1.5 MB download
+    }
+    if (res.status === 204) return false;
+    if (res.status === 200) {
+      try {
         const buf = await res.arrayBuffer();
         const n = Number(res.headers.get("X-Dent-Delta-Count"));
         const version = Number(res.headers.get("X-Dent-State-Version"));
         if (Number.isInteger(n) && n >= 0 && buf.byteLength === n * 8 && Number.isFinite(version)) {
           const idx = new Uint32Array(buf, 0, n);
           const val = new Float32Array(buf, n * 4, n);
-          let ok = true;
-          for (let i = 0; i < n; i += 1) {
-            if (idx[i] >= volumeData.length) { ok = false; break; }
+          let ok = version >= densityVersion;
+          for (let i = 0; ok && i < n; i += 1) {
+            if (idx[i] >= volumeData.length) ok = false;
           }
           if (ok) {
             for (let i = 0; i < n; i += 1) volumeData[idx[i]] = val[i];
             densityTexture.image.data = volumeData;
             densityTexture.needsUpdate = true;
             densityVersion = version;
-            return;
+            const life = res.headers.get("X-Dent-Life-Remaining");
+            if (life !== null) updateMetaFromStone({ life_remaining: Number(life), state_version: version });
+            return true;
           }
         }
+      } catch (err) {
+        console.warn(err);
       }
-      // 410 (resync) or anything unexpected: fall through to the full download.
-    } catch (err) {
-      console.warn(err);
+      // malformed body: fall through to the full download
+    } else if (res.status !== 410) {
+      return false; // 429 / 5xx: try again later instead of downloading the whole volume
     }
+    // 410 (reset, restart, too far behind) or a malformed delta: resync with one full download.
   }
   const live = await loadLiveDensity(volumeMeta);
-  if (live) applyVolume(live);
+  if (live) {
+    applyVolume(live);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Pick up other people's strikes. Cheap by construction: only while the tab is visible, an
+ * unchanged check is a ~0.3 KB 204, the interval grows up to 4x while nothing happens, and the
+ * server sets the base interval (`poll_ms` in /api/preview-meta, 0 = off).
+ */
+function startLivePolling() {
+  const base = Number(previewMeta?.poll_ms) || 0;
+  // ?fxdemo is a display-only review mode that must never contact staging.
+  if (!strikesEnabled || base <= 0 || params.get("fxdemo")) return;
+  let quiet = 0;
+  let timer = null;
+  const delay = () => base * Math.min(1 + 0.5 * quiet, 4) * (0.8 + Math.random() * 0.4);
+  const schedule = () => {
+    clearTimeout(timer);
+    if (!document.hidden) timer = setTimeout(check, delay());
+  };
+  async function check() {
+    if (!document.hidden && !strikeBusy) {
+      const changed = await syncDensity();
+      quiet = changed ? 0 : Math.min(quiet + 1, 6);
+    }
+    schedule();
+  }
+  document.addEventListener("visibilitychange", () => {
+    clearTimeout(timer);
+    if (!document.hidden) {
+      quiet = 0;
+      check(); // catch up right away when the tab comes back
+    }
+  });
+  schedule();
 }
 
 async function loadVolume() {
@@ -832,6 +896,7 @@ async function main() {
     }
   }
   tick();
+  startLivePolling();
 }
 
 main().catch((err) => {

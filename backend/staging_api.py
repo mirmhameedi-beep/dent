@@ -467,6 +467,15 @@ def _snapshot_density(st: StoneState) -> tuple[bytes, int, int]:
     return bytes(st.density_view), version, gen
 
 
+def _life_remaining(st: StoneState) -> int:
+    """Current life for display headers (durable: the stone row is the source of truth)."""
+    if _RT.svc is not None:
+        row = _fetch_durable_stone_row()
+        return int(row["L0"]) - int(row["life_spent"])
+    with _RT.lock:
+        return int(st.life_remaining)
+
+
 def _density_f32_cached(st: StoneState) -> tuple[bytes, int, str]:
     """Packed density for the current tip, cached per state_version; also the delta baseline.
 
@@ -607,6 +616,7 @@ def density(
             "X-Dent-Grid-L": str(GRID_L),
             "X-Dent-State-Version": str(version),
             "X-Dent-Epoch": epoch,
+            "X-Dent-Life-Remaining": str(_life_remaining(st)),
             "Cache-Control": "no-store",
         },
     )
@@ -638,6 +648,8 @@ def delta(
     if result == SAME:
         return Response(status_code=204, headers=headers)
     headers["X-Dent-Delta-Count"] = str(result.count)
+    # So a viewer can update its life counter for strikes made by other people (only on change).
+    headers["X-Dent-Life-Remaining"] = str(_life_remaining(st))
     return Response(content=result.encode(), media_type="application/octet-stream", headers=headers)
 
 

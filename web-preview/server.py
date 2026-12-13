@@ -91,6 +91,15 @@ MAX_STRIKE_BODY = 4096
 MAX_RESET_BODY = 1024
 
 
+def _poll_ms() -> int:
+    """Base interval for live updates (DENT_PREVIEW_POLL_MS, default 4000; 0 disables).
+
+    Clamped to 1 s..60 s so a typo cannot turn every open tab into a request flood.
+    """
+    ms = int(_env_float("DENT_PREVIEW_POLL_MS", 4000))
+    return 0 if ms <= 0 else max(1000, min(ms, 60000))
+
+
 def _staging_base() -> str:
     return os.environ.get("DENT_STAGING_URL", "http://127.0.0.1:8090").rstrip("/")
 
@@ -273,6 +282,7 @@ def _staging_request(method: str, path: str, body: bytes | None = None, content_
                 "X-Dent-State-Version",
                 "X-Dent-Epoch",
                 "X-Dent-Delta-Count",
+                "X-Dent-Life-Remaining",
                 "Cache-Control",
             ):
                 val = resp.headers.get(key)
@@ -448,6 +458,9 @@ def preview_meta(request: Request):
         "durable_reset_allowed": bool(health and health.get("durable_reset_allowed")),
         "reset_allowed": _reset_visible_to_page(request),
         "tools": (health or {}).get("tools") or [1, 100, 1000],
+        # How often an open, visible tab checks for other people's strikes (0 = never). The viewer
+        # backs off while nothing changes; an unchanged check is a ~0.3 KB 204.
+        "poll_ms": _poll_ms(),
         # Content hashes: the page requests big assets as ?v=<hash>, so they are cached forever
         # and re-downloaded only when the bytes actually change.
         "assets": {

@@ -266,3 +266,18 @@ def test_strike_does_not_recompute_the_fingerprint_but_stone_still_reports_it(mo
         assert second["state_version"] == first["state_version"] + 1
         assert second["physical_fingerprint_sha256"] != first["physical_fingerprint_sha256"]
         assert calls["conn"] == 2
+
+def test_life_header_on_density_and_changed_deltas_only():
+    api, _ = _client()
+    with TestClient(api.app) as client:
+        full = client.get("/staging/density")
+        assert full.headers["X-Dent-Life-Remaining"] == str(10**9)
+        version, epoch = full.headers["X-Dent-State-Version"], full.headers["X-Dent-Epoch"]
+        spent = client.post("/staging/strike_aim", json={**AIM, "tool_k": 100}).json()["k_eff"]
+        changed = client.get("/staging/delta", params={"since": version, "epoch": epoch})
+        assert changed.status_code == 200
+        assert changed.headers["X-Dent-Life-Remaining"] == str(10**9 - spent)  # others' strikes update the counter
+        tip = changed.headers["X-Dent-State-Version"]
+        same = client.get("/staging/delta", params={"since": tip, "epoch": epoch})
+        assert same.status_code == 204 and same.content == b""
+        assert "X-Dent-Life-Remaining" not in same.headers  # an unchanged check stays minimal

@@ -139,6 +139,15 @@ separate `/stone` call. The server builds the delta by diffing consecutive densi
 (`backend/staging_delta.py`), so it is identical for in-memory and durable staging. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
 budget regress. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
 
+Shared rock: other people's strikes appear without a reload. A visible tab asks the same delta endpoint
+every `poll_ms` (server-set in `/api/preview-meta`, default 4 s, jittered ±20 %). An unchanged check is a
+204 of about 300 bytes; after 5 quiet checks in a row the interval stretches to at most 4x, and any
+change snaps it back. Hidden tabs do not poll and catch up with one delta when they come back. Polls and
+the viewer's own strikes are serialized, so a delta never lands on a stale volume, and a transient
+error never triggers a full download. The life counter follows the `X-Dent-Life-Remaining` header.
+`DENT_PREVIEW_POLL_MS` sets the interval (clamped to 1000-60000; `0` turns live updates off). Cost per
+viewer is about 300 B x 15 checks/min = 4.5 KB/min while idle.
+
 Fonts are self-hosted under `static/fonts/` (the same Latin woff2 files Google Fonts served, 69 KB in
 total, cached immutably, preloaded). The page makes no third-party request and the CSP only allows
 `'self'` for styles and fonts. A font's MIME type is registered explicitly in `server.py`, because

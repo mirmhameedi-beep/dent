@@ -349,3 +349,18 @@ def test_preview_meta_makes_a_single_upstream_call(srv, monkeypatch):
     assert seen == ["/staging/health"]  # /staging/stone would recompute the fingerprint and flood fill
     assert body["life_remaining"] == 123 and body["staging_state_version"] == 7
     assert body["strikes_enabled"] is True
+
+def test_poll_interval_is_server_controlled_and_clamped(srv, monkeypatch):
+    def poll():
+        return client(srv).get("/api/preview-meta").json()["poll_ms"]
+
+    monkeypatch.delenv("DENT_PREVIEW_POLL_MS", raising=False)
+    assert poll() == 4000
+    monkeypatch.setenv("DENT_PREVIEW_POLL_MS", "0")
+    assert poll() == 0  # off
+    monkeypatch.setenv("DENT_PREVIEW_POLL_MS", "5")
+    assert poll() == 1000  # a typo cannot become a request flood
+    monkeypatch.setenv("DENT_PREVIEW_POLL_MS", "9999999")
+    assert poll() == 60000
+    monkeypatch.setenv("DENT_PREVIEW_POLL_MS", "junk")
+    assert poll() == 4000
