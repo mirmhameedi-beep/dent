@@ -1,0 +1,36 @@
+# Used automatically with deploy/Dockerfile (BuildKit). Keeps the build context small.
+.git
+.github
+app
+docs
+**/__pycache__
+**/.pytest_cache
+**/*.pyc
+**/*.log
+**/tests
+
+# physics: keep only the frozen asset the staging API loads
+backend/physics/benchmarks
+backend/physics/tools
+backend/physics/assets/archive
+backend/physics/assets/candidates
+backend/physics/*.pdb
+backend/physics/*.pyx
+backend/physics/setup.py
+backend/physics/pyproject.toml
+backend/main.py
+backend/test_main.py
+backend/static
+backend/*.db
+
+# web-preview: not served to browsers; keep the image small
+web-preview/modeling
+web-preview/references
+web-preview/review
+web-preview/blender_verify
+web-preview/tools
+web-preview/dent_preview
+web-preview/static/mesh_archive_tripo_v2
+web-preview/static/mesh/dent_rock_genesis.glb
+**/*.blend
+**/*.blend1

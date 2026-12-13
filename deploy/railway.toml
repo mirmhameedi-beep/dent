@@ -1,0 +1,24 @@
+# Railway config for the combined Dent container (proxy public, staging on localhost).
+# DRAFT: not applied anywhere. Create a NEW service for it and set
+#   Settings > Config as code path = /deploy/railway.toml
+# Do not use it for the existing preview service (root railway.toml) or the production `dent` service.
+#
+# Build context is the repository root, so Railway reads deploy/Dockerfile from there.
+# Keep exactly 1 replica (single writer).
+#
+# Variables to set on the service (Railway config files cannot hold them):
+#   DENT_STAGING_DSN            = ${{Postgres.DATABASE_URL}}   (add the Postgres plugin to the same project)
+#   DENT_PREVIEW_ADMIN_TOKEN    = ${{secret(32)}}              (required for POST /api/staging/reset)
+#   DENT_STAGING_TOKEN          = ${{secret(32)}}
+#   DENT_TRUST_PROXY            = 1                             (already the image default)
+#   DENT_PREVIEW_POLL_MS        = 4000                          (optional, 1000-60000, 0 = off)
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/Dockerfile"
+
+[deploy]
+healthcheckPath = "/api/preview-meta"
+healthcheckTimeout = 120
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+numReplicas = 1

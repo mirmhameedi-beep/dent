@@ -1,0 +1,40 @@
+# Render blueprint for the combined Dent container (proxy public, staging on localhost).
+# DRAFT: not applied anywhere. To use it, point a Blueprint at this file
+# (Dashboard > Blueprints > New > "Blueprint file path" = deploy/render.yaml).
+#
+# One web service + one Postgres in the same region (private network, no egress between them).
+# Single instance only: the rock has a single writer, so do not scale this horizontally.
+# Plan names change; check them in the dashboard before applying. A free Postgres
+# is time-limited, so use a paid database for a rock that should keep its history.
+databases:
+  - name: dent-db
+    plan: basic-256mb
+    region: oregon
+    databaseName: dent
+    user: dent
+
+services:
+  - type: web
+    name: dent-rock
+    runtime: docker
+    region: oregon            # keep equal to the database region
+    plan: starter
+    numInstances: 1
+    dockerfilePath: ./deploy/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/preview-meta
+    autoDeploy: false         # deploy on purpose, never on every push
+    envVars:
+      - key: DENT_STAGING_DSN
+        fromDatabase:
+          name: dent-db
+          property: connectionString
+      - key: DENT_PREVIEW_ADMIN_TOKEN   # needed for POST /api/staging/reset; keep private
+        generateValue: true
+      - key: DENT_STAGING_TOKEN         # defence in depth between the two local processes
+        generateValue: true
+      - key: DENT_TRUST_PROXY           # Render sets X-Forwarded-For; needed for per-client rate limits
+        value: "1"
+      # Optional:
+      # - key: DENT_PREVIEW_POLL_MS     # live-update interval, 1000-60000, 0 = off (default 4000)
+      #   value: "4000"

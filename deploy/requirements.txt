@@ -1,0 +1,8 @@
+# Combined image: preview proxy + staging API + durable Postgres. Nothing else.
+# No pytest, httpx, Cython or tooling; those stay out of the image.
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.4
+numpy>=1.26,<3
+psycopg[binary]>=3.2,<4
+psycopg_pool>=3.2,<4
