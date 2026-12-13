@@ -65,6 +65,28 @@ python server.py
 
 Optional: `DENT_STAGING_URL` (default `http://127.0.0.1:8090`) and `DENT_STAGING_TOKEN`.
 
+### Hardening (preview proxy and staging API)
+
+The proxy is the only thing a browser talks to, so it carries the guards. Staging itself should stay bound to `127.0.0.1`.
+
+| Concern | Behaviour | Knobs |
+| --- | --- | --- |
+| Restore genesis (`POST /api/staging/reset`) | Not public. Allowed for a direct loopback request (local dev), or with `X-Dent-Admin-Token`, or if you opt in. The page hides the button unless the server says this client may use it. | `DENT_PREVIEW_ADMIN_TOKEN` (when set, the token is always required), `DENT_PREVIEW_PUBLIC_RESET=1` |
+| Rate limits (per client, token bucket) | Strikes 20 burst / 8 per s, density 30 / 8 per s, reads 40 / 10 per s, reset 3 / 20 s. Excess gets `429` with `Retry-After`; nothing is spent. | `DENT_PREVIEW_<STRIKE\|DENSITY\|READ\|RESET>_BURST` and `_PER_SEC` (`BURST=0` turns a limit off) |
+| Client identity behind a reverse proxy | Keyed on the socket peer by default so a forged `X-Forwarded-For` cannot dodge limits. Behind Railway set `DENT_TRUST_PROXY=1` to key on the last forwarded hop. | `DENT_TRUST_PROXY` |
+| Request size | Strike bodies are capped at 4 KB, reset at 1 KB (`413`). | |
+| Information leaks | `/api/staging/health` is a whitelisted projection (no asset path, stone or principal ids). Upstream failures return a generic 502. | |
+| Browser | CSP (the import map is allowed by hash, no `unsafe-inline` for scripts), `nosniff`, no-referrer, same-origin framing. three.js is vendored under `static/vendor/three` instead of loaded from a CDN. | |
+| Staging inputs | Strike vectors must be finite and within ±1000 world units; `NaN`/`Infinity` bodies now return 422 instead of 500. Density packing is numpy-fast and cached per state version. The staging token is compared in constant time. | |
+
+Durable end-to-end check (throwaway stone id, cleans up after itself, needs the local Postgres):
+
+```bash
+python tools/durable_e2e.py
+```
+
+It strikes through the proxy, checks the exact life ledger and idempotent replay, kills and restarts staging to prove the tip and density survive, and checks the reset policy.
+
 `generate_mesh.py` writes:
 
 - `static/mesh/dent_rock_genesis.glb`

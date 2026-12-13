@@ -107,7 +107,8 @@ async function loadMeta() {
         ? "Durable staging — click the frozen stone to strike"
         : "Staging — click the frozen stone to strike";
       canvas.classList.add("strike-ready");
-      if (resetBtn && data.durable_reset_allowed !== false) resetBtn.hidden = false;
+      // Restore wipes the shared stone: only show it when the server says this client may use it.
+      if (resetBtn && data.durable_reset_allowed !== false && data.reset_allowed === true) resetBtn.hidden = false;
     } else if (geometryOnly) {
       noticeEl.textContent = "Geometry inspection — strikes stay off in this view";
       if (resetBtn) resetBtn.hidden = true;
@@ -465,6 +466,15 @@ async function strikeAim(aim) {
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
+      if (res.status === 429) {
+        const wait = Number(payload.retry_after) || 1;
+        strikeStatusEl.textContent = `Too fast — wait ${wait}s. Nothing was spent.`;
+        return payload;
+      }
+      if (res.status === 413 || res.status === 422) {
+        strikeStatusEl.textContent = "That strike wasn't valid. Nothing was spent.";
+        return payload;
+      }
       const detail = payload.detail || payload.error || `HTTP ${res.status}`;
       strikeStatusEl.textContent = `Strike rejected: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`;
       return payload;
@@ -665,7 +675,11 @@ async function main() {
         const res = await fetch("/api/staging/reset", { method: "POST" });
         const payload = await res.json().catch(() => ({}));
         if (!res.ok) {
-          strikeStatusEl.textContent = `Reset rejected: ${payload.detail || payload.error || res.status}`;
+          strikeStatusEl.textContent = res.status === 403
+            ? "Restore isn't available from here."
+            : res.status === 429
+              ? `Too fast — wait ${Number(payload.retry_after) || 1}s.`
+              : `Reset rejected: ${payload.detail || payload.error || res.status}`;
           return;
         }
         strikeStatusEl.textContent = "Genesis restored";

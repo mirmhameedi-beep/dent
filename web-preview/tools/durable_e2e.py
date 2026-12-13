@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Durable end-to-end check: browser-facing proxy -> staging API -> Postgres.
+
+Starts a throwaway staging API (fresh stone + principal UUIDs, so no existing
+stone is touched) and a preview proxy on spare ports, then verifies:
+
+  1. strikes through the proxy are accepted and the life ledger is exact;
+  2. an idempotent replay of the same client_strike_uuid spends nothing;
+  3. killing and restarting staging keeps the tip (state_version, life,
+     density bytes identical) -- restart survival;
+  4. a remote-looking reset is refused by the proxy (403) and a local one works;
+  5. the throwaway stone is removed from Postgres at the end.
+
+Usage:  python web-preview/tools/durable_e2e.py
+Env:    DENT_STAGE21_DSN (default: the local dev DSN from the durable tests)
+Exit code 0 = all checks passed.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+BACKEND = REPO / "backend"
+WEB = REPO / "web-preview"
+DSN = os.environ.get(
+    "DENT_STAGE21_DSN",
+    "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21",
+)
+STG_PORT, WEB_PORT = 8091, 8081
+STONE_ID, PRINCIPAL_ID = str(uuid.uuid4()), str(uuid.uuid4())
+
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, extra: str = "") -> None:
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}{(' - ' + extra) if extra else ''}")
+    if not ok:
+        failures.append(name)
+
+
+def http(method: str, url: str, body: dict | None = None, headers: dict | None = None):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return r.status, r.read(), dict(r.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
+
+
+def jget(url: str) -> dict:
+    return json.loads(http("GET", url)[1])
+
+
+def wait_up(url: str, secs: int = 90) -> None:
+    end = time.time() + secs
+    while time.time() < end:
+        try:
+            if http("GET", url)[0] == 200:
+                return
+        except Exception:
+            pass
+        time.sleep(0.5)
+    raise RuntimeError(f"timeout waiting for {url}")
+
+
+def start_staging() -> subprocess.Popen:
+    env = {
+        **os.environ,
+        "DENT_STAGING_DSN": DSN,
+        "DENT_STAGING_STONE_ID": STONE_ID,
+        "DENT_STAGING_PRINCIPAL_ID": PRINCIPAL_ID,
+        "DENT_STAGING_ALLOW_RESET": "1",
+    }
+    env.pop("DENT_STAGING_TOKEN", None)
+    p = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "staging_api:app", "--host", "127.0.0.1", "--port", str(STG_PORT)],
+        cwd=BACKEND,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    wait_up(f"http://127.0.0.1:{STG_PORT}/staging/health")
+    return p
+
+
+def cleanup_stone() -> None:
+    import psycopg
+
+    tables = ("snapshot_jobs", "stone_snapshots", "strike_idempotency", "strike_events", "stones")
+    with psycopg.connect(DSN) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+                "WHERE n.nspname='public' AND c.relkind IN ('r','p') AND c.relname = ANY(%s)",
+                (list(tables),),
+            )
+            existing = {r[0] for r in cur.fetchall()}
+            for t in tables:  # child tables first; scoped to OUR stone id only
+                if t in existing:
+                    cur.execute(f"DELETE FROM {t} WHERE stone_id = %s", (STONE_ID,))  # noqa: S608
+        conn.commit()
+
+
+def main() -> int:
+    procs: list[subprocess.Popen] = []
+    try:
+        stg = start_staging()
+        procs.append(stg)
+        env = {**os.environ, "DENT_STAGING_URL": f"http://127.0.0.1:{STG_PORT}", "PORT": str(WEB_PORT), "HOST": "127.0.0.1"}
+        for k in ("DENT_PREVIEW_ADMIN_TOKEN", "DENT_PREVIEW_PUBLIC_RESET", "DENT_STAGING_TOKEN"):
+            env.pop(k, None)
+        web = subprocess.Popen(
+            [sys.executable, "server.py"], cwd=WEB, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        procs.append(web)
+        wait_up(f"http://127.0.0.1:{WEB_PORT}/api/staging/health")
+        base = f"http://127.0.0.1:{WEB_PORT}/api/staging"
+
+        meta = jget(f"http://127.0.0.1:{WEB_PORT}/api/preview-meta")
+        check("proxy reports durable staging", meta.get("staging_durable") is True, str(meta.get("staging_mode")))
+        h = jget(f"{base}/health")
+        check("health projection hides internals", not any(k in h for k in ("asset_path", "stone_id", "principal_id")))
+        check("fresh stone is at genesis", h.get("life_remaining") == 10**9, str(h.get("life_remaining")))
+
+        # 1. a few real strikes through the proxy.
+        spent = 0
+        first_uuid = str(uuid.uuid4())
+        first_body = {"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1000, "client_strike_uuid": first_uuid}
+        for i, (u, w) in enumerate([(0.5, 0.55), (0.35, 0.5), (0.6, 0.4)]):
+            body = first_body if i == 0 else {"u": u, "v": 0.45, "w": w, "tool_k": 100, "client_strike_uuid": str(uuid.uuid4())}
+            st, raw, _ = http("POST", f"{base}/strike_aim", body)
+            pl = json.loads(raw)
+            if st == 200 and pl.get("applied"):
+                spent += int(pl["k_eff"])
+        stone = jget(f"{base}/stone")
+        check("strikes accepted and ledger exact", stone["life_spent"] == spent and spent > 0, f"spent={spent}")
+
+        # 2. idempotent replay spends nothing.
+        before = jget(f"{base}/stone")
+        st, raw, _ = http("POST", f"{base}/strike_aim", first_body)
+        pl = json.loads(raw)
+        after = jget(f"{base}/stone")
+        check(
+            "idempotent replay spends nothing",
+            st == 200 and pl.get("idempotent_replay") is True and after["life_spent"] == before["life_spent"],
+            f"replay={pl.get('idempotent_replay')}",
+        )
+
+        # 3. restart survival.
+        v_before = after["state_version"]
+        dens_before = hashlib.sha256(http("GET", f"{base}/density")[1]).hexdigest()
+        stg.kill()
+        stg.wait()
+        procs.remove(stg)
+        stg = start_staging()
+        procs.append(stg)
+        again = jget(f"{base}/stone")
+        dens_after = hashlib.sha256(http("GET", f"{base}/density")[1]).hexdigest()
+        check(
+            "restart keeps state_version and life_spent",
+            again["state_version"] == v_before and again["life_spent"] == after["life_spent"],
+            f"v{v_before}->v{again['state_version']}",
+        )
+        check("restart keeps density bytes identical", dens_before == dens_after)
+        # strike again after restart: continues the same ledger.
+        st, raw, _ = http("POST", f"{base}/strike_aim", {"u": 0.5, "v": 0.45, "w": 0.5, "tool_k": 1, "client_strike_uuid": str(uuid.uuid4())})
+        pl = json.loads(raw)
+        cont = jget(f"{base}/stone")
+        check(
+            "strikes continue after restart",
+            st == 200 and cont["life_spent"] == after["life_spent"] + (int(pl["k_eff"]) if pl.get("applied") else 0),
+        )
+
+        # 4. reset policy: remote-looking client refused, local allowed.
+        st, _, _ = http("POST", f"{base}/reset", None, {"X-Forwarded-For": "198.51.100.9"})
+        check("proxied (remote-looking) reset is refused", st == 403, str(st))
+        guard = jget(f"{base}/stone")
+        check("refused reset left the stone intact", guard["life_spent"] == cont["life_spent"])
+        st, raw, _ = http("POST", f"{base}/reset", None)
+        check("local reset restores genesis", st == 200 and json.loads(raw)["state"]["life_spent"] == 0, str(st))
+    finally:
+        for p in procs:
+            p.kill()
+        for p in procs:
+            try:
+                p.wait(timeout=10)
+            except Exception:
+                pass
+        try:
+            cleanup_stone()
+            print(f"cleaned up throwaway stone {STONE_ID}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"cleanup warning: {exc}")
+    print("\nALL PASSED" if not failures else f"\nFAILED: {failures}")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

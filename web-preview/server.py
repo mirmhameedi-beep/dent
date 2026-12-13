@@ -3,12 +3,28 @@
 
 Serves the density-volume raymarch preview and proxies staging strike routes
 so the browser can hit durable staging on the same origin. No production DB.
+
+Hardening (all opt-out-safe by default; see README "Hardening"):
+  * /api/staging/reset is not public. It needs DENT_PREVIEW_ADMIN_TOKEN
+    (header X-Dent-Admin-Token), or DENT_PREVIEW_PUBLIC_RESET=1, or a direct
+    loopback request (local dev).
+  * Per-client token-bucket rate limits on strikes, density and reset.
+  * Request bodies are size-capped; upstream errors never leak internal URLs.
+  * /api/staging/health is a whitelisted projection (no filesystem paths/ids).
+  * Security headers incl. a CSP (inline import map allowed by hash only).
 """
 from __future__ import annotations
 
+import base64
+import hashlib
+import hmac
 import json
+import logging
 import mimetypes
 import os
+import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -22,6 +38,8 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 mimetypes.add_type("application/octet-stream", ".bin")
 
+log = logging.getLogger("dent.preview")
+
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 MESH_DIR = STATIC / "mesh"
@@ -32,6 +50,27 @@ app = FastAPI(
     redoc_url=None,
     openapi_url=None,
 )
+
+# ----------------------------------------------------------------------------
+# Config helpers (read per request so tests and operators can change env live)
+# ----------------------------------------------------------------------------
+
+_TRUE = {"1", "true", "yes", "on"}
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in _TRUE
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "").strip() or default)
+    except ValueError:
+        return default
+
+
+MAX_STRIKE_BODY = 4096
+MAX_RESET_BODY = 1024
 
 
 def _staging_base() -> str:
@@ -46,6 +85,156 @@ def _staging_headers(content_type: str | None = None) -> dict[str, str]:
     if token:
         headers["X-Dent-Staging-Token"] = token
     return headers
+
+
+# ----------------------------------------------------------------------------
+# Client identity, rate limiting, reset policy
+# ----------------------------------------------------------------------------
+
+
+def _client_key(request: Request) -> str:
+    """Best-effort client identity for rate limiting.
+
+    Behind a trusted reverse proxy (Railway) set DENT_TRUST_PROXY=1 to key on the
+    last X-Forwarded-For hop (the one our own proxy appended). Otherwise key on
+    the socket peer, so a client cannot dodge limits by forging the header.
+    """
+    if _env_flag("DENT_TRUST_PROXY"):
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[-1].strip() or "unknown"
+    return request.client.host if request.client else "unknown"
+
+
+class _Bucket:
+    __slots__ = ("tokens", "stamp")
+
+    def __init__(self, tokens: float, stamp: float) -> None:
+        self.tokens = tokens
+        self.stamp = stamp
+
+
+class RateLimiter:
+    """Token buckets keyed by (client, route). Thread-safe, bounded memory."""
+
+    MAX_KEYS = 4096
+
+    def __init__(self) -> None:
+        self._buckets: dict[tuple[str, str], _Bucket] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, client: str, route: str, burst: float, per_sec: float) -> float:
+        """Return 0.0 if allowed, else seconds until a token is available."""
+        now = time.monotonic()
+        key = (client, route)
+        with self._lock:
+            b = self._buckets.get(key)
+            if b is None:
+                if len(self._buckets) >= self.MAX_KEYS:
+                    self._evict(now)
+                b = self._buckets[key] = _Bucket(burst, now)
+            b.tokens = min(burst, b.tokens + (now - b.stamp) * per_sec)
+            b.stamp = now
+            if b.tokens >= 1.0:
+                b.tokens -= 1.0
+                return 0.0
+            return (1.0 - b.tokens) / per_sec if per_sec > 0 else 60.0
+
+    def _evict(self, now: float) -> None:
+        # Drop idle buckets first (they are full again anyway), else the oldest half.
+        idle = [k for k, b in self._buckets.items() if now - b.stamp > 120.0]
+        for k in idle:
+            del self._buckets[k]
+        if len(self._buckets) >= self.MAX_KEYS:
+            for k, _ in sorted(self._buckets.items(), key=lambda kv: kv[1].stamp)[: self.MAX_KEYS // 2]:
+                del self._buckets[k]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+_limiter = RateLimiter()
+
+# route -> (env prefix, default burst, default refill per second)
+_LIMITS = {
+    "strike": ("DENT_PREVIEW_STRIKE", 20.0, 8.0),
+    # The viewer refetches the 1.5 MB volume after every strike, so this tracks the strike rate.
+    "density": ("DENT_PREVIEW_DENSITY", 30.0, 8.0),
+    "read": ("DENT_PREVIEW_READ", 40.0, 10.0),
+    "reset": ("DENT_PREVIEW_RESET", 3.0, 0.05),
+}
+
+
+def _rate_limited(request: Request, route: str) -> JSONResponse | None:
+    prefix, burst, per_sec = _LIMITS[route]
+    burst = _env_float(f"{prefix}_BURST", burst)
+    per_sec = _env_float(f"{prefix}_PER_SEC", per_sec)
+    if burst <= 0:  # explicit off switch: DENT_PREVIEW_<ROUTE>_BURST=0 disables limiting
+        return None
+    wait = _limiter.allow(_client_key(request), route, burst, per_sec)
+    if wait <= 0.0:
+        return None
+    retry = max(1, int(wait + 0.999))
+    return JSONResponse(
+        {"ok": False, "reason": "rate_limited", "retry_after": retry},
+        status_code=429,
+        headers={"Retry-After": str(retry), "Cache-Control": "no-store"},
+    )
+
+
+def _is_direct_loopback(request: Request) -> bool:
+    if request.headers.get("x-forwarded-for") or request.headers.get("forwarded"):
+        return False  # came through a proxy: the socket peer is not the real client
+    host = request.client.host if request.client else ""
+    return host in {"127.0.0.1", "::1", "localhost"}
+
+
+def _reset_policy(request: Request) -> tuple[bool, str]:
+    """(allowed, reason). Reset can wipe a durable stone, so it is not public by default."""
+    admin = os.environ.get("DENT_PREVIEW_ADMIN_TOKEN", "").strip()
+    if admin:
+        supplied = request.headers.get("x-dent-admin-token", "")
+        if supplied and hmac.compare_digest(supplied.encode(), admin.encode()):
+            return True, "admin_token"
+        return False, "admin_token_required"
+    if _env_flag("DENT_PREVIEW_PUBLIC_RESET"):
+        return True, "public_reset_enabled"
+    if _is_direct_loopback(request):
+        return True, "local_dev"
+    return False, "reset_disabled"
+
+
+def _reset_visible_to_page(request: Request) -> bool:
+    """Whether the page may show the Restore button (it cannot send an admin token)."""
+    if os.environ.get("DENT_PREVIEW_ADMIN_TOKEN", "").strip():
+        return False
+    allowed, _ = _reset_policy(request)
+    return allowed
+
+
+async def _read_capped(request: Request, limit: int) -> bytes | None:
+    """Read the body, or None if it exceeds `limit` (never buffers more than limit+chunk)."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        return None
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _too_large() -> JSONResponse:
+    return JSONResponse({"ok": False, "reason": "payload_too_large"}, status_code=413)
+
+
+# ----------------------------------------------------------------------------
+# Upstream (staging) calls
+# ----------------------------------------------------------------------------
 
 
 def _staging_request(method: str, path: str, body: bytes | None = None, content_type: str | None = None):
@@ -70,9 +259,10 @@ def _staging_request(method: str, path: str, body: bytes | None = None, content_
         data = exc.read()
         media = exc.headers.get_content_type() if exc.headers else "application/json"
         return Response(content=data, status_code=exc.code, media_type=media)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - never leak internal addresses to the client
+        log.warning("staging upstream %s %s failed: %s", method, path, exc)
         return JSONResponse(
-            {"ok": False, "error": f"staging unreachable: {exc}"},
+            {"ok": False, "error": "staging unreachable"},
             status_code=502,
         )
 
@@ -87,8 +277,33 @@ def _staging_json(path: str) -> dict | None:
         return None
 
 
+# Public projection of /staging/health: no asset path, stone/principal ids, uptime.
+_HEALTH_PUBLIC = (
+    "ok",
+    "mode",
+    "production",
+    "postgres",
+    "asset_fingerprint",
+    "expected_fingerprint",
+    "L0",
+    "tools",
+    "auth_required",
+    "durable_reset_allowed",
+    "state_version",
+    "life_remaining",
+)
+
+
+# ----------------------------------------------------------------------------
+# Routes
+# ----------------------------------------------------------------------------
+
+
 @app.get("/api/preview-meta")
-def preview_meta():
+def preview_meta(request: Request):
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
     identity = MESH_DIR / "asset_identity.json"
     if not identity.exists():
         return JSONResponse(
@@ -120,28 +335,50 @@ def preview_meta():
         "staging_durable": bool(health and health.get("postgres")),
         "staging_state_version": (stone or health or {}).get("state_version"),
         "durable_reset_allowed": bool(health and health.get("durable_reset_allowed")),
+        "reset_allowed": _reset_visible_to_page(request),
         "tools": (health or {}).get("tools") or [1, 100, 1000],
     }
 
 
 @app.get("/api/staging/health")
-def proxy_health():
-    return _staging_request("GET", "/staging/health")
+def proxy_health(request: Request):
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
+    resp = _staging_request("GET", "/staging/health")
+    if resp.status_code != 200:
+        return resp
+    try:
+        body = json.loads(resp.body)
+    except ValueError:
+        return JSONResponse({"ok": False, "error": "staging unreachable"}, status_code=502)
+    return JSONResponse({k: body[k] for k in _HEALTH_PUBLIC if k in body}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/staging/stone")
-def proxy_stone():
+def proxy_stone(request: Request):
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
     return _staging_request("GET", "/staging/stone")
 
 
 @app.get("/api/staging/density")
-def proxy_density():
+def proxy_density(request: Request):
+    limited = _rate_limited(request, "density")
+    if limited:
+        return limited
     return _staging_request("GET", "/staging/density")
 
 
 @app.post("/api/staging/strike_aim")
 async def proxy_strike_aim(request: Request):
-    body = await request.body()
+    limited = _rate_limited(request, "strike")
+    if limited:
+        return limited
+    body = await _read_capped(request, MAX_STRIKE_BODY)
+    if body is None:
+        return _too_large()
     return _staging_request(
         "POST",
         "/staging/strike_aim",
@@ -152,7 +389,20 @@ async def proxy_strike_aim(request: Request):
 
 @app.post("/api/staging/reset")
 async def proxy_reset(request: Request):
-    body = await request.body()
+    allowed, reason = _reset_policy(request)
+    if not allowed:
+        log.warning("reset refused for %s (%s)", _client_key(request), reason)
+        return JSONResponse(
+            {"ok": False, "reason": reason, "detail": "reset is not available from this client"},
+            status_code=403,
+            headers={"Cache-Control": "no-store"},
+        )
+    limited = _rate_limited(request, "reset")
+    if limited:
+        return limited
+    body = await _read_capped(request, MAX_RESET_BODY)
+    if body is None:
+        return _too_large()
     return _staging_request(
         "POST",
         "/staging/reset",
@@ -174,8 +424,62 @@ def density_bin():
     return FileResponse(path, media_type="application/octet-stream", filename=path.name)
 
 
+# ----------------------------------------------------------------------------
+# Security headers
+# ----------------------------------------------------------------------------
+
+_IMPORTMAP_RE = re.compile(r'<script type="importmap">(.*?)</script>', re.S)
+
+
+def _csp() -> str:
+    """CSP for the viewer. The one inline script (import map) is allowed by hash only."""
+    script_src = "'self'"
+    try:
+        m = _IMPORTMAP_RE.search((STATIC / "index.html").read_text(encoding="utf-8"))
+        if m:
+            digest = base64.b64encode(hashlib.sha256(m.group(1).encode("utf-8")).digest()).decode()
+            script_src += f" 'sha256-{digest}'"
+    except OSError:
+        pass
+    return "; ".join(
+        [
+            "default-src 'self'",
+            f"script-src {script_src}",
+            "style-src 'self' https://fonts.googleapis.com",
+            "font-src https://fonts.gstatic.com",
+            "img-src 'self' data: blob:",
+            "connect-src 'self'",
+            "worker-src 'self' blob:",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'none'",
+            "frame-ancestors 'self'",
+        ]
+    )
+
+
+_CSP = _csp()
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    h = response.headers
+    h.setdefault("X-Content-Type-Options", "nosniff")
+    h.setdefault("Referrer-Policy", "no-referrer")
+    h.setdefault("X-Frame-Options", "SAMEORIGIN")
+    h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()")
+    h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
+    if request.url.path == "/" or request.url.path.startswith("/api/"):
+        h.setdefault("Content-Security-Policy", _CSP)
+    if request.url.path.startswith("/api/"):
+        h.setdefault("Cache-Control", "no-store")
+    return response
+
+
 app.mount("/css", StaticFiles(directory=str(STATIC / "css")), name="css")
 app.mount("/js", StaticFiles(directory=str(STATIC / "js")), name="js")
+app.mount("/vendor", StaticFiles(directory=str(STATIC / "vendor")), name="vendor")
 app.mount("/mesh", StaticFiles(directory=str(MESH_DIR)), name="mesh")
 
 
