@@ -17,6 +17,8 @@ With DSN → StrikeService: idempotent, survives restart. Still NOT production.
 """
 from __future__ import annotations
 
+import hmac
+import math
 import os
 import struct
 import threading
@@ -27,9 +29,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from physics.asset import LoadedStoneAsset, load_stone_binary
 from physics.constants import (
@@ -48,6 +51,10 @@ _ASSET_DEFAULT = Path(__file__).resolve().parent / "physics" / "assets" / "dent_
 _DEFAULT_STONE_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 _DEFAULT_PRINCIPAL_ID = uuid.UUID("00000000-0000-4000-8000-0000000000a1")
 _TOOL_CLASS = {1: "chisel", 100: "hammer", 1000: "drill"}
+
+# Input bounds for untrusted strike vectors (the stone box is ~2 world units wide).
+_MAX_WORLD_ABS = 1000.0
+_MAX_FIX_ABS = int(_MAX_WORLD_ABS * FIX)
 
 _lock = threading.RLock()
 _state: StoneState | None = None
@@ -90,7 +97,9 @@ def _refresh_env() -> None:
 def _require_staging_auth(token: str | None) -> None:
     if not _staging_token:
         return
-    if not token or token != _staging_token:
+    if not token or not hmac.compare_digest(
+        token.encode("utf-8"), _staging_token.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="staging auth required")
 
 
@@ -284,6 +293,20 @@ app.add_middleware(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def _safe_validation_error(_request: Any, exc: RequestValidationError) -> JSONResponse:
+    """422 without echoing `input`.
+
+    The default handler serialises the offending input back to the client; a body
+    containing NaN/Infinity then fails JSON encoding and surfaces as a 500.
+    """
+    errors = [
+        {"loc": list(e.get("loc", ())), "msg": str(e.get("msg", "invalid")), "type": e.get("type")}
+        for e in exc.errors()
+    ]
+    return JSONResponse(status_code=422, content={"detail": errors})
+
+
 class StrikeIn(BaseModel):
     client_strike_uuid: str | None = Field(
         default=None,
@@ -292,6 +315,13 @@ class StrikeIn(BaseModel):
     origin_fix: tuple[int, int, int]
     dir_fix: tuple[int, int, int]
     tool_k: int = Field(description="Permitted tools: 1, 100, or 1000")
+
+    @field_validator("origin_fix", "dir_fix")
+    @classmethod
+    def _bounded_fix(cls, v: tuple[int, int, int]) -> tuple[int, int, int]:
+        if any(abs(c) > _MAX_FIX_ABS for c in v):
+            raise ValueError("fixed-point vector out of range")
+        return v
 
 
 class AimNormIn(BaseModel):
@@ -313,6 +343,16 @@ class AimNormIn(BaseModel):
         default=None,
         description="Optional world-space ray direction paired with origin_world",
     )
+
+    @field_validator("origin_world", "dir_world")
+    @classmethod
+    def _finite_bounded_world(
+        cls, v: tuple[float, float, float] | None
+    ) -> tuple[float, float, float] | None:
+        # NaN/inf would otherwise crash int(round(...)) downstream (HTTP 500).
+        if v is not None and any(not math.isfinite(c) or abs(c) > _MAX_WORLD_ABS for c in v):
+            raise ValueError("world vector must be finite and within range")
+        return v
 
 
 def _world_from_uvw(u: float, v: float, w: float) -> tuple[int, int, int]:
@@ -359,9 +399,60 @@ def _density_state() -> StoneState:
         return _stone_memory()
 
 
+_density_cache: tuple[tuple[Any, ...], bytes] | None = None
+_density_cache_lock = threading.Lock()
+_density_gen = 0  # bumped on reset so a slow in-flight pack cannot alias a new timeline
+
+
+def _density_f32_cached(st: StoneState) -> tuple[bytes, int]:
+    """Packed density for the current tip, cached per state_version.
+
+    The raw density is snapshotted (a 1.5 MB memcpy) before packing, so a
+    concurrent strike cannot tear the volume mid-conversion, and repeated GETs
+    at the same version cost nothing.
+    """
+    global _density_cache
+    if _svc is None:
+        with _lock:
+            version = st.state_version
+            key: tuple[Any, ...] = ("mem", _density_gen, version)
+            hit = _density_cache
+            if hit is not None and hit[0] == key:
+                return hit[1], version
+            snap = bytes(st.density_view)
+    else:
+        version = st.state_version
+        key = ("dur", _density_gen, str(_stone_id), version)
+        hit = _density_cache
+        if hit is not None and hit[0] == key:
+            return hit[1], version
+        snap = bytes(st.density_view)
+        version = st.state_version  # re-read; key must match the snapshot we packed
+        key = ("dur", _density_gen, str(_stone_id), version)
+    payload = _pack_density_f32(memoryview(snap).cast("I"))
+    with _density_cache_lock:
+        _density_cache = (key, payload)
+    return payload, version
+
+
+def _pack_density_f32(dens: Any) -> bytes:
+    """Little-endian float32 (dfix/DFIX), Three.js i-fastest layout. numpy fast path."""
+    L = GRID_L
+    try:
+        import numpy as np
+    except ImportError:
+        return _pack_density_f32_py(dens)
+    a = np.frombuffer(dens, dtype=np.uint32).reshape(L, L, L)  # [i, j, k]
+    out = (a.astype(np.float64) * (1.0 / float(DFIX))).astype("<f4")
+    return np.ascontiguousarray(out.transpose(2, 1, 0)).tobytes()  # [k, j, i]
+
+
 def _density_f32_bytes(st: StoneState) -> bytes:
-    """Pack current density as little-endian float32, Three.js i-fastest layout."""
-    dens = st.density_view
+    """Pack current density (reference implementation, pure Python)."""
+    return _pack_density_f32_py(st.density_view)
+
+
+def _pack_density_f32_py(dens: Any) -> bytes:
     L = GRID_L
     buf = bytearray(L * L * L * 4)
     pack = struct.Struct("<f").pack_into
@@ -450,13 +541,13 @@ def density(
     """Current tip density as the preview float32 volume (dfix/DFIX)."""
     _require_staging_auth(x_dent_staging_token)
     st = _density_state()
-    payload = _density_f32_bytes(st)
+    payload, version = _density_f32_cached(st)
     return Response(
         content=payload,
         media_type="application/octet-stream",
         headers={
             "X-Dent-Grid-L": str(GRID_L),
-            "X-Dent-State-Version": str(st.state_version),
+            "X-Dent-State-Version": str(version),
             "Cache-Control": "no-store",
         },
     )
@@ -467,9 +558,13 @@ def reset(
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
 ) -> dict[str, Any]:
     """Reload genesis. Durable mode requires DENT_STAGING_ALLOW_RESET=1."""
-    global _state, _strike_count_process, _started_at
+    global _state, _strike_count_process, _started_at, _density_cache, _density_gen
     _require_staging_auth(x_dent_staging_token)
     with _lock:
+        with _density_cache_lock:
+            # State versions restart at 0 after a reset; a stale entry could alias.
+            _density_gen += 1
+            _density_cache = None
         if _svc is not None:
             if not _allow_durable_reset:
                 raise HTTPException(
