@@ -28,7 +28,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -46,6 +46,12 @@ from physics.constants import (
     SPAN_FIX,
 )
 from physics.state import StoneState
+
+try:  # numpy is only needed for fast density packing and the strike delta log
+    from staging_delta import SAME, DeltaLog
+except ImportError:  # pragma: no cover - degrades to full-density downloads
+    DeltaLog = None  # type: ignore[assignment,misc]
+    SAME = "same"
 
 _ASSET_DEFAULT = Path(__file__).resolve().parent / "physics" / "assets" / "dent_stone_v1.bin"
 _DEFAULT_STONE_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
@@ -402,37 +408,56 @@ def _density_state() -> StoneState:
 _density_cache: tuple[tuple[Any, ...], bytes] | None = None
 _density_cache_lock = threading.Lock()
 _density_gen = 0  # bumped on reset so a slow in-flight pack cannot alias a new timeline
+_BOOT_ID = uuid.uuid4().hex[:8]  # a restart is a new timeline for delta clients
+
+_delta_log = DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None
 
 
-def _density_f32_cached(st: StoneState) -> tuple[bytes, int]:
-    """Packed density for the current tip, cached per state_version.
+def _epoch(gen: int) -> str:
+    """Identifies one continuous timeline (process boot + reset generation). Lower-case hex."""
+    return f"{_BOOT_ID}{gen:x}"
 
-    The raw density is snapshotted (a 1.5 MB memcpy) before packing, so a
-    concurrent strike cannot tear the volume mid-conversion, and repeated GETs
-    at the same version cost nothing.
+
+def _snapshot_density(st: StoneState) -> tuple[bytes, int, int]:
+    """(raw density bytes, state_version, reset generation) taken together.
+
+    A 1.5 MB memcpy, so a concurrent strike cannot tear the volume mid-conversion. In durable mode
+    the version is read *before* the copy: the data can only be newer than its label, never older,
+    and delta clients are told about the extra cells again (harmless, values are absolute).
+    """
+    if _svc is None:
+        with _lock:
+            return bytes(st.density_view), st.state_version, _density_gen
+    gen = _density_gen
+    version = st.state_version
+    return bytes(st.density_view), version, gen
+
+
+def _density_f32_cached(st: StoneState) -> tuple[bytes, int, str]:
+    """Packed density for the current tip, cached per state_version; also the delta baseline.
+
+    Returns (payload, state_version, epoch). Repeated GETs at the same version cost nothing.
     """
     global _density_cache
     if _svc is None:
         with _lock:
-            version = st.state_version
-            key: tuple[Any, ...] = ("mem", _density_gen, version)
+            key: tuple[Any, ...] = ("mem", _density_gen, st.state_version)
             hit = _density_cache
             if hit is not None and hit[0] == key:
-                return hit[1], version
-            snap = bytes(st.density_view)
+                return hit[1], st.state_version, _epoch(_density_gen)
     else:
-        version = st.state_version
-        key = ("dur", _density_gen, str(_stone_id), version)
+        key = ("dur", _density_gen, str(_stone_id), st.state_version)
         hit = _density_cache
         if hit is not None and hit[0] == key:
-            return hit[1], version
-        snap = bytes(st.density_view)
-        version = st.state_version  # re-read; key must match the snapshot we packed
-        key = ("dur", _density_gen, str(_stone_id), version)
+            return hit[1], st.state_version, _epoch(_density_gen)
+    snap, version, gen = _snapshot_density(st)
+    key = (key[0], gen, version) if key[0] == "mem" else (key[0], gen, str(_stone_id), version)
     payload = _pack_density_f32(memoryview(snap).cast("I"))
     with _density_cache_lock:
         _density_cache = (key, payload)
-    return payload, version
+    if _delta_log is not None:
+        _delta_log.publish(snap, version, _epoch(gen))
+    return payload, version, _epoch(gen)
 
 
 def _pack_density_f32(dens: Any) -> bytes:
@@ -541,16 +566,46 @@ def density(
     """Current tip density as the preview float32 volume (dfix/DFIX)."""
     _require_staging_auth(x_dent_staging_token)
     st = _density_state()
-    payload, version = _density_f32_cached(st)
+    payload, version, epoch = _density_f32_cached(st)
     return Response(
         content=payload,
         media_type="application/octet-stream",
         headers={
             "X-Dent-Grid-L": str(GRID_L),
             "X-Dent-State-Version": str(version),
+            "X-Dent-Epoch": epoch,
             "Cache-Control": "no-store",
         },
     )
+
+
+@app.get("/staging/delta")
+def delta(
+    since: int = Query(ge=0, le=2**53),
+    epoch: str = Query(min_length=1, max_length=32, pattern="^[0-9a-f]+$"),
+    x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
+) -> Response:
+    """Cells that changed after (`since`, `epoch`), as the same float32 values /density serves.
+
+    200: body = count x u32 volume indices, then count x f32 values (little endian).
+    204: the caller is already at the tip.  410: cannot answer exactly, fetch /staging/density.
+    """
+    _require_staging_auth(x_dent_staging_token)
+    if _delta_log is None:
+        return JSONResponse({"ok": False, "resync": True, "reason": "delta_unavailable"}, 410)
+    st = _density_state()
+    if st.state_version != _delta_log.version:
+        snap, version, gen = _snapshot_density(st)
+        _delta_log.publish(snap, version, _epoch(gen))
+    result = _delta_log.delta_since(since, epoch)
+    headers = {"X-Dent-Epoch": _delta_log.epoch or "", "Cache-Control": "no-store"}
+    if result is None:
+        return JSONResponse({"ok": False, "resync": True, "reason": "resync"}, 410, headers=headers)
+    headers["X-Dent-State-Version"] = str(_delta_log.version)
+    if result == SAME:
+        return Response(status_code=204, headers=headers)
+    headers["X-Dent-Delta-Count"] = str(result.count)
+    return Response(content=result.encode(), media_type="application/octet-stream", headers=headers)
 
 
 @app.post("/staging/reset")
@@ -565,6 +620,9 @@ def reset(
             # State versions restart at 0 after a reset; a stale entry could alias.
             _density_gen += 1
             _density_cache = None
+        if _delta_log is not None:
+            # New timeline: delta clients resync with one full download.
+            _delta_log.reset(_epoch(_density_gen))
         if _svc is not None:
             if not _allow_durable_reset:
                 raise HTTPException(
@@ -600,13 +658,7 @@ def _apply_strike_memory(
 
     with _lock:
         st = _stone_memory()
-        before = {
-            "state_version": st.state_version,
-            "life_spent": st.life_spent,
-            "life_remaining": st.life_remaining,
-            "action_count": st.action_count,
-            "completed": st.completed,
-        }
+        version_before = st.state_version
         prop = st.evaluate_strike(origin_fix, dir_fix, tool_k)
         applied = False
         if prop.ok:
@@ -614,10 +666,7 @@ def _apply_strike_memory(
             applied = True
             _strike_count_process += 1
 
-        deltas = [
-            {"p": d.p, "old_density": d.old_density, "new_density": d.new_density}
-            for d in prop.cell_deltas[:64]
-        ]
+        # The changed cells are not echoed here: viewers fetch them from GET /staging/delta.
         return {
             "ok": prop.ok,
             "applied": applied,
@@ -632,14 +681,11 @@ def _apply_strike_memory(
             "hit_node_cell": prop.hit_node_cell,
             "normal_fix": prop.normal_fix,
             "base_state_version": prop.base_state_version,
-            "next_state_version": prop.next_state_version if prop.ok else before["state_version"],
+            "next_state_version": prop.next_state_version if prop.ok else version_before,
             "cell_delta_count": len(prop.cell_deltas),
-            "cell_deltas_preview": deltas,
-            "before": before,
             "after": _public_state_from_memory(st),
             "durable": False,
             "idempotent_replay": False,
-            "note": "In-memory staging only — restart or /staging/reset restores genesis.",
         }
 
 
@@ -689,7 +735,6 @@ def _apply_strike_durable(
         "after": after,
         "durable": True,
         "payload": result.payload,
-        "note": "Durable staging — Postgres StrikeService; restart keeps tip.",
     }
     return JSONResponse(status_code=result.http_status, content=body)
 

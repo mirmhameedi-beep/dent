@@ -124,14 +124,19 @@ Measured with the browser's Resource Timing (wire bytes):
 |---|---|---|
 | Cold first load | about 33 MB | about 4.4 MB |
 | Reload with warm cache | about 29 MB | about 0.12 MB |
-| After each strike | about 1.5 MB | about 0.13 MB (phase 2 aims for about 10 KB) |
+| After each strike | about 1.5 MB | chisel about 1.6 KB, hammer about 10 KB, drill about 18 KB; a refused strike adds nothing |
 
 How: big assets under `/mesh` are gzipped once per file version and served from memory (colour volume
 27.6 MB to 3.1 MB); text and the density endpoint are gzipped on the fly; the page requests the colour
 volume and detail texture as `?v=<content hash>` (from `/api/preview-meta` `assets`) and the server marks
 those `immutable`, everything else `no-cache` (ETag revalidation, 304); the live density is fetched once
 instead of static then live; the colour and detail downloads run in parallel; three.js is the minified
-build. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
+build. After a strike the viewer asks `GET /api/staging/delta?since=<version>&epoch=<epoch>` and
+patches only the changed cells (8 bytes each: u32 volume index + f32 density; 204 = already current,
+410 = fetch the full density again, which happens after a reset, a staging restart, or when the viewer
+is too far behind). The strike response already carries the new life and version, so there is no
+separate `/stone` call. The server builds the delta by diffing consecutive density snapshots
+(`backend/staging_delta.py`), so it is identical for in-memory and durable staging. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
 budget regress. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
 
 ## Railway (isolated preview only)

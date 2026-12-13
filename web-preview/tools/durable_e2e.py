@@ -17,6 +17,7 @@ Exit code 0 = all checks passed.
 """
 from __future__ import annotations
 
+import array
 import hashlib
 import json
 import os
@@ -56,9 +57,9 @@ def http(method: str, url: str, body: dict | None = None, headers: dict | None =
         req.add_header(k, v)
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status, r.read(), dict(r.headers)
+            return r.status, r.read(), {k.lower(): v for k, v in r.headers.items()}
     except urllib.error.HTTPError as e:
-        return e.code, e.read(), dict(e.headers)
+        return e.code, e.read(), {k.lower(): v for k, v in e.headers.items()}
 
 
 def jget(url: str) -> dict:
@@ -136,6 +137,12 @@ def main() -> int:
         check("health projection hides internals", not any(k in h for k in ("asset_path", "stone_id", "principal_id")))
         check("fresh stone is at genesis", h.get("life_remaining") == 10**9, str(h.get("life_remaining")))
 
+        # Viewer-style baseline: full density plus the (version, epoch) that identifies it.
+        _, raw0, hdr0 = http("GET", f"{base}/density")
+        vol = array.array("f")
+        vol.frombytes(raw0)
+        v0, epoch0 = int(hdr0["x-dent-state-version"]), hdr0["x-dent-epoch"]
+
         # 1. a few real strikes through the proxy.
         spent = 0
         first_uuid = str(uuid.uuid4())
@@ -148,6 +155,20 @@ def main() -> int:
                 spent += int(pl["k_eff"])
         stone = jget(f"{base}/stone")
         check("strikes accepted and ledger exact", stone["life_spent"] == spent and spent > 0, f"spent={spent}")
+
+        # 1b. delta: patch the baseline with what the strikes changed; must equal the full density.
+        st, raw, hdr = http("GET", f"{base}/delta?since={v0}&epoch={epoch0}")
+        n = int(hdr.get("x-dent-delta-count", "0")) if st == 200 else -1
+        if st == 200 and len(raw) == n * 8 and n > 0:
+            idx = array.array("I")
+            idx.frombytes(raw[: n * 4])
+            val = array.array("f")
+            val.frombytes(raw[n * 4 :])
+            for i, x in zip(idx, val):
+                vol[i] = x
+        _, raw_full, _ = http("GET", f"{base}/density")
+        check("durable delta patch equals full density", st == 200 and n > 0 and vol.tobytes() == raw_full, f"cells={n}")
+        check("durable delta is far smaller than the volume", 0 < len(raw) < len(raw_full) // 4, f"{len(raw)} B")
 
         # 2. idempotent replay spends nothing.
         before = jget(f"{base}/stone")
@@ -176,6 +197,8 @@ def main() -> int:
             f"v{v_before}->v{again['state_version']}",
         )
         check("restart keeps density bytes identical", dens_before == dens_after)
+        st, _, _ = http("GET", f"{base}/delta?since={v_before}&epoch={epoch0}")
+        check("delta after a staging restart asks the viewer to resync (410)", st == 410, str(st))
         # strike again after restart: continues the same ledger.
         st, raw, _ = http("POST", f"{base}/strike_aim", {"u": 0.5, "v": 0.45, "w": 0.5, "tool_k": 1, "client_strike_uuid": str(uuid.uuid4())})
         pl = json.loads(raw)

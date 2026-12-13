@@ -49,6 +49,9 @@ let uniforms = null;
 let pivot = new THREE.Vector3();
 let volumeData = null;
 let volumeMeta = null;
+// Which density the viewer holds: lets it ask the server for just the cells that changed.
+let densityVersion = null;
+let densityEpoch = null;
 let densityTexture = null;
 let strikesEnabled = false;
 let strikeBusy = false;
@@ -208,7 +211,54 @@ async function loadLiveDensity(meta) {
   const buf = await res.arrayBuffer();
   const expected = meta.grid_l ** 3 * 4;
   if (buf.byteLength !== expected) return null;
+  const version = Number(res.headers.get("X-Dent-State-Version"));
+  const epoch = res.headers.get("X-Dent-Epoch");
+  densityVersion = Number.isFinite(version) && epoch ? version : null;
+  densityEpoch = densityVersion === null ? null : epoch;
   return new Float32Array(buf);
+}
+
+/**
+ * Bring the displayed density up to the server's tip. Normally this fetches only the cells that
+ * changed (a few hundred bytes to ~20 KB); the full 1.5 MB volume is the fallback when the server
+ * cannot answer exactly (reset, restart, too far behind, or any error).
+ */
+async function syncDensity({ full = false } = {}) {
+  if (!volumeMeta || !volumeData) return;
+  if (!full && densityVersion !== null && densityEpoch) {
+    try {
+      const res = await fetch(
+        `/api/staging/delta?since=${densityVersion}&epoch=${densityEpoch}`,
+        { cache: "no-store" },
+      );
+      if (res.status === 204) return;
+      if (res.status === 200) {
+        const buf = await res.arrayBuffer();
+        const n = Number(res.headers.get("X-Dent-Delta-Count"));
+        const version = Number(res.headers.get("X-Dent-State-Version"));
+        if (Number.isInteger(n) && n >= 0 && buf.byteLength === n * 8 && Number.isFinite(version)) {
+          const idx = new Uint32Array(buf, 0, n);
+          const val = new Float32Array(buf, n * 4, n);
+          let ok = true;
+          for (let i = 0; i < n; i += 1) {
+            if (idx[i] >= volumeData.length) { ok = false; break; }
+          }
+          if (ok) {
+            for (let i = 0; i < n; i += 1) volumeData[idx[i]] = val[i];
+            densityTexture.image.data = volumeData;
+            densityTexture.needsUpdate = true;
+            densityVersion = version;
+            return;
+          }
+        }
+      }
+      // 410 (resync) or anything unexpected: fall through to the full download.
+    } catch (err) {
+      console.warn(err);
+    }
+  }
+  const live = await loadLiveDensity(volumeMeta);
+  if (live) applyVolume(live);
 }
 
 async function loadVolume() {
@@ -440,21 +490,6 @@ function uuid4() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-async function refreshStoneAndVolume() {
-  try {
-    const stoneRes = await fetch("/api/staging/stone", { cache: "no-store" });
-    if (stoneRes.ok) {
-      const stone = await stoneRes.json();
-      updateMetaFromStone(stone);
-    }
-  } catch (err) {
-    console.warn(err);
-  }
-  if (volumeMeta) {
-    const live = await loadLiveDensity(volumeMeta);
-    if (live) applyVolume(live);
-  }
-}
 
 async function strikeAim(aim) {
   if (!strikesEnabled || strikeBusy || !aim) return null;
@@ -506,8 +541,10 @@ async function strikeAim(aim) {
         strikeFx.strike({ point: aim.point, normal: hitNormal, k: toolAtClick, kind: "reject" });
       }
     }
+    // The strike response already carries the new life/version, so no separate /stone request.
     if (payload.after) updateMetaFromStone(payload.after);
-    await refreshStoneAndVolume();
+    // Only a strike that landed changed the rock; a refusal costs no extra download at all.
+    if (landed) await syncDensity();
     window.__dentPreview.lastStrike = payload;
     return payload;
   } catch (err) {
@@ -626,6 +663,8 @@ async function main() {
   // Review / capture helpers (console + ?view=)
   window.__dentPreview = {
     strikeFx,
+    /** Testing: the density the viewer currently displays, and which server version it is. */
+    density: () => ({ data: volumeData, version: densityVersion, epoch: densityEpoch }),
     /** Fire the feedback effects at a clicked surface point without striking (testing). */
     previewFx: (ndcX, ndcY, k = 1, kind = "hit") => {
       const aim = pickIsoHit(ndcX, ndcY);
@@ -703,7 +742,7 @@ async function main() {
         strikeStatusEl.textContent = "Genesis restored";
         if (strikeFx) strikeFx.clear();
         if (payload.state) updateMetaFromStone(payload.state);
-        await refreshStoneAndVolume();
+        await syncDensity({ full: true });
       } catch (err) {
         strikeStatusEl.textContent = `Reset failed: ${err.message || err}`;
       }

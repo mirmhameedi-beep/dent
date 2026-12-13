@@ -301,3 +301,12 @@ def test_cold_first_load_stays_inside_budget(srv):
         assert r.status_code == 200, u
         total += r.num_bytes_downloaded
     assert total < FIRST_LOAD_BUDGET_BYTES, f"first load is {total / 1e6:.1f} MB"
+
+def test_delta_route_validates_query_and_only_forwards_clean_values(srv):
+    c = client(srv)
+    for bad in ("since=1", "epoch=ab", "since=-1&epoch=ab", "since=1&epoch=AB", "since=1&epoch=../x",
+                "since=1%0a&epoch=ab", "since=1&epoch=" + "a" * 33, "since=" + "9" * 16 + "&epoch=ab"):
+        assert c.get(f"/api/staging/delta?{bad}").status_code == 422, bad
+    assert srv._calls == []  # nothing malformed ever reached staging
+    assert c.get("/api/staging/delta?since=12&epoch=0a1b2c3d4").status_code == 200
+    assert srv._calls == [("GET", "/staging/delta?since=12&epoch=0a1b2c3d4")]

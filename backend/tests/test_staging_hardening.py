@@ -98,7 +98,7 @@ def test_numpy_density_pack_matches_reference_loop():
             ).status_code == 200
         st = api._stone_memory()
         ref = api._density_f32_bytes(st)
-        got, _ver = api._density_f32_cached(st)
+        got, _ver, _epoch = api._density_f32_cached(st)
         assert got == ref
         assert client.get("/staging/density").content == ref
 
@@ -133,3 +133,99 @@ def test_staging_token_enforced_with_constant_time_compare():
         ok = {"X-Dent-Staging-Token": "s3cret-token"}
         assert client.post("/staging/strike_aim", json=AIM, headers=ok).status_code == 200
         assert client.post("/staging/reset", headers=ok).status_code == 200
+
+# ---------------------------------------------------------------------------
+# Strike delta: viewers patch their volume instead of re-downloading it
+# ---------------------------------------------------------------------------
+
+np = pytest.importorskip("numpy")
+
+
+def _apply(client, local: "np.ndarray", since: int, epoch: str):
+    """What the viewer does: GET /staging/delta and patch a local float32 volume."""
+    r = client.get("/staging/delta", params={"since": since, "epoch": epoch})
+    if r.status_code != 200:
+        return r, since, epoch
+    n = int(r.headers["X-Dent-Delta-Count"])
+    assert len(r.content) == n * 8
+    idx = np.frombuffer(r.content, dtype="<u4", count=n)
+    val = np.frombuffer(r.content, dtype="<f4", count=n, offset=n * 4)
+    local[idx] = val
+    return r, int(r.headers["X-Dent-State-Version"]), r.headers["X-Dent-Epoch"]
+
+
+def _full(client):
+    r = client.get("/staging/density")
+    local = np.frombuffer(r.content, dtype="<f4").copy()
+    return local, int(r.headers["X-Dent-State-Version"]), r.headers["X-Dent-Epoch"]
+
+
+def test_delta_patch_equals_full_density_over_many_strikes():
+    api, _ = _client()
+    with TestClient(api.app) as client:
+        local, version, epoch = _full(client)
+        for (u, w, tool) in ((0.5, 0.55, 1), (0.5, 0.55, 100), (0.3, 0.4, 1000), (0.7, 0.5, 100)):
+            client.post("/staging/strike_aim", json={"u": u, "v": 0.45, "w": w, "tool_k": tool})
+            r, version, epoch = _apply(client, local, version, epoch)
+            assert r.status_code == 200 and int(r.headers["X-Dent-Delta-Count"]) > 0
+            assert len(r.content) < 200_000  # vs a 1.5 MB full volume
+            truth = np.frombuffer(client.get("/staging/density").content, dtype="<f4")
+            assert np.array_equal(local, truth)
+        # Nothing changed since: 204, no body.
+        r = client.get("/staging/delta", params={"since": version, "epoch": epoch})
+        assert r.status_code == 204 and r.content == b""
+
+
+def test_delta_spanning_several_strikes_and_a_stale_viewer():
+    api, _ = _client()
+    with TestClient(api.app) as client:
+        a, va, ea = _full(client)
+        b, vb, eb = _full(client)
+        for u in (0.3, 0.5, 0.7):
+            client.post("/staging/strike_aim", json={"u": u, "v": 0.45, "w": 0.5, "tool_k": 100})
+            _, va, ea = _apply(client, a, va, ea)  # viewer A follows every strike
+        # Viewer B slept through all three strikes: one request catches it up.
+        r, vb, eb = _apply(client, b, vb, eb)
+        assert r.status_code == 200 and vb == va
+        truth = np.frombuffer(client.get("/staging/density").content, dtype="<f4")
+        assert np.array_equal(a, truth) and np.array_equal(b, truth)
+
+
+def test_delta_resyncs_on_reset_wrong_epoch_and_unknown_versions():
+    api, _ = _client()
+    with TestClient(api.app) as client:
+        _local, version, epoch = _full(client)
+        client.post("/staging/strike_aim", json={**AIM, "tool_k": 100})
+        assert client.get("/staging/delta", params={"since": version, "epoch": "deadbeef0"}).status_code == 410
+        assert client.get("/staging/delta", params={"since": 999, "epoch": epoch}).status_code == 410
+        client.post("/staging/reset")
+        r = client.get("/staging/delta", params={"since": version, "epoch": epoch})
+        assert r.status_code == 410 and r.json()["resync"] is True
+        # A fresh full download works and starts a clean chain on the new epoch.
+        local, v2, e2 = _full(client)
+        assert e2 != epoch and v2 == 0
+        client.post("/staging/strike_aim", json={**AIM, "tool_k": 100})
+        _, v2, e2 = _apply(client, local, v2, e2)
+        assert np.array_equal(local, np.frombuffer(client.get("/staging/density").content, dtype="<f4"))
+
+
+def test_delta_rejects_malformed_query_and_obeys_token():
+    api, _ = _client(token="tok")
+    with TestClient(api.app) as client:
+        h = {"X-Dent-Staging-Token": "tok"}
+        assert client.get("/staging/delta", params={"since": 0, "epoch": "ab"}).status_code == 401
+        for bad in ({"since": -1, "epoch": "ab"}, {"since": "x", "epoch": "ab"},
+                    {"since": 0, "epoch": "../../etc"}, {"since": 0, "epoch": "A" * 40}, {"since": 0}):
+            assert client.get("/staging/delta", params=bad, headers=h).status_code == 422
+
+
+def test_strike_response_is_slim_and_still_carries_what_the_viewer_needs():
+    api, _ = _client()
+    with TestClient(api.app) as client:
+        r = client.post("/staging/strike_aim", json={**AIM, "tool_k": 1000})
+        body = r.json()
+        assert len(r.content) < 1500
+        for key in ("applied", "k_eff", "hit_point_fix", "reason", "after", "next_state_version"):
+            assert key in body
+        assert "cell_deltas_preview" not in body and "before" not in body
+        assert body["after"]["state_version"] == body["next_state_version"] == 1

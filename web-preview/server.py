@@ -265,7 +265,13 @@ def _staging_request(method: str, path: str, body: bytes | None = None, content_
             data = resp.read()
             media = resp.headers.get_content_type() if resp.headers else "application/octet-stream"
             out_headers = {}
-            for key in ("X-Dent-Grid-L", "X-Dent-State-Version", "Cache-Control"):
+            for key in (
+                "X-Dent-Grid-L",
+                "X-Dent-State-Version",
+                "X-Dent-Epoch",
+                "X-Dent-Delta-Count",
+                "Cache-Control",
+            ):
                 val = resp.headers.get(key)
                 if val:
                     out_headers[key] = val
@@ -478,6 +484,24 @@ def proxy_density(request: Request):
     if limited:
         return limited
     return _staging_request("GET", "/staging/density")
+
+
+_DELTA_SINCE_RE = re.compile(r"^[0-9]{1,15}$")
+_DELTA_EPOCH_RE = re.compile(r"^[0-9a-f]{1,32}$")
+
+
+@app.get("/api/staging/delta")
+def proxy_delta(request: Request):
+    """Cells changed since the viewer's (version, epoch); 204 = up to date, 410 = fetch density."""
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
+    since = request.query_params.get("since", "")
+    epoch = request.query_params.get("epoch", "")
+    # Validated here so nothing but digits / lower-case hex is ever put into the upstream URL.
+    if not _DELTA_SINCE_RE.fullmatch(since) or not _DELTA_EPOCH_RE.fullmatch(epoch):
+        return JSONResponse({"ok": False, "reason": "bad_query"}, status_code=422)
+    return _staging_request("GET", f"/staging/delta?since={since}&epoch={epoch}")
 
 
 @app.post("/api/staging/strike_aim")
