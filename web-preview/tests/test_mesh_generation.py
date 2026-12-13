@@ -11,7 +11,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from dent_preview.generate import generate_physical_rock_mesh
+# Mesh generation needs numpy + scikit-image (not in the preview's runtime requirements).
+# Skip the module cleanly instead of failing collection when they are absent.
+pytest.importorskip("numpy")
+pytest.importorskip("skimage")
+
+from dent_preview.generate import generate_physical_rock_mesh  # noqa: E402
 from dent_preview.paths import DEFAULT_GLB_PATH, DEFAULT_IDENTITY_PATH, DEFAULT_REPORT_PATH
 
 

@@ -16,6 +16,8 @@ if str(_BACKEND) not in sys.path:
 
 DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
 
+pytestmark = pytest.mark.postgres
+
 
 def _dsn() -> str:
     return os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)

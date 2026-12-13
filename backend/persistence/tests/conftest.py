@@ -31,6 +31,20 @@ from persistence.contracts import (
 from persistence.migrate import apply_migrations
 from persistence.stone_service import StoneCache, StrikeService
 
+_PG_FIXTURES = {"pg_available", "migrated_db", "clean_db", "service"}
+
+
+def pytest_collection_modifyitems(items):
+    """Tag every test that touches the live database with the `postgres` marker.
+
+    Selecting `-m "not postgres"` then gives a database-free quick loop. Detection is by
+    fixture use (the hook is session-wide), so it needs no per-test decoration.
+    """
+    for item in items:
+        if _PG_FIXTURES.intersection(getattr(item, "fixturenames", ())):
+            item.add_marker(pytest.mark.postgres)
+
+
 ASSET_PATH = _BACKEND / "physics" / "assets" / "dent_stone_v1.bin"
 DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import platform
 import statistics
 import sys
@@ -206,6 +207,7 @@ def test_two_captures_different_sequences(service, stone_id, principal):
     assert a.physical_fingerprint != b.physical_fingerprint
 
 
+@pytest.mark.slow
 def test_capture_before_and_after_apply_barrier(clean_db, asset, stone_id, principal):
     gate = threading.Event()
     released = threading.Event()
@@ -787,12 +789,18 @@ def test_stage_b_verify_not_under_transition_lock(service, stone_id, principal, 
     assert seen["fp_owned"] is False
 
 
+@pytest.mark.perf
 def test_gate_2231_capture_performance_percentiles(service, stone_id, principal, asset):
-    """Repeatable capture timing percentiles (Gate 2.2.3.1). Not a 15ms launch claim."""
+    """Repeatable capture timing percentiles (Gate 2.2.3.1). Not a 15ms launch claim.
+
+    Each sample is a full capture + Stage B verify (~1.6 s), so 200 samples take ~5.5 min.
+    The default run keeps it as a smoke check with 20 samples; for the full gate report run
+        DENT_PERF_SAMPLES=200 DENT_PERF_WARMUP=10 pytest backend -m perf -s
+    """
     _accept_n(service, stone_id, principal, 2)
 
-    warmup = 10
-    samples_n = 200
+    warmup = int(os.environ.get("DENT_PERF_WARMUP", "3"))
+    samples_n = int(os.environ.get("DENT_PERF_SAMPLES", "20"))
     for _ in range(warmup):
         service.capture_pinned_state(stone_id, use_fast_core=False)
 
@@ -856,6 +864,7 @@ def test_gate_2231_capture_performance_percentiles(service, stone_id, principal,
     assert statistics.mean(verify) >= 0.0
 
 
+@pytest.mark.slow
 def test_gate_2231_strike_impact_baseline_vs_capture(service, stone_id, principal):
     """Compare strike latency baseline vs interleaved capture; no <15ms claim."""
     baseline: list[float] = []

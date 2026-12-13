@@ -304,6 +304,7 @@ def test_lost_commit_ack_retry(service, principal, stone_id, clean_db):
     assert mem is not None and mem.state_version == 1
 
 
+@pytest.mark.slow
 def test_same_instance_post_commit_race(clean_db, asset, stone_id, principal):
     """A commits then pauses before apply; B processes against durable tip."""
     gate = threading.Event()

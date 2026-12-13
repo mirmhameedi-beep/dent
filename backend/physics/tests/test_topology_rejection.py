@@ -16,11 +16,9 @@ from __future__ import annotations
 
 import os
 from array import array
-from pathlib import Path
 
 import pytest
 
-from physics.asset import load_stone_binary
 from physics.constants import (
     GRID_L,
     ISO_THRESH_DFIX,
@@ -33,25 +31,19 @@ from .conftest import cell_center_fix, ray_from_to_fix
 # Stage 1 needle-tip topology campaign remains proven on the archived provisional rock.
 # The frozen rock 2 is chunky / not tip-prone; its own Tier A (about 3.7k permitted drill
 # strikes at one spot) is opt-in: DENT_RUN_SLOW_TIER_A=1 (test_tier_a_..._on_frozen_rock2).
-_ARCHIVED_PROVISIONAL = (
-    Path(__file__).resolve().parents[1]
-    / "assets"
-    / "archive"
-    / "dent_stone_v1_stage1_provisional.bin"
-)
+# The shared `archived_provisional_asset` fixture (conftest) loads that rock; this pins
+# its fingerprint so a swapped or edited archive cannot silently change what is tested.
 _ARCHIVED_FP = "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20"
 
 
-def test_tier_a_reachable_topology_rejection_permitted_tools_only():
+def test_tier_a_reachable_topology_rejection_permitted_tools_only(archived_provisional_asset):
     """Tier A acceptance test using ONLY permitted tools k in {1, 100, 1000}
     from the archived Stage 1 provisional rock (zero synthetic grid edits).
 
     Kept on the archived asset because that rock has the researched needle tip.
     Frozen Tripo bake retains Tier B + asset connectivity invariants.
     """
-    assert _ARCHIVED_PROVISIONAL.is_file(), "missing archived Stage 1 provisional asset"
-    archived = load_stone_binary(_ARCHIVED_PROVISIONAL, verify_connectivity=True)
-    st = StoneState.from_asset(archived, verify_invariants=False)
+    st = StoneState.from_asset(archived_provisional_asset, verify_invariants=False)
     assert st.physical_fingerprint() == _ARCHIVED_FP
 
     # Original Stage 1 neck: (19, 43, 36) beneath tip (19, 44, 36)
@@ -152,6 +144,7 @@ def test_tier_a_reachable_topology_rejection_permitted_tools_only():
     assert st.verify_full_fingerprint() == st.physical_fingerprint()
 
 
+@pytest.mark.slow
 @pytest.mark.skipif(
     os.environ.get("DENT_RUN_SLOW_TIER_A") != "1",
     reason="~3-4 minutes: set DENT_RUN_SLOW_TIER_A=1 to run Tier A on the frozen rock 2",
