@@ -128,29 +128,40 @@ async function loadMeta() {
   }
 }
 
-async function loadStaticVolume() {
-  const metaRes = await fetch(`${meshBase}/volume_meta.json`, { cache: "no-store" });
+/** Content hash from /api/preview-meta, used as ?v= so big assets are cached until the bytes change. */
+function assetUrl(path, name) {
+  // No hash known (meta unavailable): no ?v, so the server answers "revalidate" instead of
+  // "immutable" and a wrong URL can never be pinned in the browser cache.
+  const ver = previewMeta?.assets?.[name];
+  return ver ? `${path}?v=${ver}` : path;
+}
+
+async function loadVolumeMeta() {
+  const metaRes = await fetch(`${meshBase}/volume_meta.json`, { cache: "no-cache" });
   if (!metaRes.ok) throw new Error("volume meta missing — run generate_mesh.py");
-  const meta = await metaRes.json();
-  const binRes = await fetch(`${meshBase}/${meta.filename}?v=${meta.sha256.slice(0, 12)}`, {
-    cache: "no-store",
-  });
+  return metaRes.json();
+}
+
+/** The frozen genesis density from disk (only needed when live staging is unavailable). */
+async function loadStaticDensity(meta) {
+  const binRes = await fetch(`${meshBase}/${meta.filename}?v=${meta.sha256.slice(0, 12)}`);
   if (!binRes.ok) throw new Error("volume bin missing");
   const buf = await binRes.arrayBuffer();
   const expected = meta.grid_l ** 3 * 4;
   if (buf.byteLength !== expected) {
     throw new Error(`volume size ${buf.byteLength} != ${expected}`);
   }
-  return { meta, data: new Float32Array(buf) };
+  return new Float32Array(buf);
 }
 
 /** Optional display-only colour volume (RGBA8, sRGB albedo). Never read by physics. */
 async function loadColorVolume() {
   try {
-    const metaRes = await fetch(`${meshBase}/color_meta.json`, { cache: "no-store" });
+    const metaRes = await fetch(`${meshBase}/color_meta.json`, { cache: "no-cache" });
     if (!metaRes.ok) return null;
     const meta = await metaRes.json();
-    const binRes = await fetch(`${meshBase}/dent_color_rgba8.bin`, { cache: "no-store" });
+    // Content-addressed + immutable: downloaded once per browser, gzipped on the wire (~3 MB).
+    const binRes = await fetch(assetUrl(`${meshBase}/dent_color_rgba8.bin`, "color"));
     if (!binRes.ok) return null;
     const buf = await binRes.arrayBuffer();
     const n = meta.grid_l;
@@ -174,7 +185,7 @@ async function loadColorVolume() {
 function loadDetailTexture() {
   return new Promise((resolve) => {
     new THREE.TextureLoader().load(
-      `${meshBase}/detail.png`,
+      assetUrl(`${meshBase}/detail.png`, "detail"),
       (tex) => {
         tex.wrapS = tex.wrapT = THREE.MirroredRepeatWrapping;
         tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -201,16 +212,18 @@ async function loadLiveDensity(meta) {
 }
 
 async function loadVolume() {
-  const packed = await loadStaticVolume();
+  const meta = await loadVolumeMeta();
+  // With live staging the current density is the only copy we need. Previously the page
+  // downloaded the static genesis volume first and then the live one on top of it.
   if (strikesEnabled) {
     try {
-      const live = await loadLiveDensity(packed.meta);
-      if (live) packed.data = live;
+      const live = await loadLiveDensity(meta);
+      if (live) return { meta, data: live };
     } catch (err) {
       console.warn(err);
     }
   }
-  return packed;
+  return { meta, data: await loadStaticDensity(meta) };
 }
 
 function applyVolume(data) {
@@ -519,6 +532,12 @@ async function strikeFromPointer(clientX, clientY) {
 
 async function main() {
   await loadMeta();
+  // Start the big optional downloads now so they overlap with the density fetch, instead of
+  // running one after another (the page used to wait for the sum of all of them).
+  const colorPromise = rock2 && !geometryOnly ? loadColorVolume() : Promise.resolve(null);
+  const detailPromise = rock2 && !geometryOnly && params.get("detail") !== "0"
+    ? loadDetailTexture()
+    : Promise.resolve(null);
   const { meta, data } = await loadVolume();
   volumeMeta = meta;
   volumeData = data;
@@ -533,8 +552,7 @@ async function main() {
   texture.unpackAlignment = 1;
   texture.needsUpdate = true;
 
-  const colorTex = rock2 && !geometryOnly ? await loadColorVolume() : null;
-  const detailTex = rock2 && !geometryOnly && params.get("detail") !== "0" ? await loadDetailTexture() : null;
+  const [colorTex, detailTex] = await Promise.all([colorPromise, detailPromise]);
   const dummyDetail = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
   dummyDetail.needsUpdate = true;
   const dummyColor = new THREE.Data3DTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, 1);

@@ -116,6 +116,24 @@ Requires `scikit-image` + `numpy` only for generation. The asset remains **provi
 
 Local review: `http://127.0.0.1:8080/` (and `?mode=geometry`). Review stills under `review/`.
 
+## Egress budget
+
+Measured with the browser's Resource Timing (wire bytes):
+
+| | before | now |
+|---|---|---|
+| Cold first load | about 33 MB | about 4.4 MB |
+| Reload with warm cache | about 29 MB | about 0.12 MB |
+| After each strike | about 1.5 MB | about 0.13 MB (phase 2 aims for about 10 KB) |
+
+How: big assets under `/mesh` are gzipped once per file version and served from memory (colour volume
+27.6 MB to 3.1 MB); text and the density endpoint are gzipped on the fly; the page requests the colour
+volume and detail texture as `?v=<content hash>` (from `/api/preview-meta` `assets`) and the server marks
+those `immutable`, everything else `no-cache` (ETag revalidation, 304); the live density is fetched once
+instead of static then live; the colour and detail downloads run in parallel; three.js is the minified
+build. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
+budget regress. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
+
 ## Railway (isolated preview only)
 
 Deploy **only** as a separate service (suggested name `dent-rock-preview`) with:

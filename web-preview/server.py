@@ -12,10 +12,16 @@ Hardening (all opt-out-safe by default; see README "Hardening"):
   * Request bodies are size-capped; upstream errors never leak internal URLs.
   * /api/staging/health is a whitelisted projection (no filesystem paths/ids).
   * Security headers incl. a CSP (inline import map allowed by hash only).
+
+Egress (see README "Egress budget"):
+  * Big binary assets under /mesh are gzipped once per file version and served from memory
+    (the 27 MB colour volume goes out as ~3 MB); text and API responses are gzipped on the fly.
+  * Content-addressed URLs (?v=...) are cached as immutable, everything else revalidates (ETag).
 """
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -27,6 +33,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -44,8 +51,16 @@ ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
 MESH_DIR = STATIC / "mesh"
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    # Pre-compress the big assets in the background so the first visitor does not pay for it.
+    threading.Thread(target=_warm_assets, name="asset-warm", daemon=True).start()
+    yield
+
+
 app = FastAPI(
     title="Dent Physical Rock Preview",
+    lifespan=_lifespan,
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
@@ -295,6 +310,94 @@ _HEALTH_PUBLIC = (
 
 
 # ----------------------------------------------------------------------------
+# Delivery: compressed big assets, content-addressed caching
+# ----------------------------------------------------------------------------
+
+_CACHE_IMMUTABLE = "public, max-age=31536000, immutable"
+_CACHE_REVALIDATE = "no-cache"  # cache it, but check the ETag every time (304 = a few hundred bytes)
+_GZ_SUFFIXES = {".bin", ".json"}  # big or text assets under /mesh that compress very well
+_COMPRESSIBLE_TYPES = {
+    "text/html",
+    "text/css",
+    "text/javascript",
+    "application/javascript",
+    "application/json",
+    "image/svg+xml",
+}
+_GZIP_MIN_BYTES = 512
+
+_asset_lock = threading.Lock()
+# path -> ((mtime_ns, size), sha256 hex, gzip bytes | None)
+_asset_cache: dict[str, tuple[tuple[int, int], str, bytes | None]] = {}
+
+
+def _asset_info(path: Path, want_gz: bool) -> tuple[str, bytes | None]:
+    """(sha256, gzip bytes). Computed once per file version, then served from memory."""
+    st = path.stat()
+    key = (st.st_mtime_ns, st.st_size)
+    with _asset_lock:
+        hit = _asset_cache.get(str(path))
+        if hit and hit[0] == key and (hit[2] is not None or not want_gz):
+            return hit[1], hit[2]
+        raw = path.read_bytes()
+        sha = hashlib.sha256(raw).hexdigest()
+        gz = gzip.compress(raw, 6, mtime=0) if want_gz else (hit[2] if hit and hit[0] == key else None)
+        _asset_cache[str(path)] = (key, sha, gz)
+        return sha, gz
+
+
+def _asset_version(name: str) -> str | None:
+    """Short content hash used as ?v= so the URL changes exactly when the bytes do."""
+    path = MESH_DIR / name
+    if not path.is_file():
+        return None
+    return _asset_info(path, want_gz=False)[0][:12]
+
+
+def _warm_assets() -> None:
+    """Pre-compress the big assets so the first visitor does not pay for it."""
+    try:
+        for path in sorted(MESH_DIR.iterdir()):
+            if path.is_file() and path.suffix.lower() in _GZ_SUFFIXES:
+                _asset_info(path, want_gz=True)
+    except Exception as exc:  # noqa: BLE001 - warm-up is best effort
+        log.warning("asset warm-up failed: %s", exc)
+
+
+def _cache_policy(request: Request) -> str:
+    return _CACHE_IMMUTABLE if "v" in request.query_params else _CACHE_REVALIDATE
+
+
+def _etag_matches(request: Request, etag: str) -> bool:
+    header = request.headers.get("if-none-match", "")
+    return bool(header) and etag in {t.strip().removeprefix("W/") for t in header.split(",")}
+
+
+@app.api_route("/mesh/{name}", methods=["GET", "HEAD"])
+def mesh_file(name: str, request: Request):
+    """Serve /mesh assets. Replaces a plain StaticFiles mount so big files can go out gzipped."""
+    root = MESH_DIR.resolve()
+    path = (MESH_DIR / name)
+    if name in {".", ".."} or not path.is_file() or path.resolve().parent != root:
+        return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+    cache = _cache_policy(request)
+    if path.suffix.lower() in _GZ_SUFFIXES and "gzip" in request.headers.get("accept-encoding", "").lower():
+        sha, gz = _asset_info(path, want_gz=True)
+        etag = f'"{sha[:32]}-gz"'
+        headers = {"ETag": etag, "Cache-Control": cache, "Vary": "Accept-Encoding"}
+        if _etag_matches(request, etag):
+            return Response(status_code=304, headers=headers)
+        media = "application/json" if path.suffix.lower() == ".json" else "application/octet-stream"
+        return Response(
+            content=gz, media_type=media, headers={**headers, "Content-Encoding": "gzip"}
+        )
+    resp = FileResponse(path)
+    resp.headers["Cache-Control"] = cache
+    resp.headers["Vary"] = "Accept-Encoding"
+    return resp
+
+
+# ----------------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------------
 
@@ -337,6 +440,12 @@ def preview_meta(request: Request):
         "durable_reset_allowed": bool(health and health.get("durable_reset_allowed")),
         "reset_allowed": _reset_visible_to_page(request),
         "tools": (health or {}).get("tools") or [1, 100, 1000],
+        # Content hashes: the page requests big assets as ?v=<hash>, so they are cached forever
+        # and re-downloaded only when the bytes actually change.
+        "assets": {
+            "color": _asset_version("dent_color_rgba8.bin"),
+            "detail": _asset_version("detail.png"),
+        },
     }
 
 
@@ -416,14 +525,6 @@ def index():
     return FileResponse(STATIC / "index.html")
 
 
-@app.get("/mesh/dent_density_f32.bin")
-def density_bin():
-    path = MESH_DIR / "dent_density_f32.bin"
-    if not path.exists():
-        return JSONResponse({"ok": False, "error": "volume missing"}, status_code=404)
-    return FileResponse(path, media_type="application/octet-stream", filename=path.name)
-
-
 # ----------------------------------------------------------------------------
 # Security headers
 # ----------------------------------------------------------------------------
@@ -477,10 +578,47 @@ async def _security_headers(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def _compress_and_cache(request: Request, call_next):
+    """Cache policy for the small static files, and gzip for text and API payloads.
+
+    /mesh is handled by its own route (pre-compressed, content-addressed). Everything already
+    compressed (png, glb, jpg) is left alone, and nothing under 512 bytes is worth compressing.
+    """
+    response = await call_next(request)
+    path = request.url.path
+    h = response.headers
+    if response.status_code in (200, 304) and "cache-control" not in h:
+        if path.startswith("/vendor/") and "v" in request.query_params:
+            h["Cache-Control"] = _CACHE_IMMUTABLE
+        elif path == "/" or path.startswith(("/js/", "/css/", "/vendor/")):
+            h["Cache-Control"] = _CACHE_REVALIDATE
+    if (
+        request.method != "GET"
+        or response.status_code != 200
+        or "gzip" not in request.headers.get("accept-encoding", "").lower()
+        or "content-encoding" in h
+    ):
+        return response
+    ctype = h.get("content-type", "").split(";")[0].strip().lower()
+    api_volume = path.startswith("/api/") and ctype == "application/octet-stream"
+    if ctype not in _COMPRESSIBLE_TYPES and not api_volume:
+        return response
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    out_headers = {k: v for k, v in h.items() if k.lower() not in {"content-length", "content-encoding"}}
+    if len(body) >= _GZIP_MIN_BYTES:
+        body = gzip.compress(body, 5 if api_volume else 6, mtime=0)
+        out_headers["Content-Encoding"] = "gzip"
+        etag = out_headers.get("etag") or out_headers.get("ETag")
+        if etag and not etag.startswith("W/"):
+            out_headers["etag"] = f"W/{etag}"  # a gzipped body is a different representation
+    out_headers["Vary"] = "Accept-Encoding"
+    return Response(content=body, status_code=200, headers=out_headers)
+
+
 app.mount("/css", StaticFiles(directory=str(STATIC / "css")), name="css")
 app.mount("/js", StaticFiles(directory=str(STATIC / "js")), name="js")
 app.mount("/vendor", StaticFiles(directory=str(STATIC / "vendor")), name="vendor")
-app.mount("/mesh", StaticFiles(directory=str(MESH_DIR)), name="mesh")
 
 
 def main() -> None:

@@ -199,5 +199,105 @@ def test_security_headers_and_csp(srv):
 
 def test_vendored_three_is_served(srv):
     c = client(srv)
-    assert c.get("/vendor/three/three.module.js").status_code == 200
+    assert c.get("/vendor/three/three.module.min.js?v=0.170.0").status_code == 200
     assert c.get("/vendor/three/addons/controls/OrbitControls.js").status_code == 200
+
+# ---------------------------------------------------------------------------
+# Egress budget: compression, caching, first-load size
+# ---------------------------------------------------------------------------
+
+MESH = ROOT / "static" / "mesh"
+FIRST_LOAD_BUDGET_BYTES = 6 * 1024 * 1024  # wire bytes for a cold first load (excl. live density)
+
+
+def test_big_binary_is_gzipped_and_roundtrips(srv):
+    import gzip
+
+    c = client(srv)
+    raw = (MESH / "dent_color_rgba8.bin").read_bytes()
+    r = c.get("/mesh/dent_color_rgba8.bin", headers={"Accept-Encoding": "gzip"})
+    assert r.status_code == 200
+    assert r.headers["content-encoding"] == "gzip"
+    assert r.headers["vary"] == "Accept-Encoding"
+    assert r.num_bytes_downloaded < len(raw) / 5  # 27 MB -> ~3 MB on the wire
+    assert r.content == raw  # httpx decoded it: identical bytes
+
+    plain = c.get("/mesh/dent_color_rgba8.bin", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in plain.headers
+    assert plain.content == raw
+    assert gzip.decompress(gzip.compress(raw[:1000])) == raw[:1000]
+
+
+def test_mesh_etag_304_and_cache_policy(srv):
+    c = client(srv)
+    h = {"Accept-Encoding": "gzip"}
+    first = c.get("/mesh/volume_meta.json", headers=h)
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "no-cache"  # no ?v -> revalidate
+    etag = first.headers["etag"]
+    again = c.get("/mesh/volume_meta.json", headers={**h, "If-None-Match": etag})
+    assert again.status_code == 304
+    assert again.num_bytes_downloaded == 0
+    pinned = c.get("/mesh/volume_meta.json?v=abc", headers=h)
+    assert pinned.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+def test_mesh_rejects_traversal_and_missing(srv):
+    c = client(srv)
+    assert c.get("/mesh/nope.bin").status_code == 404
+    assert c.get("/mesh/..%2fserver.py").status_code == 404
+    assert c.get("/mesh/%2e%2e").status_code == 404
+    assert c.get("/mesh/").status_code in (404, 405)
+
+
+def test_text_assets_gzipped_with_revalidation(srv):
+    c = client(srv)
+    for path in ("/", "/js/viewer.js", "/css/style.css"):
+        r = c.get(path, headers={"Accept-Encoding": "gzip"})
+        if r.status_code == 404:  # css name may differ; the others must exist
+            assert path == "/css/style.css"
+            continue
+        assert r.headers["content-encoding"] == "gzip", path
+        assert r.headers["cache-control"] == "no-cache", path
+        assert r.num_bytes_downloaded < len(r.content), path
+    v = c.get("/vendor/three/three.module.min.js?v=0.170.0", headers={"Accept-Encoding": "gzip"})
+    assert v.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert v.num_bytes_downloaded < 250_000  # 675 KB minified -> ~170 KB gzipped
+
+
+def test_preview_meta_publishes_content_hashes(srv):
+    r = client(srv).get("/api/preview-meta")
+    assert r.status_code == 200
+    assets = r.json()["assets"]
+    assert set(assets) == {"color", "detail"}
+    for v in assets.values():
+        assert v is None or (len(v) == 12 and int(v, 16) >= 0)
+    # the hash is the real content hash (so the URL changes iff the bytes change)
+    import hashlib
+
+    assert assets["color"] == hashlib.sha256((MESH / "dent_color_rgba8.bin").read_bytes()).hexdigest()[:12]
+
+
+def test_cold_first_load_stays_inside_budget(srv):
+    """Everything a first-time visitor downloads before the live density. Guards regressions
+    such as an unminified three, a lost gzip, or a new large asset on the critical path."""
+    c = client(srv)
+    meta = c.get("/api/preview-meta").json()
+    ver = meta["assets"]
+    urls = [
+        "/",
+        "/js/viewer.js?v=x",
+        "/js/strikefx.js",
+        "/vendor/three/three.module.min.js?v=0.170.0",
+        "/vendor/three/addons/controls/OrbitControls.js",
+        "/mesh/volume_meta.json",
+        "/mesh/color_meta.json",
+        f"/mesh/dent_color_rgba8.bin?v={ver['color']}",
+        f"/mesh/detail.png?v={ver['detail']}",
+    ]
+    total = 0
+    for u in urls:
+        r = c.get(u, headers={"Accept-Encoding": "gzip"})
+        assert r.status_code == 200, u
+        total += r.num_bytes_downloaded
+    assert total < FIRST_LOAD_BUDGET_BYTES, f"first load is {total / 1e6:.1f} MB"

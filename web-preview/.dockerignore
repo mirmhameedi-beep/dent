@@ -17,3 +17,6 @@ docs/
 Procfile
 RAILWAY_PREVIEW.md
 README.md
+# never served to browsers; keep the deploy image and upload small
+static/mesh_archive_tripo_v2/
+static/mesh/dent_rock_genesis.glb
