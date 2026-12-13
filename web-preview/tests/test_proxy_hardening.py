@@ -335,3 +335,17 @@ def test_fonts_are_self_hosted_and_cached_forever(srv):
         assert r.headers["content-type"].split(";")[0] == "font/woff2", u
         assert r.headers["cache-control"] == "public, max-age=31536000, immutable"
         assert "content-encoding" not in r.headers  # already compressed; no double work
+
+def test_preview_meta_makes_a_single_upstream_call(srv, monkeypatch):
+    seen: list[str] = []
+
+    def fake_json(path):
+        seen.append(path)
+        return {"ok": True, "production": False, "mode": "staging_in_memory", "postgres": False,
+                "state_version": 7, "life_remaining": 123, "tools": [1, 100, 1000]}
+
+    monkeypatch.setattr(srv, "_staging_json", fake_json)
+    body = client(srv).get("/api/preview-meta").json()
+    assert seen == ["/staging/health"]  # /staging/stone would recompute the fingerprint and flood fill
+    assert body["life_remaining"] == 123 and body["staging_state_version"] == 7
+    assert body["strikes_enabled"] is True

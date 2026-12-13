@@ -423,13 +423,12 @@ def preview_meta(request: Request):
             status_code=503,
         )
     data = json.loads(identity.read_text(encoding="utf-8"))
+    # One upstream call: /staging/health already carries life_remaining and state_version.
+    # (/staging/stone also recomputes the full physical fingerprint after each strike.)
     health = _staging_json("/staging/health")
-    stone = _staging_json("/staging/stone") if health and health.get("ok") else None
     strikes_enabled = bool(health and health.get("ok") and health.get("production") is False)
     life_remaining = data.get("life_remaining")
-    if stone and "life_remaining" in stone:
-        life_remaining = stone["life_remaining"]
-    elif health and "life_remaining" in health:
+    if health and "life_remaining" in health:
         life_remaining = health["life_remaining"]
     return {
         "ok": True,
@@ -445,7 +444,7 @@ def preview_meta(request: Request):
         "triangle_count": data.get("triangle_count"),
         "staging_mode": health.get("mode") if health else None,
         "staging_durable": bool(health and health.get("postgres")),
-        "staging_state_version": (stone or health or {}).get("state_version"),
+        "staging_state_version": (health or {}).get("state_version"),
         "durable_reset_allowed": bool(health and health.get("durable_reset_allowed")),
         "reset_allowed": _reset_visible_to_page(request),
         "tools": (health or {}).get("tools") or [1, 100, 1000],

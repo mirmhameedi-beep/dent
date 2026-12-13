@@ -132,8 +132,11 @@ def _stone_memory() -> StoneState:
     return _state
 
 
-def _public_state_from_memory(st: StoneState) -> dict[str, Any]:
-    return {
+def _public_state_from_memory(st: StoneState, *, fingerprint: bool = True) -> dict[str, Any]:
+    """Public state. The physical fingerprint is a full 72^3 SHA-256 recompute after every
+    strike (about 0.7 s in pure Python, three quarters of a strike), so the hot path leaves it
+    out (`fingerprint=False`); GET /staging/stone still returns it, cached per version."""
+    body = {
         "state_version": st.state_version,
         "life_spent": st.life_spent,
         "life_remaining": st.life_remaining,
@@ -143,8 +146,10 @@ def _public_state_from_memory(st: StoneState) -> dict[str, Any]:
         "mass_dfix": st.mass_dfix,
         "occupied_count": st.occupied_count,
         "iso_count": st.iso_count,
-        "physical_fingerprint_sha256": st.physical_fingerprint(),
     }
+    if fingerprint:
+        body["physical_fingerprint_sha256"] = st.physical_fingerprint()
+    return body
 
 
 def _public_state_from_db_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -413,6 +418,25 @@ _BOOT_ID = uuid.uuid4().hex[:8]  # a restart is a new timeline for delta clients
 _delta_log = DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None
 
 
+_connectivity_cache: tuple[tuple[int, int], tuple[int, int]] | None = None
+
+
+def _connectivity_cached(st: StoneState) -> tuple[int, int]:
+    """Exact component counts, recomputed only when the state changed.
+
+    A full flood fill is about 1 s in pure Python and this is called under `_lock`, so an
+    uncached public route could keep strikes waiting. Callers hold `_lock` (memory mode).
+    """
+    global _connectivity_cache
+    key = (_density_gen, st.state_version)
+    hit = _connectivity_cache
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    counts = st.connectivity_counts()
+    _connectivity_cache = (key, counts)
+    return counts
+
+
 def _epoch(gen: int) -> str:
     """Identifies one continuous timeline (process boot + reset generation). Lower-case hex."""
     return f"{_BOOT_ID}{gen:x}"
@@ -552,7 +576,7 @@ def stone(
     with _lock:
         st = _stone_memory()
         body = _public_state_from_memory(st)
-        c_iso, c_nz = st.connectivity_counts()
+        c_iso, c_nz = _connectivity_cached(st)
         body["connectivity"] = {"c_iso": c_iso, "c_nz": c_nz}
         body["durable"] = False
         body["read_only_hint"] = False
@@ -683,7 +707,7 @@ def _apply_strike_memory(
             "base_state_version": prop.base_state_version,
             "next_state_version": prop.next_state_version if prop.ok else version_before,
             "cell_delta_count": len(prop.cell_deltas),
-            "after": _public_state_from_memory(st),
+            "after": _public_state_from_memory(st, fingerprint=False),
             "durable": False,
             "idempotent_replay": False,
         }

@@ -229,3 +229,40 @@ def test_strike_response_is_slim_and_still_carries_what_the_viewer_needs():
             assert key in body
         assert "cell_deltas_preview" not in body and "before" not in body
         assert body["after"]["state_version"] == body["next_state_version"] == 1
+
+def test_strike_does_not_recompute_the_fingerprint_but_stone_still_reports_it(monkeypatch):
+    """The full-fingerprint SHA-256 was three quarters of a strike's latency and only fed one
+    diagnostic field. Strikes skip it; GET /staging/stone computes it once per version."""
+    import physics.state as ps
+
+    api, _ = _client()
+    calls = {"fp": 0, "conn": 0}
+    real_fp = ps.compute_physical_fingerprint
+    monkeypatch.setattr(
+        ps, "compute_physical_fingerprint",
+        lambda *a, **k: (calls.__setitem__("fp", calls["fp"] + 1), real_fp(*a, **k))[1],
+    )
+    with TestClient(api.app) as client:
+        calls["fp"] = 0  # startup hashes the genesis asset once; only the strike path matters here
+        r = client.post("/staging/strike_aim", json={**AIM, "tool_k": 100})
+        assert r.status_code == 200 and r.json()["applied"] is True
+        assert "physical_fingerprint_sha256" not in r.json()["after"]
+        assert calls["fp"] == 0  # nothing hashed on the strike path
+
+        real_cc = api.StoneState.connectivity_counts
+        monkeypatch.setattr(
+            api.StoneState, "connectivity_counts",
+            lambda self: (calls.__setitem__("conn", calls["conn"] + 1), real_cc(self))[1],
+        )
+        first = client.get("/staging/stone").json()
+        again = client.get("/staging/stone").json()
+        assert first == again
+        assert first["physical_fingerprint_sha256"] == api._stone_memory().physical_fingerprint()
+        assert first["connectivity"] == {"c_iso": 1, "c_nz": 1}
+        assert calls["conn"] == 1  # the flood fill ran once for this version, not per request
+        # A new strike invalidates both.
+        client.post("/staging/strike_aim", json={**AIM, "u": 0.3, "tool_k": 100})
+        second = client.get("/staging/stone").json()
+        assert second["state_version"] == first["state_version"] + 1
+        assert second["physical_fingerprint_sha256"] != first["physical_fingerprint_sha256"]
+        assert calls["conn"] == 2
