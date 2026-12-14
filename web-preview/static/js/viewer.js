@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent1";
-import { DentField } from "./dents.js?v=dent2";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent3";
+import { DentField } from "./dents.js?v=dent11";
 import { StrikeFx } from "./strikefx.js?v=fx7";
 
 const canvas = document.getElementById("viewer");
@@ -794,6 +794,8 @@ async function main() {
     strikeFx,
     /** Testing: the density the viewer currently displays, and which server version it is. */
     density: () => ({ data: volumeData, version: densityVersion, epoch: densityEpoch }),
+    /** Testing: the display-only dent field (null with ?dents=0): genesis `g`, shown `display`, tint `dent`. */
+    dentField: () => dentField,
     /** Testing: number of frames rendered so far (to verify the idle cap). */
     frames: () => renderer.info.render.frame,
     /** Fire the feedback effects at a clicked surface point without striking (testing). */

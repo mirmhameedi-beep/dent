@@ -1,4 +1,4 @@
-// The visual dents are display-only, but they are what the player sees for every strike, so their
+﻿// The visual dents are display-only, but they are what the player sees for every strike, so their
 // behaviour is pinned here against the REAL frozen rock and the REAL carves of one Chisel, Hammer and
 // Drill strike (fixtures from web-preview/tools/make_dent_fixtures.py).
 import assert from "node:assert/strict";
@@ -28,12 +28,14 @@ function carved(name) {
 }
 
 function measure(field) {
+  // Cells the DENT opens (solid in the physics density, empty on screen); borderline cells the real carve flips itself do not count.
+  const base = field.cur || genesis;
   let removed = 0;
   let tinted = 0;
   const lo = [L, L, L];
   const hi = [-1, -1, -1];
   for (let i = 0; i < genesis.length; i += 1) {
-    if (genesis[i] >= ISO && field.display[i] < ISO) {
+    if (base[i] >= ISO && field.display[i] < ISO) {
       removed += 1;
       const c = [i % L, Math.floor(i / L) % L, Math.floor(i / (L * L))];
       for (let a = 0; a < 3; a += 1) {
@@ -49,6 +51,7 @@ function measure(field) {
 function rebuilt(cur) {
   const f = new DentField(genesis, L);
   f.rebuildAll(cur);
+  f.cur = cur;
   return f;
 }
 
@@ -67,37 +70,79 @@ test("an untouched rock shows exactly the physics density and no tint", () => {
   assert.ok(f.dent.every((v) => v === 0));
 });
 
-test("every tool leaves a visible dent, and bigger tools leave bigger ones", () => {
+test("every tool leaves a small visible hole, and bigger tools leave bigger ones", () => {
   const m = {};
   for (const name of ["chisel", "hammer", "drill"]) m[name] = measure(rebuilt(carved(name).cur));
-  // Visible: the single-tap Chisel must open real surface cells and tint a patch, not a sub-pixel scratch.
-  assert.ok(m.chisel.removed >= 8, `chisel removed ${m.chisel.removed}`);
+  // Visible but pin-sized: the single-tap Chisel opens a few surface cells and tints a patch.
+  assert.ok(m.chisel.removed >= 3, `chisel removed ${m.chisel.removed}`);
+  assert.ok(m.chisel.removed <= 12, `chisel removed ${m.chisel.removed}`);
   assert.ok(m.chisel.tinted >= 40, `chisel tinted ${m.chisel.tinted}`);
-  // Ordering by tool.
-  assert.ok(m.hammer.removed > m.chisel.removed * 5, JSON.stringify(m));
-  assert.ok(m.drill.removed > m.hammer.removed * 1.15, JSON.stringify(m));
+  // Ordering by tool, and every single strike stays small (the rock has ~81,000 solid cells).
+  assert.ok(m.hammer.removed >= m.chisel.removed * 1.5, JSON.stringify(m));
+  assert.ok(m.drill.removed > m.hammer.removed * 1.4, JSON.stringify(m));
   assert.ok(m.drill.tinted > m.hammer.tinted, JSON.stringify(m));
+  for (const name of ["chisel", "hammer", "drill"]) {
+    assert.ok(m[name].removed <= 60, `${name} opened ${m[name].removed} cells`);
+    for (const e of m[name].extent) assert.ok(e <= 8, `${name} extent ${m[name].extent}`);
+  }
 });
 
-test("damage is bounded: a dent can never eat the rock", () => {
+test("damage is bounded: any number of strikes on one spot stays a small crater", () => {
+  const base = measure(rebuilt(carved("drill").cur));
   for (const name of ["chisel", "hammer", "drill"]) {
-    const { cur } = carved(name);
-    const f = rebuilt(cur);
-    const m = measure(f);
-    assert.ok(m.removed <= 1600, `${name} removed ${m.removed}`);
-    for (const e of m.extent) assert.ok(e <= 24, `${name} extent ${m.extent}`);
-    for (let i = 0; i < genesis.length; i += 1) {
-      assert.ok(f.display[i] >= 0, "display never negative");
-      assert.ok(f.display[i] <= cur[i] + 1e-4, "display never adds material");
+    for (const times of [1, 30, 300, 3000]) {
+      // Repeated strikes pile their carve on the same cells (cumulative density loss).
+      const cur = new Float32Array(genesis);
+      const c = fixtures.carves[name];
+      c.indices.forEach((i, n) => {
+        cur[i] = Math.max(0, genesis[i] - times * (genesis[i] - c.values[n]));
+      });
+      const f = rebuilt(cur);
+      const m = measure(f);
+      assert.ok(m.removed <= 60, `${name} x${times} opened ${m.removed} cells (a single drill: ${base.removed})`);
+      for (const e of m.extent) assert.ok(e <= 8, `${name} x${times} extent ${m.extent}`);
+      for (let i = 0; i < genesis.length; i += 1) {
+        assert.ok(f.display[i] >= 0, "display never negative");
+        assert.ok(f.display[i] <= cur[i] + 1e-4, "display never adds material");
+      }
     }
   }
 });
 
+test("a Chisel next to a Hammer keeps its own hole", () => {
+  // The Hammer's carve has a wide, low tail; a nearby Chisel must still count as its own peak.
+  const cur = new Float32Array(genesis);
+  for (const [name, dx, dy, dz] of [["hammer", 0, 0, 0], ["chisel", -7, 5, 7]]) {
+    const c = fixtures.carves[name];
+    c.indices.forEach((i, n) => {
+      const x = (i % L) + dx;
+      const y = (Math.floor(i / L) % L) + dy;
+      const z = Math.floor(i / (L * L)) + dz;
+      const j = x + y * L + z * L * L;
+      cur[j] = Math.max(0, cur[j] - (genesis[i] - c.values[n]));
+    });
+  }
+  const f = rebuilt(cur);
+  let hammerSide = 0;
+  let chiselSide = 0;
+  for (let i = 0; i < genesis.length; i += 1) {
+    if (cur[i] >= ISO && f.display[i] < ISO) {
+      const x = i % L;
+      if (x >= 32) hammerSide += 1;
+      else chiselSide += 1;
+    }
+  }
+  assert.ok(hammerSide >= 6, `hammer hole ${hammerSide}`);
+  assert.ok(chiselSide >= 1, `chisel hole ${chiselSide}`);
+  let chiselCore = 0;
+  for (let i = 0; i < genesis.length; i += 1) if (f.dent[i] > 150 && i % L < 32) chiselCore += 1;
+  assert.ok(chiselCore >= 6, `chisel dark core ${chiselCore}`);
+});
 test("nothing changes away from the strike", () => {
   const { cur, indices } = carved("drill");
   const f = rebuilt(cur);
   // Everything farther than the reach of a dent from any carved cell is untouched.
-  const reach = DENT_PARAMS.rm + Math.ceil(DENT_PARAMS.r1) + 1;
+  const reach = Math.max(DENT_PARAMS.rm, DENT_PARAMS.rb) + Math.ceil(DENT_PARAMS.r1 * DENT_PARAMS.haloScale + DENT_PARAMS.haloAdd) + DENT_PARAMS.snapSteps + 1;
   const near = new Uint8Array(genesis.length);
   for (const idx of indices) {
     const x = idx % L;

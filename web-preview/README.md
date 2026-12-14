@@ -1,4 +1,4 @@
-# Dent — Physical Rock Web Preview
+﻿# Dent — Physical Rock Web Preview
 
 Isolated, read-only browser preview of the provisional Stage 1 physical rock.
 
@@ -116,10 +116,13 @@ a bounded bowl plus a paler "fresh stone" tint (`static/js/dents.js`, tint in `s
 - Derived only from `current - genesis`, so it is identical for every viewer, survives reloads and a
   restore-to-genesis clears it. Physics, the staging API, picking of strikes' physical result and
   `window.__dentPreview.density()` still use the true density; clicks pick against what is shown.
-- Strength is relative (a strong strike dominates its weaker neighbours), logarithmic in the carve
-  magnitude, and bounded (about 18 / 750 / 1100 surface cells opened for Chisel / Hammer / Drill on
-  the frozen rock), so dents can never eat the rock. With nothing struck the output is bit-identical to
-  the genesis density and the shader tint is a no-op.
+- One small crater per sharp carve peak (the strike point), sized by the carve's strength: about 4 / 8 / 24
+  surface cells opened for a single Chisel / Hammer / Drill (a pin-sized hole, a small pit, a modest crater)
+  on the frozen rock. Size and depth are capped (1, p1), so however many strikes pile up on one spot
+  the crater stays about 35 cells (the rock has ~81,000 solid cells); dents can never eat the rock. The hole
+  is drawn dark like a cavity with a pale chipped rim. With nothing struck the output is bit-identical to
+  the genesis density and the shader tint is a no-op. Limitation: a weak strike sitting on the flank of a
+  much stronger one (a Hammer within ~8 voxels of a Drill) is not a separate peak and gets no own hole.
 - `?dents=0` turns the whole thing off (the original, purely physical look).
 - Tuning lives in `DENT_PARAMS`. `backend/tests/web/dents.test.mjs` replays the real carves of one
   Chisel/Hammer/Drill strike (`tools/make_dent_fixtures.py` regenerates

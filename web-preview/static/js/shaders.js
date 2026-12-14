@@ -242,12 +242,17 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   } else {
     albedo = evalAlbedo(w, n, ao);
   }
-  // Freshly struck stone is paler and warmer than the weathered skin around it. Exactly a no-op
-  // where nothing was struck (f = 0) and when the viewer has no dent field (uHasDent = 0).
+  // Struck stone: a pale, warm chipped rim around a dark cavity. Exactly a no-op where nothing was
+  // struck (f = 0) and when the viewer has no dent field (uHasDent = 0).
+  //   f 0 .. 0.55  halo (rim)   fresh stone is paler and warmer than the weathered skin
+  //   f > 0.6      the hole     a cavity: dark, with its depth from the carved geometry itself
   if (uHasDent > 0.5) {
     float f = texture(uDent, worldToTex(w)).r;
-    vec3 fresh = clamp(albedo * 1.5 + vec3(0.075, 0.068, 0.056), 0.0, 1.0);
-    albedo = mix(albedo, fresh, f * 0.85);
+    float rim = smoothstep(0.0, 0.5, f) * (1.0 - smoothstep(0.62, 0.92, f));
+    float core = smoothstep(0.62, 0.8, f);
+    vec3 fresh = clamp(albedo * 1.55 + vec3(0.085, 0.078, 0.064), 0.0, 1.0);
+    albedo = mix(albedo, fresh, rim * 0.9);
+    albedo *= 1.0 - 0.78 * core;
   }
 
   vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));
