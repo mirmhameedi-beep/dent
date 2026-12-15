@@ -111,18 +111,21 @@ Visual appearance must be judged against
 tiny next to the 72³ voxel size (one Chisel strike removes about 1e-3 of the 0-240 density scale,
 far below a pixel), so on the true density a strike is invisible. For player feedback the viewer
 therefore shows, wherever the live density is below the frozen genesis (`/mesh/dent_density_f32.bin`),
-a bounded bowl plus a paler "fresh stone" tint (`static/js/dents.js`, tint in `shaders.js`):
+a tiny dark hole plus a paler "fresh stone" rim (`static/js/dents.js`, tint in `shaders.js`):
 
 - Derived only from `current - genesis`, so it is identical for every viewer, survives reloads and a
   restore-to-genesis clears it. Physics, the staging API, picking of strikes' physical result and
   `window.__dentPreview.density()` still use the true density; clicks pick against what is shown.
-- One small crater per sharp carve peak (the strike point), sized by the carve's strength: about 4 / 8 / 24
-  surface cells opened for a single Chisel / Hammer / Drill (a pin-sized hole, a small pit, a modest crater)
-  on the frozen rock. Size and depth are capped (1, p1), so however many strikes pile up on one spot
-  the crater stays about 35 cells (the rock has ~81,000 solid cells); dents can never eat the rock. The hole
-  is drawn dark like a cavity with a pale chipped rim. With nothing struck the output is bit-identical to
-  the genesis density and the shader tint is a no-op. Limitation: a weak strike sitting on the flank of a
-  much stronger one (a Hammer within ~8 voxels of a Drill) is not a separate peak and gets no own hole.
+- One tiny dark hole per strike, drawn on the stone surface at the strike point: about 0.2 / 0.27 / 0.55 of a
+  voxel in radius for a Chisel / Hammer / Drill (a dot, a needle tip, a pin), with a hair of pale chipped
+  stone round it. The 72^3 grid cannot hold features that small, so each cell stores one mark exactly (RGBA8:
+  position inside the cell + size) and the shader draws the dot analytically (sharp at any zoom). The
+  density is NOT carved: nothing opens in the geometry. The size is capped (d1), so however many strikes
+  pile up on one spot the hole stays a pin (about 0.65 of a voxel) and the rock is never eaten. Strike points
+  are the peaks of the carve after a high-pass (carve minus its local mean), one per ~5 voxels, so a small
+  strike on the flank of a big one still gets its own hole; a Chisel within ~5 voxels of a stronger
+  strike is merged into it. With nothing struck the output is bit-identical to the genesis density and the
+  shader change is a no-op.
 - `?dents=0` turns the whole thing off (the original, purely physical look).
 - Tuning lives in `DENT_PARAMS`. `backend/tests/web/dents.test.mjs` replays the real carves of one
   Chisel/Hammer/Drill strike (`tools/make_dent_fixtures.py` regenerates

@@ -4,47 +4,39 @@
 // Why: a real strike removes a vanishingly small amount of material (a Chisel moves the surface by
 // a few thousandths of a voxel), so the true dent is far below a pixel. Showing it as it is would
 // mean nothing visible ever happens. Instead the viewer finds where the real carve peaks (that is
-// the strike point), scores how strong it is, and draws ONE small crater there, plus a faint halo
-// of "fresh stone". Craters stay small: a Chisel makes a pin-sized hole, a Hammer a small pit, a
-// Drill a larger but still modest crater.
+// the strike point), scores how strong it is, and marks that spot on the stone: a tiny dark hole
+// (a needle-tip for a Chisel or Hammer, a pin for a Drill) with a hair of pale chipped stone round it.
 //
 //   carve   c(v)  = max(0, genesis(v) - current(v))        exact, zero where nothing was touched
 //   local   M(v)  = strongest carve within `rm` voxels
-//   a cell is a "source" only if it IS that local maximum (c == M, c >= floor): the strike point.
-//           (The real footprint of Hammer/Drill is wide and similar; drawing all of it made
-//           huge dents, so only the peak is used.)
-//   strength t    = clamp(log10(M / t0) / span, 0, 1)        Chisel ~0.05, Hammer ~0.3, Drill ~0.9
-//   each source stamps a crater of radius r(t) and depth p(t); stamps merge with max()
-//   shown density = current - 240 * crater                   (display only)
-//   dent texture  = how "freshly cut" a spot is (drives a lighter stone tint in the shader),
-//                   including a halo a little wider than the hole itself
+//   a cell is a "source" only if it IS that local maximum (c == M, c >= floor) and it stands out
+//           from the mean carve around it by `prom` (a wide neighbour's tail is not a strike point).
+//   strength t    = clamp(log10((c - bg) / t0) / span, 0, 1)   Chisel ~0.05, Hammer ~0.3, Drill ~0.9
+//   mark          = a point ON the stone surface (the source moved onto the genesis iso surface) and a
+//                   radius rd(t) in voxels: a fraction of a voxel, smaller than the grid can show by
+//                   itself. So the grid stores, per cell, the exact offset of the mark inside it and
+//                   the shader draws the dot analytically (see shaders.js): sharp at any size.
+//   The shown density is the exact density: nothing is carved away, the hole is only drawn.
 //
-// Damage is bounded on purpose: radius and depth are capped by r1 / p1 however many strikes pile
-// up on one spot, and merging stamps can never remove more than the craters themselves, so even
-// thousands of strikes scar the rock but do not dissolve it. The numbers below were tuned against
-// the real Chisel / Hammer / Drill carves of the frozen rock; if the rock asset or the physics
-// units ever change they need re-tuning (see tests/web/dents.test.mjs).
+// Damage is bounded on purpose: the radius is capped by rd1 however many strikes
+// pile up on one spot, so thousands of strikes scar the rock but do not dissolve it. The numbers below
+// were tuned against the real Chisel / Hammer / Drill carves of the frozen rock; if the rock asset or
+// the physics units ever change they need re-tuning (see tests/web/dents.test.mjs).
 
 export const DENT_PARAMS = Object.freeze({
   floor: 2e-5, // below this a change is float noise
   curve: 0.6, // size grows as t^curve (<1: the middle of the range is bigger than linear)
-  rm: 3, // a source must be the strongest carve within this many voxels: one crater per sharp peak
+  rm: 2, // a candidate must be the strongest high-passed carve within this many voxels ...
+  rs: 5, // ... and the strongest candidate within this many: one mark per strike
   rb: 3, // radius (voxels) of the background window the peak must stand out from
   prom: 1.3, // ... by this factor over the mean carve there (a wide neighbour's tail is not a peak)
   t0: 1e-3, // carve strength that maps to t = 0
   span: 1.6, // decades above t0 that map to t = 1
-  r0: 1.0, // crater radius (voxels) at t = 0 (a pin-sized hole) ...
-  r1: 2.9, // ... and at t = 1 (the cap, however hard or often it is struck)
-  p0: 1.0, // crater depth (fraction of full density removed) at t = 0 ...
-  p1: 1.0, // ... and at t = 1
-  solid: 240, // density of solid stone
-  snapIso: 120, // a crater centre outside the stone (genesis density below this) is moved up the ...
-  snapSteps: 4, // ... density gradient, one voxel per step, at most this many, onto the surface
-  freshLo: 0.02, // crater value where the fresh tint starts
-  freshHi: 0.12, // ... and where it is full (low: even a shallow pit gets a full dark core)
-  haloScale: 1.6, // tint-only halo radius = r * haloScale + haloAdd (voxels) ...
-  haloAdd: 0.5,
-  haloTint: 0.55, // ... at most this fresh-tint strength (0..1)
+  rd0: 0.14, // dark hole radius (voxels) at t = 0 (a Chisel: a dot)
+  rd1: 0.65, // ... and at t = 1 (the cap, however hard or often it is struck)
+  rdMax: 0.7, // radius that the stored size byte 255 stands for (must be >= rd1)
+  isoLevel: 120, // iso level of the stone surface (marks are moved onto it)
+  snapIters: 6, // marks move up to this many voxels (one per step) onto the surface
 });
 
 function clamp01(x) {
@@ -61,10 +53,12 @@ export class DentField {
     this.g = genesis;
     this.L = L;
     this.p = { ...DENT_PARAMS, ...params };
-    // furthest reach of any stamp from its source cell (stamp radius plus the snap onto the surface)
-    this.R1 = Math.ceil(this.p.r1 * this.p.haloScale + this.p.haloAdd) + this.p.snapSteps;
+    // furthest a mark can sit from the source cell that makes it (the snap onto the surface)
+    this.R1 = this.p.snapIters + 1;
     this.display = new Float32Array(L * L * L);
-    this.dent = new Uint8Array(L * L * L);
+    // RGBA8 per cell, read by the shader with exact fetches (no filtering). A = size code (0 = no mark,
+    // else 1..255 -> radius rd), RGB = where in the cell the mark sits (0.5 = the cell centre).
+    this.dent = new Uint8Array(L * L * L * 4);
   }
 
   /** Recompute everything from the exact current density. */
@@ -94,7 +88,7 @@ export class DentField {
       if (z < z0) z0 = z;
       if (z > z1) z1 = z;
     }
-    const m = Math.max(this.p.rm, this.p.rb) + this.R1; // a change moves M / the background, whose stamps then reach R1 further
+    const m = this.p.rb + this.p.rm + this.p.rs + this.R1; // a change moves the background, then E, then which cell is a peak
     this._region(
       current,
       Math.max(0, x0 - m), Math.min(L, x1 + 1 + m),
@@ -105,7 +99,7 @@ export class DentField {
 
   _region(cur, rx0, rx1, ry0, ry1, rz0, rz1) {
     const { L, g, p } = this;
-    const m = Math.max(p.rm, p.rb) + this.R1;
+    const m = p.rb + p.rm + p.rs + this.R1;
     // E: where carve values are needed (R grown by stamp reach + window); A: where sources live.
     const ex0 = Math.max(0, rx0 - m), ex1 = Math.min(L, rx1 + m);
     const ey0 = Math.max(0, ry0 - m), ey1 = Math.min(L, ry1 + m);
@@ -130,103 +124,145 @@ export class DentField {
 
     const bgCells = (2 * p.rb + 1) ** 3;
     const sx = rx1 - rx0, sy = ry1 - ry0, sz = rz1 - rz0;
-    const S = new Float32Array(sx * sy * sz); // crater value (carves the density)
-    const H = new Float32Array(sx * sy * sz); // halo value (tint only)
-    const sAt = (x, y, z) => (x - rx0) + (y - ry0) * sx + (z - rz0) * sx * sy;
+    const dent = this.dent;
+    // No marks from this region survive: they are all re-derived below.
+    for (let z = rz0; z < rz1; z += 1) {
+      for (let y = ry0; y < ry1; y += 1) {
+        const a = (rx0 + y * L + z * L * L) * 4;
+        dent.fill(0, a, a + sx * 4);
+      }
+    }
 
     if (any) {
-      // M = strongest carve within rm voxels (separable box max).
-      const M = this._boxMax(cc, nx, ny, nz, p.rm);
-      const B = this._boxSum(cc, nx, ny, nz, p.rb); // background: sum over (2rb+1)^3, zero outside
+      // E = how far a cell's carve stands above the mean carve around it (window rb): a high-pass, so a
+      // small strike sitting on the flank of a much stronger one still shows as its own peak.
+      const B = this._boxSum(cc, nx, ny, nz, p.rb); // sum over (2rb+1)^3, zero outside
+      const E = new Float32Array(cc.length);
+      for (let i = 0; i < cc.length; i += 1) {
+        const c = cc[i];
+        if (c < p.floor) continue;
+        const bg = B[i] / bgCells;
+        if (c >= p.prom * bg) E[i] = c - bg; // ... and it must clearly stand out of that mean
+      }
+      // Candidates: the local peaks of E (strongest within rm voxels) ...
+      const M1 = this._boxMax(E, nx, ny, nz, p.rm);
+      const Ec = new Float32Array(cc.length);
+      for (let i = 0; i < cc.length; i += 1) if (E[i] > 0 && E[i] === M1[i]) Ec[i] = E[i];
+      // ... and of those, the strongest within rs voxels is THE strike point (one mark per strike).
+      const M = this._boxMax(Ec, nx, ny, nz, p.rs);
       const ax0 = Math.max(0, rx0 - this.R1), ax1 = Math.min(L, rx1 + this.R1);
       const ay0 = Math.max(0, ry0 - this.R1), ay1 = Math.min(L, ry1 + this.R1);
       const az0 = Math.max(0, rz0 - this.R1), az1 = Math.min(L, rz1 + this.R1);
+      const pt = [0, 0, 0];
       for (let z = az0; z < az1; z += 1) {
         for (let y = ay0; y < ay1; y += 1) {
           for (let x = ax0; x < ax1; x += 1) {
             const o = at(x, y, z);
-            const c = cc[o];
-            if (c < p.floor) continue;
+            const c = Ec[o];
+            if (c <= 0) continue;
             const mx = M[o];
-            if (c < mx) continue; // only a sharp local carve peak digs
-            const bg = B[o] / bgCells; // mean carve around it
-            if (c < p.prom * bg) continue; // ... and it must stand clear of a broad neighbour's tail
-            const t = clamp01(Math.log10((c - bg) / p.t0) / p.span);
-            const tc = Math.pow(t, p.curve); // concave: a mid-strength Hammer is clearly bigger than a Chisel
-            const r = p.r0 + (p.r1 - p.r0) * tc;
-            const depth = p.p0 + (p.p1 - p.p0) * tc;
-            const rh = r * p.haloScale + p.haloAdd;
-            const ri = Math.ceil(rh);
-            const r2 = r * r;
-            const rh2 = rh * rh;
-            // The carve peak can sit a little outside the stone (density below the surface level):
-            // move the crater centre onto the surface so the hole always opens there.
-            let cx = x, cy = y, cz = z;
-            for (let k = 0; k < p.snapSteps; k += 1) {
-              const ix = Math.round(cx), iy = Math.round(cy), iz = Math.round(cz);
-              const gi0 = ix + iy * L + iz * L * L;
-              if (g[gi0] >= p.snapIso) break;
-              const gx = g[Math.min(L - 1, ix + 1) + iy * L + iz * L * L] - g[Math.max(0, ix - 1) + iy * L + iz * L * L];
-              const gy = g[ix + Math.min(L - 1, iy + 1) * L + iz * L * L] - g[ix + Math.max(0, iy - 1) * L + iz * L * L];
-              const gz = g[ix + iy * L + Math.min(L - 1, iz + 1) * L * L] - g[ix + iy * L + Math.max(0, iz - 1) * L * L];
-              const gn = Math.sqrt(gx * gx + gy * gy + gz * gz);
-              if (gn < 1e-3) break;
-              cx += gx / gn;
-              cy += gy / gn;
-              cz += gz / gn;
-            }
-            const bx0 = Math.max(rx0, Math.floor(cx - ri)), bx1 = Math.min(rx1 - 1, Math.ceil(cx + ri));
-            const by0 = Math.max(ry0, Math.floor(cy - ri)), by1 = Math.min(ry1 - 1, Math.ceil(cy + ri));
-            const bz0 = Math.max(rz0, Math.floor(cz - ri)), bz1 = Math.min(rz1 - 1, Math.ceil(cz + ri));
-            for (let zz = bz0; zz <= bz1; zz += 1) {
-              const dz = zz - cz;
-              for (let yy = by0; yy <= by1; yy += 1) {
-                const dy = yy - cy;
-                for (let xx = bx0; xx <= bx1; xx += 1) {
-                  const dx = xx - cx;
-                  const d2 = dx * dx + dy * dy + dz * dz;
-                  if (d2 >= rh2) continue;
-                  const si = sAt(xx, yy, zz);
-                  const hv = p.haloTint * (1 - d2 / rh2);
-                  if (hv > H[si]) H[si] = hv;
-                  if (d2 >= r2) continue;
-                  const v = depth * (1 - d2 / r2); // a bowl, smooth at the centre
-                  if (v > S[si]) S[si] = v;
+            if (c < mx) continue; // only a sharp local carve peak marks the stone
+            // Exactly equal neighbours (a plateau) are one peak: only the first in scan order marks.
+            let tie = false;
+            for (let zz = Math.max(ez0, z - p.rs); zz <= z && !tie; zz += 1) {
+              for (let yy = Math.max(ey0, y - p.rs); yy <= Math.min(ey1 - 1, y + p.rs) && !tie; yy += 1) {
+                for (let xx = Math.max(ex0, x - p.rs); xx <= Math.min(ex1 - 1, x + p.rs); xx += 1) {
+                  if (zz === z && (yy > y || (yy === y && xx >= x))) break;
+                  if (Ec[at(xx, yy, zz)] === c) { tie = true; break; }
                 }
               }
             }
+            if (tie) continue;
+            const t = clamp01(Math.log10(c / p.t0) / p.span);
+            const tc = Math.pow(t, p.curve); // concave: a mid-strength Hammer is clearly bigger than a Chisel
+            const rd = p.rd0 + (p.rd1 - p.rd0) * tc; // dark hole radius, voxels
+            // The carve peak can sit a little outside (or inside) the stone: put the mark ON the surface.
+            this._surfacePoint(x, y, z, pt);
+            const cx = pt[0], cy = pt[1], cz = pt[2];
+
+            // 1) the mark: stored in the cell that contains it, with the exact offset inside that cell
+            const ix = Math.round(cx), iy = Math.round(cy), iz = Math.round(cz);
+            if (ix >= rx0 && ix < rx1 && iy >= ry0 && iy < ry1 && iz >= rz0 && iz < rz1
+              && ix >= 0 && ix < L && iy >= 0 && iy < L && iz >= 0 && iz < L) {
+              const code = Math.max(1, Math.min(255, Math.round((255 * rd) / p.rdMax)));
+              const di = (ix + iy * L + iz * L * L) * 4;
+              if (code >= dent[di + 3]) {
+                dent[di] = Math.round((cx - ix + 0.5) * 255);
+                dent[di + 1] = Math.round((cy - iy + 0.5) * 255);
+                dent[di + 2] = Math.round((cz - iz + 0.5) * 255);
+                dent[di + 3] = code;
+              }
+            }
+
           }
         }
       }
     }
 
-    const solid = p.solid;
-    const span = p.freshHi - p.freshLo;
+    // The shown density is the exact density: the dots are drawn by the shader, the geometry is untouched.
     for (let z = rz0; z < rz1; z += 1) {
       for (let y = ry0; y < ry1; y += 1) {
-        let si = sAt(rx0, y, z);
-        let gi = rx0 + y * L + z * L * L;
-        for (let x = rx0; x < rx1; x += 1, si += 1, gi += 1) {
-          const s = S[si];
-          const h = H[si];
-          if (s <= 0) {
-            this.display[gi] = cur[gi];
-          } else {
-            const v = cur[gi] - solid * s;
-            this.display[gi] = v > 0 ? v : 0;
-          }
-          // One byte, read by the shader: 0 = untouched, up to haloTint = pale chipped rim,
-          // above 0.6 = the hole itself (drawn dark, like a cavity).
-          let f = h;
-          if (s > 0) {
-            const c = clamp01((s - p.freshLo) / span);
-            const core = c * c * (3 - 2 * c);
-            f = Math.max(f, 0.6 + 0.4 * core);
-          }
-          this.dent[gi] = Math.round(255 * f);
+        const gi = rx0 + y * L + z * L * L;
+        this.display.set(cur.subarray(gi, gi + sx), gi);
+      }
+    }
+  }
+  /** Trilinear genesis density at a continuous voxel position (cells outside the grid read as empty). */
+  _gAt(x, y, z) {
+    const { L, g } = this;
+    const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
+    const fx = x - x0, fy = y - y0, fz = z - z0;
+    let s = 0;
+    for (let k = 0; k < 2; k += 1) {
+      const zz = z0 + k;
+      if (zz < 0 || zz >= L) continue;
+      const wz = k ? fz : 1 - fz;
+      for (let j = 0; j < 2; j += 1) {
+        const yy = y0 + j;
+        if (yy < 0 || yy >= L) continue;
+        const wy = j ? fy : 1 - fy;
+        for (let i = 0; i < 2; i += 1) {
+          const xx = x0 + i;
+          if (xx < 0 || xx >= L) continue;
+          s += (i ? fx : 1 - fx) * wy * wz * g[xx + yy * L + zz * L * L];
         }
       }
     }
+    return s;
+  }
+
+  /**
+   * Move a point onto the genesis iso surface (Newton steps along the density gradient, at most one
+   * voxel each). Deterministic: depends on the frozen genesis only.
+   */
+  _surfacePoint(x, y, z, out) {
+    const { p } = this;
+    let cx = x, cy = y, cz = z;
+    for (let k = 0; k < p.snapIters; k += 1) {
+      const v = this._gAt(cx, cy, cz) - p.isoLevel;
+      if (Math.abs(v) < 0.5) break;
+      const h = 0.5;
+      const gx = this._gAt(cx + h, cy, cz) - this._gAt(cx - h, cy, cz);
+      const gy = this._gAt(cx, cy + h, cz) - this._gAt(cx, cy - h, cz);
+      const gz = this._gAt(cx, cy, cz + h) - this._gAt(cx, cy, cz - h);
+      const n2 = (gx * gx + gy * gy + gz * gz) / (2 * h * 2 * h); // |grad|^2 per voxel
+      if (n2 < 1e-6) break;
+      let sx = (-v * gx) / (2 * h) / n2;
+      let sy = (-v * gy) / (2 * h) / n2;
+      let sz = (-v * gz) / (2 * h) / n2;
+      const sl = Math.sqrt(sx * sx + sy * sy + sz * sz);
+      if (sl > 1) {
+        sx /= sl;
+        sy /= sl;
+        sz /= sl;
+      }
+      cx += sx;
+      cy += sy;
+      cz += sz;
+    }
+    out[0] = cx;
+    out[1] = cy;
+    out[2] = cz;
   }
 
   /** Separable box SUM with half-width r (cells outside the array count as zero). */

@@ -21,6 +21,7 @@ uniform sampler3D uColor;    // optional display-only baked colour (rock 2)
 uniform float uHasColor;     // 1.0 = use uColor as albedo
 uniform sampler3D uDent;      // display-only "fresh stone" tint of the struck dents (R8, 0..1)
 uniform float uHasDent;       // 1.0 = uDent is a real volume
+uniform float uDentRdMax;     // hole radius (voxels) that a stored size code of 255 stands for
 uniform float uColorGamma;   // sRGB-encoded colour -> albedo (2.2 = linearise)
 uniform float uColorGain;    // albedo multiplier for the baked-colour path
 uniform float uNormEps;       // normal sampling distance as a fraction of |span| (0.0018 = old)
@@ -242,17 +243,34 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   } else {
     albedo = evalAlbedo(w, n, ao);
   }
-  // Struck stone: a pale, warm chipped rim around a dark cavity. Exactly a no-op where nothing was
-  // struck (f = 0) and when the viewer has no dent field (uHasDent = 0).
-  //   f 0 .. 0.55  halo (rim)   fresh stone is paler and warmer than the weathered skin
-  //   f > 0.6      the hole     a cavity: dark, with its depth from the carved geometry itself
+  // Struck stone: a tiny dark hole with a hair of pale, warm chipped stone round it. Exactly a no-op
+  // where nothing was struck and when the viewer has no dent field (uHasDent = 0).
+  // The grid is far too coarse for needle-sized holes, so each cell stores ONE mark exactly: A = its
+  // radius code (0 = none), RGB = its position inside the cell. The dot is drawn analytically from the
+  // distance to the marks of the 3x3x3 cells around the point, so it is sharp at any size and zoom.
   if (uHasDent > 0.5) {
-    float f = texture(uDent, worldToTex(w)).r;
-    float rim = smoothstep(0.0, 0.5, f) * (1.0 - smoothstep(0.62, 0.92, f));
-    float core = smoothstep(0.62, 0.8, f);
+    vec3 dsz = vec3(textureSize(uDent, 0));
+    vec3 wt = worldToTex(w) * dsz;
+    ivec3 c0 = ivec3(floor(wt));
+    float dcore = 0.0;
+    float drim = 0.0;
+    for (int dz = -1; dz <= 1; dz++) {
+      for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -1; dx <= 1; dx++) {
+          ivec3 c = c0 + ivec3(dx, dy, dz);
+          if (c.x < 0 || c.y < 0 || c.z < 0 || c.x >= int(dsz.x) || c.y >= int(dsz.y) || c.z >= int(dsz.z)) continue;
+          vec4 mk = texelFetch(uDent, c, 0);
+          if (mk.a < 0.002) continue;
+          float rdm = mk.a * uDentRdMax;               // hole radius in voxels
+          float dd = length(wt - (vec3(c) + mk.rgb));   // distance to the mark in voxels
+          dcore = max(dcore, 1.0 - smoothstep(rdm * 0.65, rdm, dd));
+          drim = max(drim, 1.0 - smoothstep(rdm, rdm + 0.5 * rdm + 0.12, dd));
+        }
+      }
+    }
     vec3 fresh = clamp(albedo * 1.55 + vec3(0.085, 0.078, 0.064), 0.0, 1.0);
-    albedo = mix(albedo, fresh, rim * 0.9);
-    albedo *= 1.0 - 0.78 * core;
+    albedo = mix(albedo, fresh, 0.85 * drim * (1.0 - dcore));
+    albedo *= 1.0 - 0.88 * dcore;
   }
 
   vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));

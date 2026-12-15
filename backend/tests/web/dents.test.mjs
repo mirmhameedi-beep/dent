@@ -31,7 +31,6 @@ function measure(field) {
   // Cells the DENT opens (solid in the physics density, empty on screen); borderline cells the real carve flips itself do not count.
   const base = field.cur || genesis;
   let removed = 0;
-  let tinted = 0;
   const lo = [L, L, L];
   const hi = [-1, -1, -1];
   for (let i = 0; i < genesis.length; i += 1) {
@@ -43,9 +42,28 @@ function measure(field) {
         hi[a] = Math.max(hi[a], c[a]);
       }
     }
-    if (field.dent[i] > 8) tinted += 1;
   }
-  return { removed, tinted, extent: hi.map((h, a) => (removed ? h - lo[a] + 1 : 0)) };
+  return { removed, extent: hi.map((h, a) => (removed ? h - lo[a] + 1 : 0)) };
+}
+
+/** Every mark the shader would draw: voxel position (cell centres are integers) and hole radius in voxels. */
+function marks(field) {
+  const out = [];
+  const d = field.dent;
+  for (let i = 0; i < genesis.length; i += 1) {
+    const a = d[i * 4 + 3];
+    if (!a) continue;
+    const x = i % L;
+    const y = Math.floor(i / L) % L;
+    const z = Math.floor(i / (L * L));
+    out.push({
+      x: x + d[i * 4] / 255 - 0.5,
+      y: y + d[i * 4 + 1] / 255 - 0.5,
+      z: z + d[i * 4 + 2] / 255 - 0.5,
+      rd: (a / 255) * field.p.rdMax,
+    });
+  }
+  return out;
 }
 
 function rebuilt(cur) {
@@ -70,25 +88,27 @@ test("an untouched rock shows exactly the physics density and no tint", () => {
   assert.ok(f.dent.every((v) => v === 0));
 });
 
-test("every tool leaves a small visible hole, and bigger tools leave bigger ones", () => {
+test("every tool leaves a tiny mark, and bigger tools leave bigger ones", () => {
   const m = {};
-  for (const name of ["chisel", "hammer", "drill"]) m[name] = measure(rebuilt(carved(name).cur));
-  // Visible but pin-sized: the single-tap Chisel opens a few surface cells and tints a patch.
-  assert.ok(m.chisel.removed >= 3, `chisel removed ${m.chisel.removed}`);
-  assert.ok(m.chisel.removed <= 12, `chisel removed ${m.chisel.removed}`);
-  assert.ok(m.chisel.tinted >= 40, `chisel tinted ${m.chisel.tinted}`);
-  // Ordering by tool, and every single strike stays small (the rock has ~81,000 solid cells).
-  assert.ok(m.hammer.removed >= m.chisel.removed * 1.5, JSON.stringify(m));
-  assert.ok(m.drill.removed > m.hammer.removed * 1.4, JSON.stringify(m));
-  assert.ok(m.drill.tinted > m.hammer.tinted, JSON.stringify(m));
+  const pits = {};
   for (const name of ["chisel", "hammer", "drill"]) {
-    assert.ok(m[name].removed <= 60, `${name} opened ${m[name].removed} cells`);
-    for (const e of m[name].extent) assert.ok(e <= 8, `${name} extent ${m[name].extent}`);
+    const f = rebuilt(carved(name).cur);
+    const mk = marks(f);
+    assert.equal(mk.length, 1, `${name} marks ${JSON.stringify(mk)}`);
+    m[name] = mk[0];
+    pits[name] = measure(f);
+    // the mark sits on the stone surface (the genesis iso level), where the player sees the hole
+    assert.ok(Math.abs(f._gAt(mk[0].x, mk[0].y, mk[0].z) - ISO) < 8, `${name} off the surface`);
   }
+  // Needle-sized: a Chisel is a dot, a Hammer a needle tip, a Drill a pin. All under a voxel across.
+  assert.ok(m.chisel.rd >= 0.08 && m.chisel.rd <= 0.25, `chisel rd ${m.chisel.rd}`);
+  assert.ok(m.hammer.rd > m.chisel.rd * 1.2 && m.hammer.rd <= 0.4, `hammer rd ${m.hammer.rd}`);
+  assert.ok(m.drill.rd > m.hammer.rd * 1.4 && m.drill.rd <= 0.6, `drill rd ${m.drill.rd}`);
+  // Nothing is carved away: the shown density is exactly the physics density.
+  for (const name of ["chisel", "hammer", "drill"]) assert.equal(pits[name].removed, 0, name);
 });
 
-test("damage is bounded: any number of strikes on one spot stays a small crater", () => {
-  const base = measure(rebuilt(carved("drill").cur));
+test("damage is bounded: any number of strikes on one spot stays a tiny scar", () => {
   for (const name of ["chisel", "hammer", "drill"]) {
     for (const times of [1, 30, 300, 3000]) {
       // Repeated strikes pile their carve on the same cells (cumulative density loss).
@@ -98,9 +118,12 @@ test("damage is bounded: any number of strikes on one spot stays a small crater"
         cur[i] = Math.max(0, genesis[i] - times * (genesis[i] - c.values[n]));
       });
       const f = rebuilt(cur);
+      const mk = marks(f);
+      assert.ok(mk.length >= 1 && mk.length <= 6, `${name} x${times}: ${mk.length} marks`);
+      for (const k of mk) assert.ok(k.rd <= DENT_PARAMS.rd1 + 0.01, `${name} x${times}: rd ${k.rd}`);
       const m = measure(f);
-      assert.ok(m.removed <= 60, `${name} x${times} opened ${m.removed} cells (a single drill: ${base.removed})`);
-      for (const e of m.extent) assert.ok(e <= 8, `${name} x${times} extent ${m.extent}`);
+      assert.equal(m.removed, 0, `${name} x${times} opened ${m.removed} cells`);
+      for (const e of m.extent) assert.ok(e <= 6, `${name} x${times} extent ${m.extent}`);
       for (let i = 0; i < genesis.length; i += 1) {
         assert.ok(f.display[i] >= 0, "display never negative");
         assert.ok(f.display[i] <= cur[i] + 1e-4, "display never adds material");
@@ -109,7 +132,7 @@ test("damage is bounded: any number of strikes on one spot stays a small crater"
   }
 });
 
-test("a Chisel next to a Hammer keeps its own hole", () => {
+test("a Chisel next to a Hammer keeps its own mark", () => {
   // The Hammer's carve has a wide, low tail; a nearby Chisel must still count as its own peak.
   const cur = new Float32Array(genesis);
   for (const [name, dx, dy, dz] of [["hammer", 0, 0, 0], ["chisel", -7, 5, 7]]) {
@@ -122,27 +145,36 @@ test("a Chisel next to a Hammer keeps its own hole", () => {
       cur[j] = Math.max(0, cur[j] - (genesis[i] - c.values[n]));
     });
   }
-  const f = rebuilt(cur);
-  let hammerSide = 0;
-  let chiselSide = 0;
-  for (let i = 0; i < genesis.length; i += 1) {
-    if (cur[i] >= ISO && f.display[i] < ISO) {
-      const x = i % L;
-      if (x >= 32) hammerSide += 1;
-      else chiselSide += 1;
-    }
+  const mk = marks(rebuilt(cur));
+  assert.equal(mk.length, 2, JSON.stringify(mk));
+  const [a, b] = mk.sort((p, q) => p.x - q.x);
+  assert.ok(a.x < 32 && b.x >= 32, JSON.stringify(mk));
+  assert.ok(a.rd < b.rd, "the chisel mark is the smaller one");
+});
+
+test("a Hammer on the flank of a Drill keeps its own mark", () => {
+  // Real play: a Hammer lands 8-10 voxels from an earlier Drill, on the slope of the Drill's wide carve.
+  const cur = new Float32Array(genesis);
+  for (const [name, dx, dy, dz] of [["drill", 0, 0, 0], ["hammer", -8, 4, 7]]) {
+    const c = fixtures.carves[name];
+    c.indices.forEach((i, n) => {
+      const x = (i % L) + dx;
+      const y = (Math.floor(i / L) % L) + dy;
+      const z = Math.floor(i / (L * L)) + dz;
+      const j = x + y * L + z * L * L;
+      cur[j] = Math.max(0, cur[j] - (genesis[i] - c.values[n]));
+    });
   }
-  assert.ok(hammerSide >= 6, `hammer hole ${hammerSide}`);
-  assert.ok(chiselSide >= 1, `chisel hole ${chiselSide}`);
-  let chiselCore = 0;
-  for (let i = 0; i < genesis.length; i += 1) if (f.dent[i] > 150 && i % L < 32) chiselCore += 1;
-  assert.ok(chiselCore >= 6, `chisel dark core ${chiselCore}`);
+  const mk = marks(rebuilt(cur));
+  assert.equal(mk.length, 2, JSON.stringify(mk));
+  const sizes = mk.map((k) => k.rd).sort((a, b) => a - b);
+  assert.ok(sizes[0] < sizes[1], `sizes ${sizes}`);
 });
 test("nothing changes away from the strike", () => {
   const { cur, indices } = carved("drill");
   const f = rebuilt(cur);
   // Everything farther than the reach of a dent from any carved cell is untouched.
-  const reach = Math.max(DENT_PARAMS.rm, DENT_PARAMS.rb) + Math.ceil(DENT_PARAMS.r1 * DENT_PARAMS.haloScale + DENT_PARAMS.haloAdd) + DENT_PARAMS.snapSteps + 1;
+  const reach = Math.max(DENT_PARAMS.rm, DENT_PARAMS.rb) + DENT_PARAMS.snapIters + 1;
   const near = new Uint8Array(genesis.length);
   for (const idx of indices) {
     const x = idx % L;
@@ -162,7 +194,7 @@ test("nothing changes away from the strike", () => {
   for (let i = 0; i < genesis.length; i += 1) {
     if (!near[i]) {
       assert.equal(f.display[i], genesis[i]);
-      assert.equal(f.dent[i], 0);
+      assert.equal(f.dent.subarray(i * 4, i * 4 + 4).every((v) => v === 0), true);
     }
   }
 });
@@ -180,7 +212,7 @@ test("incremental updates equal a full rebuild (live polling path)", () => {
     field.updateCells(cur, idx);
     const full = rebuilt(cur);
     assert.deepEqual(field.display, full.display, `${name}: display`);
-    assert.deepEqual(field.dent, full.dent, `${name}: tint`);
+    assert.deepEqual(field.dent, full.dent, `${name}: marks`);
   }
 });
 
@@ -194,7 +226,7 @@ test("restoring genesis removes every dent", () => {
     cur[i] = c.values[n];
   });
   field.updateCells(cur, idx);
-  assert.ok(measure(field).removed > 0);
+  assert.ok(marks(field).length > 0);
   idx.forEach((i) => {
     cur[i] = genesis[i];
   });
@@ -205,7 +237,7 @@ test("restoring genesis removes every dent", () => {
 
 test("a reset applied as a whole-volume rebuild also clears the dents", () => {
   const field = rebuilt(carved("hammer").cur);
-  assert.ok(measure(field).removed > 0);
+  assert.ok(marks(field).length > 0);
   field.rebuildAll(new Float32Array(genesis));
   assert.deepEqual(field.display, genesis);
   assert.ok(field.dent.every((v) => v === 0));

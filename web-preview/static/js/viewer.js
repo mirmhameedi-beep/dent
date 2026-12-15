@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent3";
-import { DentField } from "./dents.js?v=dent11";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent4";
+import { DentField } from "./dents.js?v=dent16";
 import { StrikeFx } from "./strikefx.js?v=fx7";
 
 const canvas = document.getElementById("viewer");
@@ -712,15 +712,16 @@ async function main() {
   dummyColor.type = THREE.UnsignedByteType;
   dummyColor.needsUpdate = true;
 
-  // Fresh-stone tint of the dents (R8). A 1^3 dummy when there is no dent field, so the shader
-  // always has a valid sampler and uHasDent=0 leaves the approved look untouched.
+  // Strike marks (RGBA8, one exact fetch per cell, never filtered: see dents.js / shaders.js). A 1^3
+  // dummy when there is no dent field, so the shader always has a valid sampler and uHasDent=0
+  // leaves the approved look untouched.
   dentTexture = dentField
     ? new THREE.Data3DTexture(dentField.dent, L, L, L)
-    : new THREE.Data3DTexture(new Uint8Array([0]), 1, 1, 1);
-  dentTexture.format = THREE.RedFormat;
+    : new THREE.Data3DTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, 1);
+  dentTexture.format = THREE.RGBAFormat;
   dentTexture.type = THREE.UnsignedByteType;
-  dentTexture.minFilter = THREE.LinearFilter;
-  dentTexture.magFilter = THREE.LinearFilter;
+  dentTexture.minFilter = THREE.NearestFilter;
+  dentTexture.magFilter = THREE.NearestFilter;
   dentTexture.unpackAlignment = 1;
   dentTexture.needsUpdate = true;
 
@@ -729,6 +730,7 @@ async function main() {
   uniforms = {
     uDent: { value: dentTexture },
     uHasDent: { value: dentField ? 1.0 : 0.0 },
+    uDentRdMax: { value: dentField ? dentField.p.rdMax : 1.0 },
     uColor: { value: colorTex || dummyColor },
     uHasColor: { value: colorTex ? 1.0 : 0.0 },
     uDetail: { value: detailTex || dummyDetail },
@@ -796,6 +798,14 @@ async function main() {
     density: () => ({ data: volumeData, version: densityVersion, epoch: densityEpoch }),
     /** Testing: the display-only dent field (null with ?dents=0): genesis `g`, shown `display`, tint `dent`. */
     dentField: () => dentField,
+    /** Testing: change dent tuning on the fly (e.g. { rd1: 0.4 }) and redraw. */
+    retuneDents: (over) => {
+      if (!dentField) return false;
+      Object.assign(dentField.p, over);
+      uniforms.uDentRdMax.value = dentField.p.rdMax;
+      pushDensity(null);
+      return true;
+    },
     /** Testing: number of frames rendered so far (to verify the idle cap). */
     frames: () => renderer.info.render.frame,
     /** Fire the feedback effects at a clicked surface point without striking (testing). */
