@@ -258,12 +258,13 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
       float rdm = mk.a;
       if (rdm < 1e-4) continue;
       float dd = length(wt - mk.xyz);
-      dcore = max(dcore, 1.0 - smoothstep(rdm * 0.65, rdm, dd));
-      drim = max(drim, 1.0 - smoothstep(rdm, rdm + 0.5 * rdm + 0.12, dd));
+      // Soft cavity + thin chipped rim (stone, not an ink blot).
+      dcore = max(dcore, 1.0 - smoothstep(rdm * 0.5, rdm * 1.05, dd));
+      drim = max(drim, 1.0 - smoothstep(rdm * 0.8, rdm + 0.32 * rdm + 0.07, dd));
     }
-    vec3 fresh = clamp(albedo * 1.55 + vec3(0.085, 0.078, 0.064), 0.0, 1.0);
-    albedo = mix(albedo, fresh, 0.85 * drim * (1.0 - dcore));
-    albedo *= 1.0 - 0.88 * dcore;
+    vec3 fresh = clamp(albedo * 1.28 + vec3(0.05, 0.045, 0.036), 0.0, 1.0);
+    albedo = mix(albedo, fresh, 0.52 * drim * (1.0 - dcore));
+    albedo *= 1.0 - 0.55 * dcore;
   }
 
   vec3 keyDir = normalize(vec3(-0.62, 0.72, 0.31));

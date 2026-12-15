@@ -13,16 +13,17 @@
 // ring any more. Sizes and speeds are authored in screen pixels at the zoom the strike happened at
 // (converted to world units on spawn), so a strike always reads clearly and scales if you zoom.
 
-const CHIP_COUNT = { 1: 12, 100: 24, 1000: 38 };
-const CHIP_SIZE = { 1: [4.5, 8.5], 100: [6.0, 13.0], 1000: [7.0, 16.0] }; // px, min..max
-const CHIP_SPEED = { 1: [150, 360], 100: [190, 470], 1000: [230, 580] }; // px / s
-const DUST_COUNT = { 1: 4, 100: 8, 1000: 13 };
-const DUST_SIZE = { 1: [7, 15], 100: [10, 24], 1000: [13, 32] }; // px radius at end of life
-const GRIT_COUNT = { 1: 10, 100: 22, 1000: 34 };
-const SPARK_COUNT = { 1: 0, 100: 3, 1000: 5 };
+// Sized for pinholes: a Chisel is a tiny fleck burst; Drill is bigger but still modest.
+const CHIP_COUNT = { 1: 6, 100: 12, 1000: 18 };
+const CHIP_SIZE = { 1: [2.4, 5.0], 100: [3.4, 7.2], 1000: [4.2, 9.0] }; // px, min..max
+const CHIP_SPEED = { 1: [110, 250], 100: [140, 320], 1000: [165, 390] }; // px / s
+const DUST_COUNT = { 1: 2, 100: 4, 1000: 7 };
+const DUST_SIZE = { 1: [4, 9], 100: [6, 13], 1000: [8, 17] }; // px radius at end of life
+const GRIT_COUNT = { 1: 5, 100: 11, 1000: 17 };
+const SPARK_COUNT = { 1: 0, 100: 2, 1000: 4 };
 const REJECT_LIFE = 1.4;
-const GRAVITY_PX = 430; // px / s^2 pulling chips down the screen's world-down direction
-const TOOL_SCALE = { 1: 1.0, 100: 1.6, 1000: 2.4 };
+const GRAVITY_PX = 400; // px / s^2 pulling chips down the screen's world-down direction
+const TOOL_SCALE = { 1: 0.75, 100: 1.15, 1000: 1.65 };
 
 function scaleFor(map, k) {
   if (map[k] != null) return map[k];
@@ -126,7 +127,7 @@ export class StrikeFx {
         pos: spawn.clone().addScaledVector(t1, rand(-0.5, 0.5) * size).addScaledVector(t2, rand(-0.5, 0.5) * size),
         vel: spread().multiplyScalar(speed),
         age: 0,
-        ttl: rand(0.8, 1.35),
+        ttl: rand(0.55, 0.95),
         size,
         shard: makeShard(),
         rot: Math.random() * Math.PI * 2,

@@ -92,7 +92,8 @@ export class DentField {
     const x = ((point[0] - origin[0]) / span[0]) * L - 0.5;
     const y = ((point[1] - origin[1]) / span[1]) * L - 0.5;
     const z = ((point[2] - origin[2]) / span[2]) * L - 0.5;
-    const t = toolK >= 1000 ? 0.92 : toolK >= 100 ? 0.35 : 0.1;
+    // Clear ladder at a glance: Chisel speck, Hammer tip, Drill pin.
+    const t = toolK >= 1000 ? 0.95 : toolK >= 100 ? 0.42 : 0.08;
     const tc = Math.pow(t, this.p.curve);
     const rd = this.p.rd0 + (this.p.rd1 - this.p.rd0) * tc;
     const str = toolK >= 1000 ? 1e-1 : toolK >= 100 ? 1e-2 : 1e-3;
@@ -183,7 +184,8 @@ export class DentField {
       const o = this.marks[i];
       const dx = o.x - m.x, dy = o.y - m.y, dz = o.z - m.z;
       if (dx * dx + dy * dy + dz * dz <= same2) {
-        if (m.rd > o.rd) o.rd = m.rd;
+        // Same spot: grow a little toward the new size (not a sudden jump to full tool size).
+        if (m.rd > o.rd) o.rd = Math.min(this.p.rd1, o.rd + (m.rd - o.rd) * 0.4);
         if (m.str > o.str) o.str = m.str;
         return false;
       }
