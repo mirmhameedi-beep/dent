@@ -120,13 +120,12 @@ a tiny dark hole plus a paler "fresh stone" rim (`static/js/dents.js`, tint in `
   voxel in radius for a Chisel / Hammer / Drill (a dot, a needle tip, a pin), with a hair of pale chipped
   stone round it. The 72^3 grid cannot hold features that small, so each cell stores one mark exactly (RGBA8:
   position inside the cell + size) and the shader draws the dot analytically (sharp at any zoom). The
-  density is NOT carved: nothing opens in the geometry. The size is capped (
-d1), so however many strikes
+  density is NOT carved: nothing opens in the geometry. The size is capped (`rd1`), so however many strikes
   pile up on one spot the hole stays a pin (about 0.65 of a voxel) and the rock is never eaten. Strike points
-  are the peaks of the carve after a high-pass (carve minus its local mean), one per ~5 voxels, so a small
-  strike on the flank of a big one still gets its own hole; a Chisel within ~5 voxels of a stronger
-  strike is merged into it. With nothing struck the output is bit-identical to the genesis density and the
-  shader change is a no-op.
+  are the peaks of the carve after a high-pass (carve minus its local mean), one per ~2 voxels, so a small
+  strike on the flank of a big one still gets its own hole; only hits within about 2 voxels of each
+  other (the same spot) merge into one mark. With nothing struck the output is bit-identical to the genesis
+  density and the shader change is a no-op.
 - `?dents=0` turns the whole thing off (the original, purely physical look).
 - Tuning lives in `DENT_PARAMS`. `backend/tests/web/dents.test.mjs` replays the real carves of one
   Chisel/Hammer/Drill strike (`tools/make_dent_fixtures.py` regenerates
