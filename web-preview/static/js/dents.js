@@ -4,7 +4,7 @@
 // Why: a real strike removes a vanishingly small amount of material (a Chisel moves the surface by
 // a few thousandths of a voxel), so the true dent is far below a pixel. Showing it as it is would
 // mean nothing visible ever happens. Instead the viewer finds where the real carve peaks (that is
-// the strike point), scores how strong it is, and marks that spot on the stone: a tiny dark hole
+// the strike point), scores how strong it is, and marks that spot on the stone (and keeps earlier marks: a later Hammer must not erase a Chisel): a tiny dark hole
 // (a needle-tip for a Chisel or Hammer, a pin for a Drill) with a hair of pale chipped stone round it.
 //
 //   carve   c(v)  = max(0, genesis(v) - current(v))        exact, zero where nothing was touched
@@ -28,6 +28,7 @@ export const DENT_PARAMS = Object.freeze({
   curve: 0.6, // size grows as t^curve (<1: the middle of the range is bigger than linear)
   rm: 2, // a candidate must be the strongest high-passed carve within this many voxels ...
   rs: 2, // ... and the strongest candidate within this many (small: nearby strikes each keep a hole)
+  mergeSep: 3.0, // marks closer than this (voxels) are the same spot: keep the stronger
   rb: 3, // radius (voxels) of the background window the peak must stand out from
   prom: 1.3, // ... by this factor over the mean carve there (a wide neighbour's tail is not a peak)
   t0: 1e-3, // carve strength that maps to t = 0
@@ -59,15 +60,21 @@ export class DentField {
     // RGBA8 per cell, read by the shader with exact fetches (no filtering). A = size code (0 = no mark,
     // else 1..255 -> radius rd), RGB = where in the cell the mark sits (0.5 = the cell centre).
     this.dent = new Uint8Array(L * L * L * 4);
+    // Persistent marks: a new strike ADDS a hole. Re-deriving only from density would let a later
+    // Hammer/Drill erase earlier Chisel holes on the same face (their carves overlap). Cleared only
+    // by rebuildAll (genesis restore / full reload).
+    /** @type {{ x: number, y: number, z: number, rd: number, str: number }[]} */
+    this.marks = [];
   }
 
-  /** Recompute everything from the exact current density. */
+  /** Recompute everything from the exact current density (clears and re-detects every mark). */
   rebuildAll(current) {
-    const L = this.L;
-    this._region(current, 0, L, 0, L, 0, L);
+    this.marks = [];
+    this._detectIntoMarks(current, 0, this.L, 0, this.L, 0, this.L);
+    this._rasterize(current);
   }
 
-  /** Recompute only what a set of changed cells can influence. `indices` are texture indices. */
+  /** Recompute only what a set of changed cells can influence. Existing marks are kept. */
   updateCells(current, indices) {
     const L = this.L;
     if (!indices.length) return;
@@ -88,19 +95,42 @@ export class DentField {
       if (z < z0) z0 = z;
       if (z > z1) z1 = z;
     }
-    const m = this.p.rb + this.p.rm + this.p.rs + this.R1; // a change moves the background, then E, then which cell is a peak
-    this._region(
+    const m = this.p.rb + this.p.rm + this.p.rs + this.R1;
+    this._detectIntoMarks(
       current,
       Math.max(0, x0 - m), Math.min(L, x1 + 1 + m),
       Math.max(0, y0 - m), Math.min(L, y1 + 1 + m),
       Math.max(0, z0 - m), Math.min(L, z1 + 1 + m),
     );
+    this._rasterize(current);
   }
 
-  _region(cur, rx0, rx1, ry0, ry1, rz0, rz1) {
+  /**
+   * Stamp a mark at a world-space surface hit (the cursor point). Tool life k picks the size so the
+   * hole always appears where the player aimed, even when density peaks are ambiguous.
+   * @param {number[]} point world [x,y,z]
+   * @param {number[]} origin volume origin
+   * @param {number[]} span volume span
+   * @param {number} toolK 1 | 100 | 1000
+   */
+  addMarkAtWorld(point, origin, span, toolK) {
+    const L = this.L;
+    const x = ((point[0] - origin[0]) / span[0]) * L - 0.5;
+    const y = ((point[1] - origin[1]) / span[1]) * L - 0.5;
+    const z = ((point[2] - origin[2]) / span[2]) * L - 0.5;
+    const t = toolK >= 1000 ? 0.92 : toolK >= 100 ? 0.35 : 0.1;
+    const tc = Math.pow(t, this.p.curve);
+    const rd = this.p.rd0 + (this.p.rd1 - this.p.rd0) * tc;
+    const str = toolK >= 1000 ? 1e-1 : toolK >= 100 ? 1e-2 : 1e-3;
+    this._mergeMark({ x, y, z, rd, str });
+    // display is already the live density; only the mark texture changes
+    this._rasterizeMarksOnly();
+  }
+
+  /** Find carve peaks in a region and merge them into this.marks (never deletes existing marks). */
+  _detectIntoMarks(cur, rx0, rx1, ry0, ry1, rz0, rz1) {
     const { L, g, p } = this;
     const m = p.rb + p.rm + p.rs + this.R1;
-    // E: where carve values are needed (R grown by stamp reach + window); A: where sources live.
     const ex0 = Math.max(0, rx0 - m), ex1 = Math.min(L, rx1 + m);
     const ey0 = Math.max(0, ry0 - m), ey1 = Math.min(L, ry1 + m);
     const ez0 = Math.max(0, rz0 - m), ez1 = Math.min(L, rz1 + m);
@@ -121,92 +151,89 @@ export class DentField {
         }
       }
     }
+    if (!any) return;
 
     const bgCells = (2 * p.rb + 1) ** 3;
-    const sx = rx1 - rx0, sy = ry1 - ry0, sz = rz1 - rz0;
-    const dent = this.dent;
-    // No marks from this region survive: they are all re-derived below.
-    for (let z = rz0; z < rz1; z += 1) {
-      for (let y = ry0; y < ry1; y += 1) {
-        const a = (rx0 + y * L + z * L * L) * 4;
-        dent.fill(0, a, a + sx * 4);
-      }
+    const B = this._boxSum(cc, nx, ny, nz, p.rb);
+    const E = new Float32Array(cc.length);
+    for (let i = 0; i < cc.length; i += 1) {
+      const c = cc[i];
+      if (c < p.floor) continue;
+      const bg = B[i] / bgCells;
+      if (c >= p.prom * bg) E[i] = c - bg;
     }
-
-    if (any) {
-      // E = how far a cell's carve stands above the mean carve around it (window rb): a high-pass, so a
-      // small strike sitting on the flank of a much stronger one still shows as its own peak.
-      const B = this._boxSum(cc, nx, ny, nz, p.rb); // sum over (2rb+1)^3, zero outside
-      const E = new Float32Array(cc.length);
-      for (let i = 0; i < cc.length; i += 1) {
-        const c = cc[i];
-        if (c < p.floor) continue;
-        const bg = B[i] / bgCells;
-        if (c >= p.prom * bg) E[i] = c - bg; // ... and it must clearly stand out of that mean
-      }
-      // Candidates: the local peaks of E (strongest within rm voxels) ...
-      const M1 = this._boxMax(E, nx, ny, nz, p.rm);
-      const Ec = new Float32Array(cc.length);
-      for (let i = 0; i < cc.length; i += 1) if (E[i] > 0 && E[i] === M1[i]) Ec[i] = E[i];
-      // ... and of those, the strongest within rs voxels is THE strike point (one mark per strike).
-      const M = this._boxMax(Ec, nx, ny, nz, p.rs);
-      const ax0 = Math.max(0, rx0 - this.R1), ax1 = Math.min(L, rx1 + this.R1);
-      const ay0 = Math.max(0, ry0 - this.R1), ay1 = Math.min(L, ry1 + this.R1);
-      const az0 = Math.max(0, rz0 - this.R1), az1 = Math.min(L, rz1 + this.R1);
-      const pt = [0, 0, 0];
-      for (let z = az0; z < az1; z += 1) {
-        for (let y = ay0; y < ay1; y += 1) {
-          for (let x = ax0; x < ax1; x += 1) {
-            const o = at(x, y, z);
-            const c = Ec[o];
-            if (c <= 0) continue;
-            const mx = M[o];
-            if (c < mx) continue; // only a sharp local carve peak marks the stone
-            // Exactly equal neighbours (a plateau) are one peak: only the first in scan order marks.
-            let tie = false;
-            for (let zz = Math.max(ez0, z - p.rs); zz <= z && !tie; zz += 1) {
-              for (let yy = Math.max(ey0, y - p.rs); yy <= Math.min(ey1 - 1, y + p.rs) && !tie; yy += 1) {
-                for (let xx = Math.max(ex0, x - p.rs); xx <= Math.min(ex1 - 1, x + p.rs); xx += 1) {
-                  if (zz === z && (yy > y || (yy === y && xx >= x))) break;
-                  if (Ec[at(xx, yy, zz)] === c) { tie = true; break; }
-                }
+    const M1 = this._boxMax(E, nx, ny, nz, p.rm);
+    const Ec = new Float32Array(cc.length);
+    for (let i = 0; i < cc.length; i += 1) if (E[i] > 0 && E[i] === M1[i]) Ec[i] = E[i];
+    const M = this._boxMax(Ec, nx, ny, nz, p.rs);
+    const pt = [0, 0, 0];
+    const ax0 = Math.max(ex0, rx0 - this.R1), ax1 = Math.min(ex1, rx1 + this.R1);
+    const ay0 = Math.max(ey0, ry0 - this.R1), ay1 = Math.min(ey1, ry1 + this.R1);
+    const az0 = Math.max(ez0, rz0 - this.R1), az1 = Math.min(ez1, rz1 + this.R1);
+    for (let z = az0; z < az1; z += 1) {
+      for (let y = ay0; y < ay1; y += 1) {
+        for (let x = ax0; x < ax1; x += 1) {
+          const o = at(x, y, z);
+          const c = Ec[o];
+          if (c <= 0) continue;
+          if (c < M[o]) continue;
+          let tie = false;
+          for (let zz = Math.max(ez0, z - p.rs); zz <= z && !tie; zz += 1) {
+            for (let yy = Math.max(ey0, y - p.rs); yy <= Math.min(ey1 - 1, y + p.rs) && !tie; yy += 1) {
+              for (let xx = Math.max(ex0, x - p.rs); xx <= Math.min(ex1 - 1, x + p.rs); xx += 1) {
+                if (zz === z && (yy > y || (yy === y && xx >= x))) break;
+                if (Ec[at(xx, yy, zz)] === c) { tie = true; break; }
               }
             }
-            if (tie) continue;
-            const t = clamp01(Math.log10(c / p.t0) / p.span);
-            const tc = Math.pow(t, p.curve); // concave: a mid-strength Hammer is clearly bigger than a Chisel
-            const rd = p.rd0 + (p.rd1 - p.rd0) * tc; // dark hole radius, voxels
-            // The carve peak can sit a little outside (or inside) the stone: put the mark ON the surface.
-            this._surfacePoint(x, y, z, pt);
-            const cx = pt[0], cy = pt[1], cz = pt[2];
-
-            // 1) the mark: stored in the cell that contains it, with the exact offset inside that cell
-            const ix = Math.round(cx), iy = Math.round(cy), iz = Math.round(cz);
-            if (ix >= rx0 && ix < rx1 && iy >= ry0 && iy < ry1 && iz >= rz0 && iz < rz1
-              && ix >= 0 && ix < L && iy >= 0 && iy < L && iz >= 0 && iz < L) {
-              const code = Math.max(1, Math.min(255, Math.round((255 * rd) / p.rdMax)));
-              const di = (ix + iy * L + iz * L * L) * 4;
-              if (code >= dent[di + 3]) {
-                dent[di] = Math.round((cx - ix + 0.5) * 255);
-                dent[di + 1] = Math.round((cy - iy + 0.5) * 255);
-                dent[di + 2] = Math.round((cz - iz + 0.5) * 255);
-                dent[di + 3] = code;
-              }
-            }
-
           }
+          if (tie) continue;
+          const t = clamp01(Math.log10(c / p.t0) / p.span);
+          const tc = Math.pow(t, p.curve);
+          const rd = p.rd0 + (p.rd1 - p.rd0) * tc;
+          this._surfacePoint(x, y, z, pt);
+          this._mergeMark({ x: pt[0], y: pt[1], z: pt[2], rd, str: c });
         }
       }
     }
+  }
 
-    // The shown density is the exact density: the dots are drawn by the shader, the geometry is untouched.
-    for (let z = rz0; z < rz1; z += 1) {
-      for (let y = ry0; y < ry1; y += 1) {
-        const gi = rx0 + y * L + z * L * L;
-        this.display.set(cur.subarray(gi, gi + sx), gi);
+  /** Keep one mark per spot: within mergeSep voxels, the stronger strike wins (upgrades size). */
+  _mergeMark(m) {
+    const sep = this.p.mergeSep;
+    const sep2 = sep * sep;
+    for (let i = 0; i < this.marks.length; i += 1) {
+      const o = this.marks[i];
+      const dx = o.x - m.x, dy = o.y - m.y, dz = o.z - m.z;
+      if (dx * dx + dy * dy + dz * dz <= sep2) {
+        if (m.str >= o.str) this.marks[i] = m;
+        return;
       }
     }
+    this.marks.push(m);
   }
+
+  _rasterize(cur) {
+    this.display.set(cur);
+    this._rasterizeMarksOnly();
+  }
+
+  _rasterizeMarksOnly() {
+    const { L, p, dent, marks } = this;
+    dent.fill(0);
+    for (let n = 0; n < marks.length; n += 1) {
+      const m = marks[n];
+      const ix = Math.round(m.x), iy = Math.round(m.y), iz = Math.round(m.z);
+      if (ix < 0 || iy < 0 || iz < 0 || ix >= L || iy >= L || iz >= L) continue;
+      const code = Math.max(1, Math.min(255, Math.round((255 * m.rd) / p.rdMax)));
+      const di = (ix + iy * L + iz * L * L) * 4;
+      if (code < dent[di + 3]) continue;
+      dent[di] = Math.round((m.x - ix + 0.5) * 255);
+      dent[di + 1] = Math.round((m.y - iy + 0.5) * 255);
+      dent[di + 2] = Math.round((m.z - iz + 0.5) * 255);
+      dent[di + 3] = code;
+    }
+  }
+
   /** Trilinear genesis density at a continuous voxel position (cells outside the grid read as empty). */
   _gAt(x, y, z) {
     const { L, g } = this;

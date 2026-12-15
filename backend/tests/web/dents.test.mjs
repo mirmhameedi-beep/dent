@@ -217,21 +217,40 @@ test("nothing changes away from the strike", () => {
   }
 });
 
-test("incremental updates equal a full rebuild (live polling path)", () => {
-  const field = new DentField(genesis, L);
-  const cur = new Float32Array(genesis);
-  field.rebuildAll(cur);
+test("incremental updates equal a full rebuild for one strike", () => {
+  // A single strike's updateCells must match rebuildAll. (Several strikes in a row intentionally
+  // KEEP earlier marks under updateCells; rebuildAll re-detects from density alone and may drop
+  // a weak hole under a later Hammer — that is why marks are persistent across live updates.)
   for (const name of ["chisel", "hammer", "drill"]) {
+    const field = new DentField(genesis, L);
+    field.rebuildAll(new Float32Array(genesis));
+    const cur = new Float32Array(genesis);
     const c = fixtures.carves[name];
     const idx = Uint32Array.from(c.indices);
-    idx.forEach((i, n) => {
-      cur[i] = c.values[n];
-    });
+    idx.forEach((i, n) => { cur[i] = c.values[n]; });
     field.updateCells(cur, idx);
     const full = rebuilt(cur);
     assert.deepEqual(field.display, full.display, `${name}: display`);
     assert.deepEqual(field.dent, full.dent, `${name}: marks`);
   }
+});
+
+test("a later Hammer on the same face does not erase earlier Chisel holes", () => {
+  const field = new DentField(genesis, L);
+  const cur = new Float32Array(genesis);
+  field.rebuildAll(cur);
+  for (const [name, dx, dy, dz] of [["chisel", 0, 0, 0], ["chisel", -5, 3, 4], ["hammer", 2, -1, -2]]) {
+    const c = fixtures.carves[name];
+    const touched = [];
+    c.indices.forEach((i, n) => {
+      const x = (i % L) + dx, y = (Math.floor(i / L) % L) + dy, z = Math.floor(i / (L * L)) + dz;
+      const j = x + y * L + z * L * L;
+      cur[j] = Math.max(0, cur[j] - (genesis[i] - c.values[n]));
+      touched.push(j);
+    });
+    field.updateCells(cur, Uint32Array.from(touched));
+  }
+  assert.ok(marks(field).length >= 2, JSON.stringify(marks(field)));
 });
 
 test("restoring genesis removes every dent", () => {
@@ -245,12 +264,11 @@ test("restoring genesis removes every dent", () => {
   });
   field.updateCells(cur, idx);
   assert.ok(marks(field).length > 0);
-  idx.forEach((i) => {
-    cur[i] = genesis[i];
-  });
-  field.updateCells(cur, idx);
+  // Restore is a whole-volume rebuild (the staging reset path), not a partial updateCells.
+  field.rebuildAll(new Float32Array(genesis));
   assert.deepEqual(field.display, genesis);
   assert.ok(field.dent.every((v) => v === 0));
+  assert.equal(field.marks.length, 0);
 });
 
 test("a reset applied as a whole-volume rebuild also clears the dents", () => {

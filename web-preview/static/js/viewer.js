@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent4";
-import { DentField } from "./dents.js?v=dent17";
+import { DentField } from "./dents.js?v=dent18";
 import { StrikeFx } from "./strikefx.js?v=fx7";
 
 const canvas = document.getElementById("viewer");
@@ -655,6 +655,17 @@ async function strikeAim(aim) {
     if (payload.after) updateMetaFromStone(payload.after);
     // Only a strike that landed changed the rock; a refusal costs no extra download at all.
     if (landed) await syncDensity();
+    // Stamp the visible hole at the exact aim/hit point so it cannot drift to a carve peak elsewhere,
+    // and so a later Hammer on the same face cannot erase earlier marks (dents.js keeps them).
+    if (landed && dentField && volumeMeta) {
+      const hp = Array.isArray(payload.hit_point_fix) && payload.hit_point_fix.length === 3
+        ? payload.hit_point_fix.map((v) => v / FIX_SCALE)
+        : aim.point;
+      if (hp) {
+        dentField.addMarkAtWorld(hp, volumeMeta.origin, volumeMeta.span, payload.k_eff || toolAtClick);
+        if (dentTexture) dentTexture.needsUpdate = true;
+      }
+    }
     window.__dentPreview.lastStrike = payload;
     return payload;
   } catch (err) {
