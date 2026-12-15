@@ -941,9 +941,11 @@ async function main() {
   });
 
   // Idle frame cap. The raymarch is the expensive part of the page; while nobody is touching the
-  // rock the slow ambient turn looks identical at 30 fps and costs half the GPU/battery. Full rate
+  // rock a still view looks identical at 30 fps and costs half the GPU/battery. Full rate
   // whenever the user interacts (drag, wheel, damping), a strike is in flight, or effects play.
+  // Ambient auto-spin is OFF by default (aiming strikes); opt in with ?spin=1 for a showcase.
   const IDLE_FRAME_S = 1 / 30;
+  const ambientSpin = params.get("spin") === "1" || params.get("spin") === "true";
   let held = false; // a pointer is down on the canvas (orbiting)
   canvas.addEventListener("pointerdown", () => { held = true; });
   const release = () => { if (held) { held = false; markActive(); } };
@@ -960,7 +962,7 @@ async function main() {
     if (calm && pending < IDLE_FRAME_S - 0.004) return;
     const dt = pending;
     pending = 0;
-    if (idle && !params.get("view") && !params.get("still") && !strikeBusy) {
+    if (ambientSpin && idle && !params.get("view") && !strikeBusy) {
       const off = camera.position.clone().sub(pivot);
       off.applyAxisAngle(new THREE.Vector3(0, 1, 0), dt * 0.08);
       camera.position.copy(pivot).add(off);
