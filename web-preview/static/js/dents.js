@@ -3,42 +3,40 @@
 //
 // Why: a real strike removes a vanishingly small amount of material (a Chisel moves the surface by
 // a few thousandths of a voxel), so the true dent is far below a pixel. Showing it as it is would
-// mean nothing visible ever happens. Instead the viewer finds where the real carve peaks (that is
-// the strike point), scores how strong it is, and marks that spot on the stone (and keeps earlier marks: a later Hammer must not erase a Chisel): a tiny dark hole
-// (a needle-tip for a Chisel or Hammer, a pin for a Drill) with a hair of pale chipped stone round it.
+// mean nothing visible ever happens. Instead each landed strike leaves a tiny dark hole at the
+// cursor hit (a needle-tip for a Chisel or Hammer, a pin for a Drill) with a hair of pale chipped
+// stone round it.
 //
-//   carve   c(v)  = max(0, genesis(v) - current(v))        exact, zero where nothing was touched
-//   local   M(v)  = strongest carve within `rm` voxels
-//   a cell is a "source" only if it IS that local maximum (c == M, c >= floor) and it stands out
-//           from the mean carve around it by `prom` (a wide neighbour's tail is not a strike point).
-//   strength t    = clamp(log10((c - bg) / t0) / span, 0, 1)   Chisel ~0.05, Hammer ~0.3, Drill ~0.9
-//   mark          = a point ON the stone surface (the source moved onto the genesis iso surface) and a
-//                   radius rd(t) in voxels: a fraction of a voxel, smaller than the grid can show by
-//                   itself. So the grid stores, per cell, the exact offset of the mark inside it and
-//                   the shader draws the dot analytically (see shaders.js): sharp at any size.
-//   The shown density is the exact density: nothing is carved away, the hole is only drawn.
+// Rules (these are the product contract; tests pin them):
+//   1. A hole is stamped at the hit point and NEVER moves.
+//   2. A later strike NEVER deletes an earlier hole (only Restore genesis clears them).
+//   3. Nearby hits each get their own hole; only a re-hit within `sameSpot` voxels upgrades size
+//      in place (position stays where the first hit landed).
+//   4. Marks live in a list the shader reads directly (not one-per-grid-cell), so two holes that
+//      fall in the same voxel still both draw.
 //
-// Damage is bounded on purpose: the radius is capped by rd1 however many strikes
-// pile up on one spot, so thousands of strikes scar the rock but do not dissolve it. The numbers below
-// were tuned against the real Chisel / Hammer / Drill carves of the frozen rock; if the rock asset or
-// the physics units ever change they need re-tuning (see tests/web/dents.test.mjs).
+// On a cold load / restore, marks are re-detected from carve peaks of current−genesis so a reload
+// still shows scars. Live play does not re-derive from density (that was what made holes "move").
 
 export const DENT_PARAMS = Object.freeze({
   floor: 2e-5, // below this a change is float noise
   curve: 0.6, // size grows as t^curve (<1: the middle of the range is bigger than linear)
   rm: 2, // a candidate must be the strongest high-passed carve within this many voxels ...
-  rs: 2, // ... and the strongest candidate within this many (small: nearby strikes each keep a hole)
-  mergeSep: 3.0, // marks closer than this (voxels) are the same spot: keep the stronger
+  rs: 2, // ... and the strongest candidate within this many
+  sameSpot: 0.55, // only hits this close (voxels) count as the same hole; nearby always adds
   rb: 3, // radius (voxels) of the background window the peak must stand out from
   prom: 1.3, // ... by this factor over the mean carve there (a wide neighbour's tail is not a peak)
   t0: 1e-3, // carve strength that maps to t = 0
   span: 1.6, // decades above t0 that map to t = 1
   rd0: 0.14, // dark hole radius (voxels) at t = 0 (a Chisel: a dot)
   rd1: 0.65, // ... and at t = 1 (the cap, however hard or often it is struck)
-  rdMax: 0.7, // radius that the stored size byte 255 stands for (must be >= rd1)
-  isoLevel: 120, // iso level of the stone surface (marks are moved onto it)
-  snapIters: 6, // marks move up to this many voxels (one per step) onto the surface
+  rdMax: 0.7, // must be >= rd1 (kept for callers / tests)
+  isoLevel: 120, // iso level of the stone surface (cold-load peaks are moved onto it)
+  snapIters: 6, // cold-load peaks move up to this many voxels onto the surface
+  maxMarks: 256, // hard cap the shader loops over
 });
+
+export const DENT_MAX_MARKS = DENT_PARAMS.maxMarks;
 
 function clamp01(x) {
   return x < 0 ? 0 : x > 1 ? 1 : x;
@@ -54,64 +52,40 @@ export class DentField {
     this.g = genesis;
     this.L = L;
     this.p = { ...DENT_PARAMS, ...params };
-    // furthest a mark can sit from the source cell that makes it (the snap onto the surface)
     this.R1 = this.p.snapIters + 1;
     this.display = new Float32Array(L * L * L);
-    // RGBA8 per cell, read by the shader with exact fetches (no filtering). A = size code (0 = no mark,
-    // else 1..255 -> radius rd), RGB = where in the cell the mark sits (0.5 = the cell centre).
+    // Legacy packed grid (tests / debug). The shader uses markList, not this.
     this.dent = new Uint8Array(L * L * L * 4);
-    // Persistent marks: a new strike ADDS a hole. Re-deriving only from density would let a later
-    // Hammer/Drill erase earlier Chisel holes on the same face (their carves overlap). Cleared only
-    // by rebuildAll (genesis restore / full reload).
     /** @type {{ x: number, y: number, z: number, rd: number, str: number }[]} */
     this.marks = [];
+    // RGBA32F rows for the shader: (x, y, z, rd) in voxel coordinates. Always maxMarks long.
+    this.markList = new Float32Array(this.p.maxMarks * 4);
   }
 
-  /** Recompute everything from the exact current density (clears and re-detects every mark). */
+  /** Cold load / Restore genesis: drop every mark and re-detect from density. */
   rebuildAll(current) {
     this.marks = [];
     this._detectIntoMarks(current, 0, this.L, 0, this.L, 0, this.L);
     this._rasterize(current);
   }
 
-  /** Recompute only what a set of changed cells can influence. Existing marks are kept. */
-  updateCells(current, indices) {
-    const L = this.L;
-    if (!indices.length) return;
-    if (indices.length > (L * L * L) / 6) {
-      this.rebuildAll(current);
-      return;
-    }
-    let x0 = L, x1 = -1, y0 = L, y1 = -1, z0 = L, z1 = -1;
-    for (let n = 0; n < indices.length; n += 1) {
-      const idx = indices[n];
-      const x = idx % L;
-      const y = ((idx - x) / L) % L;
-      const z = (idx - x - y * L) / (L * L);
-      if (x < x0) x0 = x;
-      if (x > x1) x1 = x;
-      if (y < y0) y0 = y;
-      if (y > y1) y1 = y;
-      if (z < z0) z0 = z;
-      if (z > z1) z1 = z;
-    }
-    const m = this.p.rb + this.p.rm + this.p.rs + this.R1;
-    this._detectIntoMarks(
-      current,
-      Math.max(0, x0 - m), Math.min(L, x1 + 1 + m),
-      Math.max(0, y0 - m), Math.min(L, y1 + 1 + m),
-      Math.max(0, z0 - m), Math.min(L, z1 + 1 + m),
-    );
-    this._rasterize(current);
+  /** Live density sync: refresh the shown density only. Marks are never touched here. */
+  updateCells(current, _indices) {
+    this.display.set(current);
+  }
+
+  /** Shown density equals physics (no geometry carve). */
+  setDensity(current) {
+    this.display.set(current);
   }
 
   /**
-   * Stamp a mark at a world-space surface hit (the cursor point). Tool life k picks the size so the
-   * hole always appears where the player aimed, even when density peaks are ambiguous.
+   * Stamp a mark at a world-space surface hit (the cursor point). Position is locked forever.
    * @param {number[]} point world [x,y,z]
    * @param {number[]} origin volume origin
    * @param {number[]} span volume span
    * @param {number} toolK 1 | 100 | 1000
+   * @returns {boolean} true if a new mark was added (false if same-spot upgrade only)
    */
   addMarkAtWorld(point, origin, span, toolK) {
     const L = this.L;
@@ -122,12 +96,13 @@ export class DentField {
     const tc = Math.pow(t, this.p.curve);
     const rd = this.p.rd0 + (this.p.rd1 - this.p.rd0) * tc;
     const str = toolK >= 1000 ? 1e-1 : toolK >= 100 ? 1e-2 : 1e-3;
-    this._mergeMark({ x, y, z, rd, str });
-    // display is already the live density; only the mark texture changes
+    const added = this._addMark({ x, y, z, rd, str });
+    this._packMarkList();
     this._rasterizeMarksOnly();
+    return added;
   }
 
-  /** Find carve peaks in a region and merge them into this.marks (never deletes existing marks). */
+  /** Find carve peaks in a region and add them (cold load only). Never moves existing marks. */
   _detectIntoMarks(cur, rx0, rx1, ry0, ry1, rz0, rz1) {
     const { L, g, p } = this;
     const m = p.rb + p.rm + p.rs + this.R1;
@@ -191,32 +166,54 @@ export class DentField {
           const tc = Math.pow(t, p.curve);
           const rd = p.rd0 + (p.rd1 - p.rd0) * tc;
           this._surfacePoint(x, y, z, pt);
-          this._mergeMark({ x: pt[0], y: pt[1], z: pt[2], rd, str: c });
+          this._addMark({ x: pt[0], y: pt[1], z: pt[2], rd, str: c });
         }
       }
     }
   }
 
-  /** Keep one mark per spot: within mergeSep voxels, the stronger strike wins (upgrades size). */
-  _mergeMark(m) {
-    const sep = this.p.mergeSep;
-    const sep2 = sep * sep;
+  /**
+   * Append a mark, or if within sameSpot of an existing one, upgrade size in place.
+   * Existing mark positions are NEVER changed.
+   * @returns {boolean} true if a new entry was pushed
+   */
+  _addMark(m) {
+    const same2 = this.p.sameSpot * this.p.sameSpot;
     for (let i = 0; i < this.marks.length; i += 1) {
       const o = this.marks[i];
       const dx = o.x - m.x, dy = o.y - m.y, dz = o.z - m.z;
-      if (dx * dx + dy * dy + dz * dz <= sep2) {
-        if (m.str >= o.str) this.marks[i] = m;
-        return;
+      if (dx * dx + dy * dy + dz * dz <= same2) {
+        if (m.rd > o.rd) o.rd = m.rd;
+        if (m.str > o.str) o.str = m.str;
+        return false;
       }
     }
-    this.marks.push(m);
+    if (this.marks.length >= this.p.maxMarks) return false;
+    this.marks.push({ x: m.x, y: m.y, z: m.z, rd: m.rd, str: m.str });
+    return true;
+  }
+
+  _packMarkList() {
+    const { markList, marks, p } = this;
+    markList.fill(0);
+    const n = Math.min(marks.length, p.maxMarks);
+    for (let i = 0; i < n; i += 1) {
+      const m = marks[i];
+      const o = i * 4;
+      markList[o] = m.x;
+      markList[o + 1] = m.y;
+      markList[o + 2] = m.z;
+      markList[o + 3] = m.rd;
+    }
   }
 
   _rasterize(cur) {
     this.display.set(cur);
+    this._packMarkList();
     this._rasterizeMarksOnly();
   }
 
+  /** Debug/test packing into the 3D grid (shader does not use this). */
   _rasterizeMarksOnly() {
     const { L, p, dent, marks } = this;
     dent.fill(0);
@@ -226,7 +223,9 @@ export class DentField {
       if (ix < 0 || iy < 0 || iz < 0 || ix >= L || iy >= L || iz >= L) continue;
       const code = Math.max(1, Math.min(255, Math.round((255 * m.rd) / p.rdMax)));
       const di = (ix + iy * L + iz * L * L) * 4;
-      if (code < dent[di + 3]) continue;
+      // Keep ALL marks visible in the list; for the legacy grid, prefer the first writer so a
+      // later stronger neighbour cannot overwrite an earlier hole's cell (tests read marks[]).
+      if (dent[di + 3] !== 0) continue;
       dent[di] = Math.round((m.x - ix + 0.5) * 255);
       dent[di + 1] = Math.round((m.y - iy + 0.5) * 255);
       dent[di + 2] = Math.round((m.z - iz + 0.5) * 255);
@@ -272,7 +271,7 @@ export class DentField {
       const gx = this._gAt(cx + h, cy, cz) - this._gAt(cx - h, cy, cz);
       const gy = this._gAt(cx, cy + h, cz) - this._gAt(cx, cy - h, cz);
       const gz = this._gAt(cx, cy, cz + h) - this._gAt(cx, cy, cz - h);
-      const n2 = (gx * gx + gy * gy + gz * gz) / (2 * h * 2 * h); // |grad|^2 per voxel
+      const n2 = (gx * gx + gy * gy + gz * gz) / (2 * h * 2 * h);
       if (n2 < 1e-6) break;
       let sx = (-v * gx) / (2 * h) / n2;
       let sy = (-v * gy) / (2 * h) / n2;

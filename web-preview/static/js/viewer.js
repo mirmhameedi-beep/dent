@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent4";
-import { DentField } from "./dents.js?v=dent18";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent5";
+import { DentField, DENT_MAX_MARKS } from "./dents.js?v=dent19";
 import { StrikeFx } from "./strikefx.js?v=fx7";
 
 const canvas = document.getElementById("viewer");
@@ -57,7 +57,7 @@ let densityTexture = null;
 // Display-only dents: the raymarched density is the physical density with a visible bowl carved
 // at every place the rock was struck (see dents.js). volumeData stays the real physics density.
 let dentField = null;
-let dentTexture = null;
+let markListTexture = null; // RGBA32F list of strike holes (x,y,z,rd); not a 3D grid
 const dentsEnabled = params.get("dents") !== "0";
 let strikesEnabled = false;
 let strikeBusy = false;
@@ -361,13 +361,25 @@ function shownData() {
   return dentField ? dentField.display : volumeData;
 }
 
-/** Re-derive the dents for changed cells (null = everything) and upload the textures. */
+/** Upload the mark list the shader loops over (call after any add/rebuild of marks). */
+function syncMarkUniforms() {
+  if (!dentField || !uniforms) return;
+  uniforms.uMarkCount.value = dentField.marks.length;
+  if (markListTexture) {
+    markListTexture.image.data = dentField.markList;
+    markListTexture.needsUpdate = true;
+  }
+}
+
+/**
+ * Refresh the shown density from physics. Marks are NEVER cleared here — a full download mid-session
+ * used to call rebuildAll and wipe every hole. Only Restore genesis / first load rebuilds marks.
+ */
 function pushDensity(changedIdx) {
   if (dentField) {
     if (changedIdx) dentField.updateCells(volumeData, changedIdx);
-    else dentField.rebuildAll(volumeData);
+    else dentField.setDensity(volumeData);
     densityTexture.image.data = dentField.display;
-    if (dentTexture) dentTexture.needsUpdate = true;
   } else {
     densityTexture.image.data = volumeData;
   }
@@ -663,7 +675,7 @@ async function strikeAim(aim) {
         : aim.point;
       if (hp) {
         dentField.addMarkAtWorld(hp, volumeMeta.origin, volumeMeta.span, payload.k_eff || toolAtClick);
-        if (dentTexture) dentTexture.needsUpdate = true;
+        syncMarkUniforms();
       }
     }
     window.__dentPreview.lastStrike = payload;
@@ -723,25 +735,25 @@ async function main() {
   dummyColor.type = THREE.UnsignedByteType;
   dummyColor.needsUpdate = true;
 
-  // Strike marks (RGBA8, one exact fetch per cell, never filtered: see dents.js / shaders.js). A 1^3
-  // dummy when there is no dent field, so the shader always has a valid sampler and uHasDent=0
-  // leaves the approved look untouched.
-  dentTexture = dentField
-    ? new THREE.Data3DTexture(dentField.dent, L, L, L)
-    : new THREE.Data3DTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, 1);
-  dentTexture.format = THREE.RGBAFormat;
-  dentTexture.type = THREE.UnsignedByteType;
-  dentTexture.minFilter = THREE.NearestFilter;
-  dentTexture.magFilter = THREE.NearestFilter;
-  dentTexture.unpackAlignment = 1;
-  dentTexture.needsUpdate = true;
+  // Strike holes as an RGBA32F list (x,y,z,rd). Not a 3D grid: nearby hits must not share one cell.
+  markListTexture = new THREE.DataTexture(
+    dentField ? dentField.markList : new Float32Array(DENT_MAX_MARKS * 4),
+    DENT_MAX_MARKS,
+    1,
+    THREE.RGBAFormat,
+    THREE.FloatType,
+  );
+  markListTexture.minFilter = THREE.NearestFilter;
+  markListTexture.magFilter = THREE.NearestFilter;
+  markListTexture.needsUpdate = true;
 
   const origin = meta.origin;
   const span = meta.span;
   uniforms = {
-    uDent: { value: dentTexture },
+    uMarkList: { value: markListTexture },
+    uMarkCount: { value: dentField ? dentField.marks.length : 0 },
+    uGridL: { value: L },
     uHasDent: { value: dentField ? 1.0 : 0.0 },
-    uDentRdMax: { value: dentField ? dentField.p.rdMax : 1.0 },
     uColor: { value: colorTex || dummyColor },
     uHasColor: { value: colorTex ? 1.0 : 0.0 },
     uDetail: { value: detailTex || dummyDetail },
@@ -813,8 +825,8 @@ async function main() {
     retuneDents: (over) => {
       if (!dentField) return false;
       Object.assign(dentField.p, over);
-      uniforms.uDentRdMax.value = dentField.p.rdMax;
-      pushDensity(null);
+      dentField._packMarkList();
+      syncMarkUniforms();
       return true;
     },
     /** Testing: number of frames rendered so far (to verify the idle cap). */
@@ -897,6 +909,15 @@ async function main() {
         if (strikeFx) strikeFx.clear();
         if (payload.state) updateMetaFromStone(payload.state);
         await syncDensity({ full: true });
+        // Full sync preserves marks by design; restore must explicitly clear and re-detect.
+        if (dentField) {
+          dentField.rebuildAll(volumeData);
+          if (densityTexture) {
+            densityTexture.image.data = dentField.display;
+            densityTexture.needsUpdate = true;
+          }
+          syncMarkUniforms();
+        }
       } catch (err) {
         strikeStatusEl.textContent = `Reset failed: ${err.message || err}`;
       }
