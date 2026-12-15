@@ -152,6 +152,24 @@ test("a Chisel next to a Hammer keeps its own mark", () => {
   assert.ok(a.rd < b.rd, "the chisel mark is the smaller one");
 });
 
+test("nearby strikes on the same face each keep their own hole", () => {
+  // A fresh hit a few voxels from an earlier one must ADD a mark, not move the old one.
+  for (const [dx, dy, dz] of [[-3, 2, 2], [-5, 3, 4], [4, -3, -4]]) {
+    const cur = new Float32Array(genesis);
+    for (const [name, ox, oy, oz] of [["chisel", 0, 0, 0], ["hammer", dx, dy, dz]]) {
+      const c = fixtures.carves[name];
+      c.indices.forEach((i, n) => {
+        const x = (i % L) + ox;
+        const y = (Math.floor(i / L) % L) + oy;
+        const z = Math.floor(i / (L * L)) + oz;
+        const j = x + y * L + z * L * L;
+        cur[j] = Math.max(0, cur[j] - (genesis[i] - c.values[n]));
+      });
+    }
+    const mk = marks(rebuilt(cur));
+    assert.equal(mk.length, 2, `offset ${dx},${dy},${dz}: ${JSON.stringify(mk)}`);
+  }
+});
 test("a Hammer on the flank of a Drill keeps its own mark", () => {
   // Real play: a Hammer lands 8-10 voxels from an earlier Drill, on the slope of the Drill's wide carve.
   const cur = new Float32Array(genesis);
@@ -174,7 +192,7 @@ test("nothing changes away from the strike", () => {
   const { cur, indices } = carved("drill");
   const f = rebuilt(cur);
   // Everything farther than the reach of a dent from any carved cell is untouched.
-  const reach = Math.max(DENT_PARAMS.rm, DENT_PARAMS.rb) + DENT_PARAMS.snapIters + 1;
+  const reach = DENT_PARAMS.rb + DENT_PARAMS.rm + DENT_PARAMS.rs + DENT_PARAMS.snapIters + 1;
   const near = new Uint8Array(genesis.length);
   for (const idx of indices) {
     const x = idx % L;

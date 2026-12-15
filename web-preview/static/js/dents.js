@@ -27,7 +27,7 @@ export const DENT_PARAMS = Object.freeze({
   floor: 2e-5, // below this a change is float noise
   curve: 0.6, // size grows as t^curve (<1: the middle of the range is bigger than linear)
   rm: 2, // a candidate must be the strongest high-passed carve within this many voxels ...
-  rs: 5, // ... and the strongest candidate within this many: one mark per strike
+  rs: 2, // ... and the strongest candidate within this many (small: nearby strikes each keep a hole)
   rb: 3, // radius (voxels) of the background window the peak must stand out from
   prom: 1.3, // ... by this factor over the mean carve there (a wide neighbour's tail is not a peak)
   t0: 1e-3, // carve strength that maps to t = 0

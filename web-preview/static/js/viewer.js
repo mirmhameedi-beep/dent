@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent4";
-import { DentField } from "./dents.js?v=dent16";
+import { DentField } from "./dents.js?v=dent17";
 import { StrikeFx } from "./strikefx.js?v=fx7";
 
 const canvas = document.getElementById("viewer");
