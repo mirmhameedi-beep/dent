@@ -160,6 +160,7 @@ CHISEL_PHASES = (
     "critical_section",
     "memory_apply",
     "reconstruction",
+    "coalesce_wait",
 )
 
 HEAVY_PHASES = ("physics_evaluate", "sql_writes", "commit", "pool_acquire")

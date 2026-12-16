@@ -1,6 +1,12 @@
 """Transactional strike service (Stage 2.1.1) — no HTTP routes.
 
 evaluate → durable persist (incl. occupancy cache) → COMMIT → version-fenced apply.
+
+Same-stone strikes already waiting in this process share one ``SELECT …
+FOR UPDATE``, one tip update, and one synchronous commit: N events, N
+idempotency rows. ``synchronous_commit`` is never turned off. A version-fence
+miss rolls the whole batch back, reconstructs, and retries. Other stones are
+not pulled into the batch.
 """
 from __future__ import annotations
 
@@ -19,7 +25,7 @@ from psycopg_pool import ConnectionPool
 
 from physics.asset import LoadedStoneAsset
 from physics.constants import PERMITTED_TOOLS
-from physics.state import StoneState, encode_deltas
+from physics.state import StoneState
 
 from .contracts import (
     ASSET_ID,
@@ -37,20 +43,19 @@ from .contracts import (
     parse_compact_response,
 )
 from .db import get_pool
-from .event_chain import (
-    EventChainFields,
-    encode_detached_swept_p,
-    event_chain_digest_hex,
-    genesis_digest_hex,
-)
+from .strike_coalescer import CoalesceOps, StrikeCoalescer, StrikeWork
+from .event_chain import genesis_digest_hex
 from .partitions import ensure_next_partition
 from .reconstruction import (
     ReconstructionError,
     hardness_lut_sha256,
     new_stone_state_from_asset,
-    preview_occupancy_after_proposal,
     reconstruct_to_seq,
 )
+
+
+class VersionFenceError(RuntimeError):
+    """Stones version fence missed. The open transaction must be rolled back."""
 
 
 @dataclass(slots=True)
@@ -154,6 +159,17 @@ class StrikeService:
         self._probe_local = threading.local()
         self.auto_provision_partitions = auto_provision_partitions
         self.evaluate_override = evaluate_override
+        self._coalescer = StrikeCoalescer()
+        # Test hook: threads wait after enqueue so a batch is deterministic.
+        self.gather_barrier: threading.Barrier | None = None
+        # Test hook: next N tip updates use an impossible version, then retry.
+        self.inject_fence_failures = 0
+        self._stats_lock = threading.Lock()
+        self._coalesce_batches = 0
+        self._coalesce_strikes = 0
+        self._coalesce_multi_batches = 0
+        self._coalesce_max_batch = 0
+        self._coalesce_fence_retries = 0
         self.asset_binary_sha256 = asset.binary_file_sha256
         self.asset_payload_sha256 = asset.payload_sha256
         self.asset_physical_fingerprint = asset.physical_fingerprint
@@ -338,257 +354,24 @@ class StrikeService:
                 payload={"outcome_kind": "rate_limited"},
             )
 
-        proposal_to_apply = None
-        result: StrikeServiceResult
+        work = StrikeWork(
+            principal=principal,
+            request=request,
+            k_req=k_req,
+            req_hash=req_hash,
+            probe=self._active_probe(),
+        )
+        return self._coalescer.submit(
+            request.stone_id,
+            work,
+            self._run_coalesced_batch,
+            gather_barrier=self.gather_barrier,
+        )
 
-        with self.connection() as conn:
-            # psycopg opens the transaction on the first statement. An extra
-            # BEGIN would be a second round trip and a no-op on the server.
-            t_lock = time.perf_counter()
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        "SELECT * FROM stones WHERE stone_id = %s FOR UPDATE",
-                        (request.stone_id,),
-                    )
-                    stone = cur.fetchone()
-                    self._mark_phase("row_lock", t_lock)
-                    if stone is None:
-                        raise RuntimeError(f"unknown stone_id={request.stone_id}")
+    def _run_coalesced_batch(self, works: list[StrikeWork], ops: CoalesceOps) -> None:
+        from .strike_batch import run_coalesced_batch
 
-                    if stone["quarantined"]:
-                        conn.rollback()
-                        return StrikeServiceResult(
-                            outcome_kind="quarantined",
-                            http_status=503,
-                            reason="quarantined",
-                            detail="stone quarantined",
-                            k_req=k_req,
-                            k_eff=0,
-                            event_seq=None,
-                            request_hash=req_hash,
-                            idempotent_replay=False,
-                            payload={"outcome_kind": "quarantined"},
-                        )
-
-                    # Separate statement after FOR UPDATE. In READ COMMITTED the
-                    # lock wait re-reads the stone row; a same-statement EXISTS
-                    # can still observe the pre-wait snapshot and miss a
-                    # duplicate that committed while we waited.
-                    t_idemp = time.perf_counter()
-                    cur.execute(
-                        """
-                        SELECT * FROM strike_idempotency
-                        WHERE stone_id = %s AND principal_id = %s
-                          AND client_strike_uuid = %s
-                        """,
-                        (
-                            request.stone_id,
-                            principal.principal_id,
-                            request.client_strike_uuid,
-                        ),
-                    )
-                    existing = cur.fetchone()
-                    self._mark_phase("idempotency_lookup", t_idemp)
-                    if existing is not None:
-                        # Synchronise memory to durable tip on replay (lost-ack /
-                        # post-commit crash recovery must not leave stale cache).
-                        if not stone["quarantined"]:
-                            try:
-                                self._ensure_memory_matches(
-                                    conn, request.stone_id, stone
-                                )
-                            except Exception:
-                                # Tip sync failure quarantines; still return durable result.
-                                pass
-                        conn.commit()
-                        return self._result_from_idempotency_row(existing, req_hash)
-
-                    if stone["completed"]:
-                        result = self._write_idempotency(
-                            cur,
-                            principal,
-                            request,
-                            req_hash,
-                            stone,
-                            outcome_kind="completed",
-                            http_status=409,
-                            reason="completed",
-                            detail="stone completed",
-                            k_req=k_req,
-                            k_eff=0,
-                            event_seq=None,
-                            response_payload={
-                                "outcome_kind": "completed",
-                                "reason": "completed",
-                            },
-                        )
-                        if self.fail_before_commit:
-                            raise RuntimeError("injected_fail_before_commit")
-                        conn.commit()
-                        return result
-
-                    state = self._ensure_memory_matches(conn, request.stone_id, stone)
-
-                    t_phys = time.perf_counter()
-                    if self.evaluate_override is not None:
-                        prop = self.evaluate_override(
-                            state, request, k_req
-                        )
-                    else:
-                        prop = state.evaluate_strike(
-                            request.origin_fix,
-                            request.dir_fix,
-                            k_req,
-                            compute_fingerprint=False,
-                        )
-                    self._mark_phase("physics_evaluate", t_phys)
-
-                    if not prop.ok:
-                        kind = prop.reason
-                        if kind not in {
-                            "miss",
-                            "topology_reject",
-                            "insufficient_local_capacity",
-                            "completed",
-                            "invalid_tool",
-                        }:
-                            kind = (
-                                "topology_reject"
-                                if "topology" in kind
-                                else kind
-                            )
-                        result = self._write_idempotency(
-                            cur,
-                            principal,
-                            request,
-                            req_hash,
-                            stone,
-                            outcome_kind=kind,
-                            http_status=200,
-                            reason=prop.reason,
-                            detail=prop.detail,
-                            k_req=k_req,
-                            k_eff=prop.k_eff,
-                            event_seq=None,
-                            response_payload=self._proposal_payload(
-                                prop, req_hash, None
-                            ),
-                        )
-                        if self.fail_before_commit:
-                            raise RuntimeError("injected_fail_before_commit")
-                        conn.commit()
-                        return result
-
-                    next_seq = int(stone["seq"]) + 1
-                    if self.auto_provision_partitions:
-                        # Outside the mental model of "inside strike writes": still
-                        # under FOR UPDATE but DDL uses its own advisory lock on a
-                        # separate connection — never CREATE PARTITION here.
-                        pass
-
-                    t_cpu = time.perf_counter()
-                    cell_blob = encode_deltas(prop)
-                    detached_blob = encode_detached_swept_p(
-                        prop.detached_swept_p or None
-                    )
-                    fields = EventChainFields(
-                        stone_id=request.stone_id,
-                        seq=next_seq,
-                        client_strike_uuid=request.client_strike_uuid,
-                        principal_id=principal.principal_id,
-                        engine_version=PHYSICS_ENGINE_VERSION,
-                        asset_binary_sha256=self.asset_binary_sha256,
-                        hardness_lut_sha256=self.hardness_sha256,
-                        base_state_version=prop.base_state_version,
-                        next_state_version=prop.next_state_version,
-                        origin_x_fix=request.origin_fix[0],
-                        origin_y_fix=request.origin_fix[1],
-                        origin_z_fix=request.origin_fix[2],
-                        dir_x_fix=request.dir_fix[0],
-                        dir_y_fix=request.dir_fix[1],
-                        dir_z_fix=request.dir_fix[2],
-                        k_req=prop.k_req,
-                        k_eff=prop.k_eff,
-                        allowance_dfix=prop.allowance_dfix,
-                        removed_dfix=prop.removed_dfix,
-                        ordinary_removed_dfix=prop.ordinary_removed_dfix,
-                        terminal_disposal_dfix=prop.terminal_disposal_dfix,
-                        life_spent_after=prop.next_life_spent,
-                        action_count_after=prop.next_action_count,
-                        mass_after_dfix=state.mass_dfix - prop.removed_dfix,
-                        completed_after=prop.next_completed,
-                        reason=prop.reason,
-                        cell_deltas=cell_blob,
-                        detached_swept_p=detached_blob,
-                    )
-                    new_digest = event_chain_digest_hex(
-                        stone["event_chain_digest"], fields
-                    )
-                    next_occ, next_iso = preview_occupancy_after_proposal(state, prop)
-                    self._mark_phase("pre_write_cpu", t_cpu)
-
-                    t_write = time.perf_counter()
-                    completed_at = (
-                        datetime.now(timezone.utc)
-                        if prop.next_completed
-                        else None
-                    )
-                    result = self._write_accepted_strike(
-                        cur,
-                        principal,
-                        request,
-                        req_hash,
-                        stone,
-                        prop,
-                        next_seq=next_seq,
-                        cell_blob=cell_blob,
-                        detached_blob=detached_blob,
-                        new_digest=new_digest,
-                        mass_after=state.mass_dfix - prop.removed_dfix,
-                        next_occ=next_occ,
-                        next_iso=next_iso,
-                        completed_at=completed_at,
-                    )
-                    self._mark_phase("sql_writes", t_write)
-                    proposal_to_apply = prop
-
-                    if self.fail_before_commit:
-                        raise RuntimeError("injected_fail_before_commit")
-                    t_commit = time.perf_counter()
-                    conn.commit()
-                    self._mark_phase("commit", t_commit)
-                    self._mark_phase("critical_section", t_lock)
-                    if self.lose_commit_ack:
-                        # COMMIT succeeded on server; application lost the ack.
-                        raise RuntimeError("injected_lost_commit_ack")
-            except Exception:
-                # If commit already succeeded, rollback is a no-op / may error — ignore.
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
-                raise
-
-        # Connection is fully released before post-commit apply / test gates.
-        if proposal_to_apply is not None:
-            if self.post_commit_gate is not None:
-                if self.post_commit_released is not None:
-                    self.post_commit_released.set()
-                # Timed wait so a failing peer cannot hang the strike forever.
-                self.post_commit_gate.wait(timeout=30.0)
-            if self.post_commit_delay_s > 0:
-                if self.post_commit_released is not None:
-                    self.post_commit_released.set()
-                time.sleep(self.post_commit_delay_s)
-            if self.fail_after_commit_before_apply:
-                self.cache.quarantine(request.stone_id)
-                raise RuntimeError("injected_fail_after_commit_before_apply")
-            t_apply = time.perf_counter()
-            self._apply_after_commit(request.stone_id, proposal_to_apply)
-            self._mark_phase("memory_apply", t_apply)
-
-        return result
+        run_coalesced_batch(self, works, ops)
 
     def maybe_provision_partitions(self, tip_seq: int | None = None):
         """Call outside strike transactions (ops / background)."""
@@ -740,13 +523,20 @@ class StrikeService:
         next_occ: int,
         next_iso: int,
         completed_at: datetime | None,
+        expected_state_version: int | None = None,
     ) -> StrikeServiceResult:
         """Insert the event, tip update, and idempotency row in one statement.
 
         Same rows, same version fence, same transaction as three separate
         writes. One round trip; the caller still commits explicitly.
+        ``expected_state_version`` overrides only the fence predicate.
         """
         payload = self._proposal_payload(prop, req_hash, next_seq)
+        fence_version = (
+            int(stone["state_version"])
+            if expected_state_version is None
+            else int(expected_state_version)
+        )
         raw, raw_sha = compact_response_dict(payload)
         expires = None
         if prop.next_completed and completed_at is not None:
@@ -864,7 +654,7 @@ class StrikeService:
                 new_digest,
                 PHYSICS_ENGINE_VERSION,
                 request.stone_id,
-                stone["state_version"],
+                fence_version,
                 request.stone_id,
                 principal.principal_id,
                 request.client_strike_uuid,
@@ -890,7 +680,7 @@ class StrikeService:
             or int(counts["updated_stones"]) != 1
             or int(counts["inserted_idem"]) != 1
         ):
-            raise RuntimeError("stones version fence failed")
+            raise VersionFenceError("stones version fence failed")
         return StrikeServiceResult(
             outcome_kind="accepted",
             http_status=200,

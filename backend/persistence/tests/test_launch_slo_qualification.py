@@ -38,6 +38,22 @@ from persistence.tests.launch_slo_helpers import (
 pytestmark = [pytest.mark.launch_slo]
 
 
+def _coalesce_stats(phase_rows, *, batches, multi_batches, max_batch_seen):
+    sizes = [row["__batch_size"] for row in phase_rows if "__batch_size" in row]
+    stats = summary(sizes) if sizes else {}
+    return {
+        "batches_during_sample": batches,
+        "multi_batches_during_sample": multi_batches,
+        "max_batch_seen": max_batch_seen,
+        "sample_batch_size": {
+            "n": stats.get("n", 0),
+            "p50": stats.get("p50_ms"),
+            "p95": stats.get("p95_ms"),
+            "max": stats.get("max_ms"),
+        },
+    }
+
+
 def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path):
     """Hard gate: chisel, hammer, and drill each committed-strike p95 < 15 ms (concurrent documented only)."""
     counts = sample_counts()
@@ -100,6 +116,8 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
     phase_rows: list[dict] = []
     workers = counts["concurrent_workers"]
     conc_n = counts["concurrent_n"]
+    batches_before = svc._coalesce_batches
+    multi_before = svc._coalesce_multi_batches
 
     def worker():
         probe = LatencyProbe()
@@ -125,11 +143,19 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
         "hard_assert": False,
         "phases_ms": {k: phase_summary(phase_rows, k) for k in CHISEL_PHASES},
         "note": (
-            "Documented separately; too flaky for hard CI assert. "
+            "Documented separately; not a hard CI assert. "
             "Does not waive chisel/hammer/drill p95 < 15 ms. "
+            "Same-stone strikes already waiting in-process share one "
+            "synchronous commit. synchronous_commit stays on. "
             "Pooled connections are opened before the sample "
-            f"(min_size=max_size={pool_size}) so this is stone-row "
-            "serialization, not connection-checkout queueing."
+            f"(min_size=max_size={pool_size})."
+        ),
+        "reconstructions": sum(1 for row in phase_rows if "reconstruction" in row),
+        "coalesce": _coalesce_stats(
+            phase_rows,
+            batches=svc._coalesce_batches - batches_before,
+            multi_batches=svc._coalesce_multi_batches - multi_before,
+            max_batch_seen=svc._coalesce_max_batch,
         ),
     }
 
