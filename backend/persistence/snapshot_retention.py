@@ -11,11 +11,17 @@ Final retain set = operational ∪ archival ∪ authoritative latest.
 
 Cleanup uses durable PostgreSQL intents and a separate
 ``ObjectLifecycleDeleter`` — never ``ObjectStorage`` overwrite/delete APIs.
+
+Unregistered-object sweep is a separate opt-in operation. It lists keys and,
+only when asked to apply, deletes an object whose key is absent from the
+registry when the stored metadata still matches. It also deletes one exact
+startup-probe leftover at a time. It does not change retention roles, does
+not move publication pointers, and is not a production cutover.
 """
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -29,13 +35,23 @@ from .object_lifecycle import (
     ObjectDeleteStatus,
     ObjectLifecycleConflictError,
     ObjectLifecycleDeleter,
+    ObjectLifecycleError,
 )
 from .object_storage import (
     DENTSNP1_CONTENT_TYPE,
     ImmutableObjectMetadata,
+    InvalidObjectKeyError,
+    ObjectIntegrityError,
     ObjectNotFoundError,
+    ObjectStorage,
     ObjectStorageFailureError,
+    PROBE_OBJECT_KEY_PREFIX,
+    SNAPSHOT_OBJECT_KEY_PREFIX,
+    snapshot_object_key,
+    validate_object_key,
+    validate_probe_object_key,
 )
+from .snapshot_schedule import ACTIVE_JOB_STATUSES
 
 
 OPERATIONAL_LIMIT = 10
@@ -954,3 +970,283 @@ def reconcile_cleanup_intent(
         with psycopg.connect(dsn, row_factory=dict_row) as conn:
             return complete_snapshot_cleanup(conn, snapshot_id=snapshot_id)
     raise CleanupConflictError(f"cannot reconcile status={status}")
+
+
+# Intents retention still owns, or that cancelled a delete. A completed intent
+# has already cleared the registry key; a leftover object is then unregistered.
+_PROTECTED_INTENT_STATUSES = ("authorized", "object_deleted", "cancelled")
+
+
+@dataclass(frozen=True, slots=True)
+class OrphanSweepSkip:
+    key: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class OrphanSweepResult:
+    """Report for one opt-in unregistered-key and probe-leftover pass.
+
+    ``dry_run`` lists without deleting. Apply deletes a snapshot key only when
+    a fresh registry check still leaves it unprotected and ``delete_if_matches``
+    accepts the metadata just read. Probe deletes are one exact key each.
+    """
+
+    dry_run: bool
+    orphan_keys: tuple[str, ...]
+    deleted_orphan_keys: tuple[str, ...]
+    probe_keys: tuple[str, ...]
+    deleted_probe_keys: tuple[str, ...]
+    skipped: tuple[OrphanSweepSkip, ...]
+    errors: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def canonical_job_object_keys(
+    jobs: Collection[Mapping[str, Any]],
+) -> frozenset[str]:
+    """Canonical snapshot keys an active job may be about to publish."""
+    keys: set[str] = set()
+    for job in jobs:
+        stone_raw = job["stone_id"]
+        stone_id = (
+            stone_raw if isinstance(stone_raw, uuid.UUID) else uuid.UUID(str(stone_raw))
+        )
+        seqs = {int(job["requested_seq"])}
+        pin = job.get("pin_seq")
+        if pin is not None:
+            seqs.add(int(pin))
+        for seq in seqs:
+            keys.add(snapshot_object_key(stone_id, seq=seq, state_version=seq))
+    return frozenset(keys)
+
+
+def load_protected_object_keys(conn: psycopg.Connection) -> frozenset[str]:
+    """Keys that are not unregistered orphans.
+
+    Includes ``stone_snapshots.object_key``, cleanup intents retention still
+    owns (and cancelled intents), and canonical keys of active snapshot jobs.
+    Completed intents are omitted: the registry key is already cleared, so a
+    remaining object is unregistered.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT object_key
+            FROM stone_snapshots
+            WHERE object_key IS NOT NULL AND length(btrim(object_key)) > 0
+            """
+        )
+        keys = {str(row["object_key"]) for row in cur.fetchall()}
+        cur.execute(
+            """
+            SELECT object_key
+            FROM snapshot_cleanup_intents
+            WHERE status = ANY(%s)
+              AND object_key IS NOT NULL
+              AND length(btrim(object_key)) > 0
+            """,
+            (list(_PROTECTED_INTENT_STATUSES),),
+        )
+        keys.update(str(row["object_key"]) for row in cur.fetchall())
+        cur.execute(
+            """
+            SELECT stone_id, requested_seq, pin_seq
+            FROM snapshot_jobs
+            WHERE status = ANY(%s)
+            """,
+            (list(ACTIVE_JOB_STATUSES),),
+        )
+        keys.update(canonical_job_object_keys(cur.fetchall()))
+    return frozenset(keys)
+
+
+def object_key_is_protected(conn: psycopg.Connection, key: str) -> bool:
+    """Fresh check of one key against the registry, intents, and active jobs."""
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(
+            """
+            SELECT 1
+            FROM stone_snapshots
+            WHERE object_key = %s
+            LIMIT 1
+            """,
+            (key,),
+        )
+        if cur.fetchone() is not None:
+            return True
+        cur.execute(
+            """
+            SELECT 1
+            FROM snapshot_cleanup_intents
+            WHERE object_key = %s
+              AND status = ANY(%s)
+            LIMIT 1
+            """,
+            (key, list(_PROTECTED_INTENT_STATUSES)),
+        )
+        if cur.fetchone() is not None:
+            return True
+        cur.execute(
+            """
+            SELECT stone_id, requested_seq, pin_seq
+            FROM snapshot_jobs
+            WHERE status = ANY(%s)
+            """,
+            (list(ACTIVE_JOB_STATUSES),),
+        )
+        return key in canonical_job_object_keys(cur.fetchall())
+
+
+def _recheck_unprotected(
+    *,
+    dsn: str | None,
+    protected_keys: Collection[str] | None,
+    key: str,
+) -> bool:
+    if protected_keys is not None:
+        return key not in frozenset(protected_keys)
+    if not dsn:
+        raise RetentionError("sweep recheck requires a PostgreSQL DSN")
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        return not object_key_is_protected(conn, key)
+
+
+def _classify_probe_keys(
+    listed: tuple[str, ...],
+) -> tuple[tuple[str, ...], tuple[OrphanSweepSkip, ...]]:
+    deletable: list[str] = []
+    skipped: list[OrphanSweepSkip] = []
+    for key in listed:
+        try:
+            validate_probe_object_key(key)
+        except InvalidObjectKeyError as exc:
+            skipped.append(
+                OrphanSweepSkip(key=key, reason=f"not a startup probe key: {exc}")
+            )
+        else:
+            deletable.append(key)
+    return tuple(deletable), tuple(skipped)
+
+
+def sweep_unregistered_objects(
+    *,
+    storage: ObjectStorage,
+    lifecycle: ObjectLifecycleDeleter,
+    dry_run: bool,
+    dsn: str | None = None,
+    protected_keys: Collection[str] | None = None,
+) -> OrphanSweepResult:
+    """List unregistered snapshot keys and startup-probe leftovers.
+
+    ``dry_run`` does not delete. Apply re-checks protection immediately before
+    each snapshot delete and calls ``delete_if_matches`` with the metadata
+    just read. A metadata mismatch, integrity failure, or malformed key is
+    skipped. A storage failure stops the pass. Probe leftovers are deleted
+    one exact uuid key at a time.
+
+    Pass ``protected_keys`` only for tests that stand in for the registry.
+    The worker passes ``dsn`` and loads ``stone_snapshots`` itself.
+
+    This does not move ``last_snapshot_*`` and does not authorise cutover.
+    An in-flight publish that has written an object but not yet inserted
+    ``stone_snapshots.object_key`` can still race ``--apply``; active
+    snapshot jobs are protected, and the registry is re-read before delete.
+    """
+    if not isinstance(storage, ObjectStorage):
+        raise RetentionError("sweep requires an ObjectStorage with list_keys")
+    if not isinstance(lifecycle, ObjectLifecycleDeleter):
+        raise RetentionError("sweep requires an exact-match lifecycle deleter")
+    if protected_keys is None and not (dsn and dsn.strip()):
+        raise RetentionError(
+            "sweep requires a PostgreSQL DSN or an explicit protected key set"
+        )
+
+    if protected_keys is None:
+        assert dsn is not None
+        with psycopg.connect(dsn, row_factory=dict_row) as conn:
+            protected = load_protected_object_keys(conn)
+    else:
+        protected = frozenset(protected_keys)
+
+    snapshot_keys = storage.list_keys(SNAPSHOT_OBJECT_KEY_PREFIX)
+    probe_listed = storage.list_keys(PROBE_OBJECT_KEY_PREFIX)
+    orphans = tuple(sorted(key for key in snapshot_keys if key not in protected))
+    deletable_probes, probe_skips = _classify_probe_keys(tuple(sorted(probe_listed)))
+
+    if dry_run:
+        return OrphanSweepResult(
+            dry_run=True,
+            orphan_keys=orphans,
+            deleted_orphan_keys=(),
+            probe_keys=deletable_probes,
+            deleted_probe_keys=(),
+            skipped=probe_skips,
+            errors=(),
+        )
+
+    deleted_orphans: list[str] = []
+    deleted_probes: list[str] = []
+    skipped: list[OrphanSweepSkip] = list(probe_skips)
+    errors: list[str] = []
+
+    for key in orphans:
+        if not _recheck_unprotected(dsn=dsn, protected_keys=protected_keys, key=key):
+            skipped.append(OrphanSweepSkip(key=key, reason="registered before delete"))
+            continue
+        try:
+            validate_object_key(key)
+            metadata = storage.head(key)
+        except ObjectNotFoundError:
+            skipped.append(OrphanSweepSkip(key=key, reason="already_absent"))
+            continue
+        except (ObjectIntegrityError, InvalidObjectKeyError) as exc:
+            skipped.append(
+                OrphanSweepSkip(key=key, reason=f"not exact-deletable: {exc}")
+            )
+            continue
+        except ObjectStorageFailureError as exc:
+            errors.append(f"head failed for {key}: {exc}")
+            break
+        if not _recheck_unprotected(dsn=dsn, protected_keys=protected_keys, key=key):
+            skipped.append(OrphanSweepSkip(key=key, reason="registered before delete"))
+            continue
+        try:
+            result = lifecycle.delete_if_matches(key, metadata)
+        except ObjectLifecycleConflictError as exc:
+            skipped.append(
+                OrphanSweepSkip(key=key, reason=f"exact match refused: {exc}")
+            )
+            continue
+        except ObjectStorageFailureError as exc:
+            errors.append(f"delete failed for {key}: {exc}")
+            break
+        if result.status is ObjectDeleteStatus.DELETED:
+            deleted_orphans.append(key)
+        else:
+            skipped.append(OrphanSweepSkip(key=key, reason="already_absent"))
+
+    if not errors:
+        for key in deletable_probes:
+            try:
+                result = lifecycle.delete_probe_leftover(key)
+            except (ObjectLifecycleError, ObjectStorageFailureError) as exc:
+                errors.append(f"probe delete failed for {key}: {exc}")
+                break
+            if result.status is ObjectDeleteStatus.DELETED:
+                deleted_probes.append(key)
+            else:
+                skipped.append(OrphanSweepSkip(key=key, reason="probe already_absent"))
+
+    return OrphanSweepResult(
+        dry_run=False,
+        orphan_keys=orphans,
+        deleted_orphan_keys=tuple(deleted_orphans),
+        probe_keys=deletable_probes,
+        deleted_probe_keys=tuple(deleted_probes),
+        skipped=tuple(skipped),
+        errors=tuple(errors),
+    )

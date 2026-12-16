@@ -505,3 +505,72 @@ def test_concurrent_conflicting_writes(moto_s3):
     assert outcomes.count("ok") == 1
     assert outcomes.count("conflict") == 5
     assert store.get(key).payload in payloads
+
+
+def test_list_keys_returns_snapshot_keys_and_probe_leftovers(moto_s3):
+    store, raw = moto_s3
+    assert store.list_keys(PROBE_KEY_PREFIX) == ()
+    sid = _stone()
+    other = uuid.uuid4()
+    first = _payload(b"list-a")
+    second = _payload(b"list-b")
+    key_a = _key(sid, 20)
+    key_b = _key(other, 1)
+    store.put_if_absent(key_a, first, _meta(sid, 20, first))
+    store.put_if_absent(key_b, second, _meta(other, 1, second))
+    probe = f"{PROBE_KEY_PREFIX}/{uuid.uuid4()}"
+    raw.put_object(Bucket=BUCKET, Key=probe, Body=b"leftover-probe")
+    assert store.list_keys("dent/v1/stones") == tuple(sorted((key_a, key_b)))
+    assert store.list_keys(f"dent/v1/stones/{sid}") == (key_a,)
+    assert store.list_keys(PROBE_KEY_PREFIX) == (probe,)
+
+
+class _PagingProbeClient(_HonoringProbeClient):
+    def __init__(self, *, truncate_without_token: bool = False) -> None:
+        super().__init__()
+        self.truncate_without_token = truncate_without_token
+        self.tokens: list[str | None] = []
+
+    def list_objects_v2(self, **kwargs):
+        token = kwargs.get("ContinuationToken")
+        self.tokens.append(token)
+        if self.truncate_without_token:
+            return {
+                "IsTruncated": True,
+                "Contents": [{"Key": f"{PROBE_KEY_PREFIX}/ignored"}],
+            }
+        prefix = kwargs["Prefix"]
+        keys = sorted(key for key in self.objects if key.startswith(prefix))
+        if token is None:
+            page = keys[:1]
+            truncated = len(keys) > 1
+            body = {
+                "IsTruncated": truncated,
+                "Contents": [{"Key": key} for key in page],
+            }
+            if truncated:
+                body["NextContinuationToken"] = "page-2"
+            return body
+        assert token == "page-2"
+        return {
+            "IsTruncated": False,
+            "Contents": [{"Key": key} for key in keys[1:]],
+        }
+
+
+def test_list_keys_follows_continuation_tokens():
+    client = _PagingProbeClient()
+    store = S3ObjectStorage(_settings(), client=client)
+    client.objects["dent/v1/stones/bbbb"] = b"b"
+    client.objects["dent/v1/stones/aaaa"] = b"a"
+    client.objects["other/ignored"] = b"no"
+    listed = store.list_keys("dent/v1/stones")
+    assert listed == ("dent/v1/stones/aaaa", "dent/v1/stones/bbbb")
+    assert client.tokens == [None, "page-2"]
+
+
+def test_list_keys_fails_closed_when_truncation_has_no_token():
+    client = _PagingProbeClient(truncate_without_token=True)
+    store = S3ObjectStorage(_settings(), client=client)
+    with pytest.raises(ObjectStorageFailureError, match="continuation token"):
+        store.list_keys("dent/v1/stones")

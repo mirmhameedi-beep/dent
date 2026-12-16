@@ -16,6 +16,7 @@ from persistence.snapshot_recovery import (
     RecoveryResult,
     RecoverySource,
 )
+from persistence.snapshot_retention import OrphanSweepResult
 from persistence.snapshot_workers import EXIT_CONFIG, EXIT_OK, EXIT_OPERATIONAL, main
 from persistence.stone_service import StoneCache
 
@@ -534,3 +535,111 @@ def test_recover_module_entrypoint_is_a_separate_process():
     )
     assert proc.returncode == EXIT_CONFIG
     assert "DENT_OBJECT_STORAGE" in proc.stderr
+
+
+def test_sweep_orphans_requires_dry_run_or_apply(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.psycopg.connect",
+        _must_not_connect,
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.sweep_unregistered_objects",
+        _must_not_connect,
+    )
+    code = main(["sweep-orphans"], environ=dict(_MEMORY_ENV))
+    err = capsys.readouterr().err
+    assert code == EXIT_CONFIG
+    assert "--dry-run" in err or "--apply" in err
+
+
+def test_sweep_orphans_refuses_implicit_memory(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.sweep_unregistered_objects",
+        _must_not_connect,
+    )
+    code = main(["sweep-orphans", "--dry-run"], environ={})
+    err = capsys.readouterr().err
+    assert code == EXIT_CONFIG
+    assert "DENT_OBJECT_STORAGE" in err
+
+
+def test_sweep_orphans_help_states_it_is_not_a_cutover(capsys):
+    code = main(["sweep-orphans", "--help"])
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "--dry-run" in out
+    assert "--apply" in out
+    assert "cutover" in out
+
+
+def _sweep_result(*, dry_run: bool, ok: bool = True) -> OrphanSweepResult:
+    return OrphanSweepResult(
+        dry_run=dry_run,
+        orphan_keys=("dent/v1/stones/orphan",) if dry_run else (),
+        deleted_orphan_keys=() if dry_run or not ok else ("dent/v1/stones/orphan",),
+        probe_keys=(),
+        deleted_probe_keys=(),
+        skipped=(),
+        errors=() if ok else ("head failed",),
+    )
+
+
+def test_sweep_dry_run_wires_storage_and_does_not_apply(capsys, monkeypatch):
+    calls: list[dict] = []
+
+    def _sweep(**kwargs):
+        calls.append(kwargs)
+        return _sweep_result(dry_run=True)
+
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.sweep_unregistered_objects",
+        _sweep,
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.cleanup_snapshot",
+        _forbid_publish,
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.verify_and_publish_snapshot",
+        _forbid_publish,
+    )
+    code = main(["sweep-orphans", "--dry-run"], environ=dict(_MEMORY_ENV))
+    payload = json.loads(capsys.readouterr().out)
+    assert code == EXIT_OK
+    assert payload["command"] == "sweep-orphans"
+    assert payload["dry_run"] is True
+    assert payload["deleted_orphan_keys"] == []
+    assert len(calls) == 1
+    assert calls[0]["dry_run"] is True
+    assert calls[0]["dsn"] == _MEMORY_ENV["DENT_STAGE21_DSN"]
+    assert calls[0]["storage"] is calls[0]["lifecycle"]
+
+
+def test_sweep_apply_is_opt_in(capsys, monkeypatch):
+    calls: list[dict] = []
+
+    def _sweep(**kwargs):
+        calls.append(kwargs)
+        return _sweep_result(dry_run=False)
+
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.sweep_unregistered_objects",
+        _sweep,
+    )
+    code = main(["sweep-orphans", "--apply"], environ=dict(_MEMORY_ENV))
+    payload = json.loads(capsys.readouterr().out)
+    assert code == EXIT_OK
+    assert payload["dry_run"] is False
+    assert calls[0]["dry_run"] is False
+
+
+def test_sweep_storage_error_is_operational(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.sweep_unregistered_objects",
+        lambda **_kwargs: _sweep_result(dry_run=False, ok=False),
+    )
+    code = main(["sweep-orphans", "--apply"], environ=dict(_MEMORY_ENV))
+    payload = json.loads(capsys.readouterr().out)
+    assert code == EXIT_OPERATIONAL
+    assert payload["ok"] is False
+    assert payload["errors"] == ["head failed"]

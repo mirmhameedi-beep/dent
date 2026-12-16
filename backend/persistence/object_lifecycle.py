@@ -7,6 +7,10 @@ through this lifecycle capability after durable PostgreSQL intent.
 ``InMemoryObjectStorage`` implements this for tests. ``S3ObjectStorage``
 implements it for the opt-in S3-compatible adapter. Neither is a production
 cutover.
+
+Startup-probe leftovers are not snapshots. ``delete_probe_leftover`` deletes
+one exact ``dent-internal/conditional-write-probe/<uuid>`` key. It is not a
+prefix delete and it is not part of snapshot retention.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ from .object_storage import (
     ObjectStorageFailureError,
     metadata_matches,
     validate_object_key,
+    validate_probe_object_key,
 )
 
 
@@ -63,6 +68,17 @@ class ObjectLifecycleDeleter(ABC):
         different immutable metadata.
         Raises ``ObjectStorageFailureError`` for transient backend failures.
         """
+
+    def delete_probe_leftover(self, key: str) -> ObjectDeleteResult:
+        """Delete one exact startup-probe key.
+
+        Not a snapshot delete. Adapters that do not store probe leftovers raise
+        ``ObjectLifecycleError``. There is no prefix delete.
+        """
+        validate_probe_object_key(key)
+        raise ObjectLifecycleError(
+            "this lifecycle adapter does not delete startup probe leftovers"
+        )
 
 
 def require_exact_delete_match(

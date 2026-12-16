@@ -26,10 +26,12 @@ from .object_storage import (
     ObjectStorageFailureError,
     RetrievedObject,
     StoredObjectRef,
+    list_prefix_bound,
     prepare_create,
     resolve_put_if_absent,
     sha256_hex,
     validate_object_key,
+    validate_probe_object_key,
 )
 
 
@@ -58,6 +60,7 @@ class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._objects: dict[str, _CompleteObject] = {}
+        self._probe_leftovers: dict[str, bytes] = {}
         self._forced_failure: BaseException | None = None
         self.before_commit: Callable[["InMemoryObjectStorage", str], None] | None = None
         self.before_get: Callable[[str], None] | None = None
@@ -158,6 +161,20 @@ class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
         with self._lock:
             return key in self._objects
 
+    def list_keys(self, prefix: str) -> tuple[str, ...]:
+        bound = list_prefix_bound(prefix)
+        with self._lock:
+            self._raise_if_forced()
+            keys = [key for key in self._objects if key.startswith(bound)]
+            keys.extend(key for key in self._probe_leftovers if key.startswith(bound))
+        return tuple(sorted(set(keys)))
+
+    def _plant_probe_leftover_for_tests(self, key: str) -> None:
+        """Insert one startup-probe leftover. Not a snapshot create."""
+        validate_probe_object_key(key)
+        with self._lock:
+            self._probe_leftovers[key] = b"dent-conditional-write-probe-leftover"
+
     def _corrupt_payload_for_tests(self, key: str, new_payload: bytes) -> None:
         """Mutate stored bytes without updating metadata (test-only corruption)."""
         with self._lock:
@@ -191,4 +208,16 @@ class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
             if status is ObjectDeleteStatus.ALREADY_ABSENT:
                 return ObjectDeleteResult(key=key, status=status)
             del self._objects[key]
+            return ObjectDeleteResult(key=key, status=ObjectDeleteStatus.DELETED)
+
+    def delete_probe_leftover(self, key: str) -> ObjectDeleteResult:
+        """Delete one exact planted startup-probe key. Not a snapshot delete."""
+        validate_probe_object_key(key)
+        with self._lock:
+            self._raise_if_forced()
+            if key not in self._probe_leftovers:
+                return ObjectDeleteResult(
+                    key=key, status=ObjectDeleteStatus.ALREADY_ABSENT
+                )
+            del self._probe_leftovers[key]
             return ObjectDeleteResult(key=key, status=ObjectDeleteStatus.DELETED)

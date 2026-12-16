@@ -19,7 +19,9 @@ returns an idempotent hit or ``ImmutableObjectConflictError``.
 Deletion uses ``DeleteObject`` with ``If-Match`` on the ETag observed after
 the metadata comparison. A missing ETag or an unsupported conditional delete
 raises ``ObjectStorageFailureError`` and does not fall back to an
-unconditional delete.
+unconditional delete. Listing is a read of the snapshot prefix or the
+startup-probe prefix. Probe leftover deletion is one exact key, also
+conditional on the ETag, and is not a snapshot delete.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ from .object_lifecycle import (
     require_exact_delete_match,
 )
 from .object_storage import (
+    PROBE_OBJECT_KEY_PREFIX as PROBE_KEY_PREFIX,
     ImmutableObjectMetadata,
     ObjectIntegrityError,
     ObjectNotFoundError,
@@ -40,18 +43,19 @@ from .object_storage import (
     ObjectStorageFailureError,
     RetrievedObject,
     StoredObjectRef,
+    list_prefix_bound,
     prepare_create,
     resolve_put_if_absent,
     sha256_hex,
     snapshot_object_key,
     validate_immutable_metadata,
     validate_object_key,
+    validate_probe_object_key,
 )
 from .object_storage_config import ObjectStorageConfigError, S3ObjectStorageSettings
 
 # Outside the snapshot key namespace. Startup probes land here and are deleted
 # before the adapter accepts snapshot traffic. Leftovers are not snapshots.
-PROBE_KEY_PREFIX = "dent-internal/conditional-write-probe"
 _PROBE_BODY = b"dent-conditional-write-probe-v1"
 _PROBE_BODY_OTHER = b"dent-conditional-write-probe-v1-other"
 _META_VERSION = "1"
@@ -276,6 +280,48 @@ class S3ObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
             return False
         return True
 
+    def list_keys(self, prefix: str) -> tuple[str, ...]:
+        """List complete keys under a snapshot or startup-probe prefix.
+
+        Uses ``ListObjectsV2`` pagination. Does not delete. A truncated page
+        without a continuation token fails closed.
+        """
+        bound = list_prefix_bound(prefix)
+        _, _, boto_core_error, client_error = _require_boto3()
+        found: list[str] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {
+                "Bucket": self._bucket,
+                "Prefix": bound,
+                "MaxKeys": 1000,
+            }
+            if token is not None:
+                kwargs["ContinuationToken"] = token
+            try:
+                response = self._client.list_objects_v2(**kwargs)
+            except client_error as exc:
+                raise ObjectStorageFailureError(
+                    f"S3 list failed for prefix={prefix!r}: {_error_summary(exc)}"
+                ) from exc
+            except boto_core_error as exc:
+                raise ObjectStorageFailureError(
+                    f"S3 list failed for prefix={prefix!r} ({type(exc).__name__})."
+                ) from exc
+            for item in response.get("Contents") or []:
+                key = item.get("Key") if isinstance(item, dict) else None
+                if isinstance(key, str) and key.startswith(bound) and not key.endswith("/"):
+                    found.append(key)
+            if not response.get("IsTruncated"):
+                break
+            token = response.get("NextContinuationToken")
+            if not isinstance(token, str) or not token:
+                raise ObjectStorageFailureError(
+                    f"S3 list for prefix={prefix!r} was truncated without a "
+                    "continuation token"
+                )
+        return tuple(sorted(set(found)))
+
     def delete_if_matches(
         self,
         key: str,
@@ -335,6 +381,59 @@ class S3ObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
         except boto_core_error as exc:
             raise ObjectStorageFailureError(
                 f"S3 conditional delete failed for key={key!r} ({type(exc).__name__})."
+            ) from exc
+        return ObjectDeleteResult(key=key, status=ObjectDeleteStatus.DELETED)
+
+    def delete_probe_leftover(self, key: str) -> ObjectDeleteResult:
+        """Delete one exact startup-probe key with ``If-Match``.
+
+        Not a snapshot delete and not a prefix delete. A missing ETag fails
+        closed rather than falling back to an unconditional delete.
+        """
+        validate_probe_object_key(key)
+        _, _, boto_core_error, client_error = _require_boto3()
+        try:
+            response = self._client.head_object(Bucket=self._bucket, Key=key)
+        except client_error as exc:
+            if _is_not_found(exc):
+                return ObjectDeleteResult(
+                    key=key, status=ObjectDeleteStatus.ALREADY_ABSENT
+                )
+            raise ObjectStorageFailureError(
+                f"S3 head before probe delete failed for key={key!r}: "
+                f"{_error_summary(exc)}"
+            ) from exc
+        except boto_core_error as exc:
+            raise ObjectStorageFailureError(
+                f"S3 head before probe delete failed for key={key!r} "
+                f"({type(exc).__name__})."
+            ) from exc
+        etag = response.get("ETag")
+        if not isinstance(etag, str) or not etag:
+            raise ObjectStorageFailureError(
+                f"refusing to delete probe {key!r}: head response has no ETag, "
+                "so a conditional delete is impossible"
+            )
+        try:
+            self._client.delete_object(Bucket=self._bucket, Key=key, IfMatch=etag)
+        except client_error as exc:
+            if _is_not_found(exc):
+                return ObjectDeleteResult(
+                    key=key, status=ObjectDeleteStatus.ALREADY_ABSENT
+                )
+            if _is_precondition(exc):
+                raise ObjectStorageFailureError(
+                    f"conditional probe delete lost a race for key={key!r}; "
+                    "object was not unconditionally deleted"
+                ) from exc
+            raise ObjectStorageFailureError(
+                f"S3 conditional probe delete failed for key={key!r}: "
+                f"{_error_summary(exc)}. Unconditional delete was not attempted."
+            ) from exc
+        except boto_core_error as exc:
+            raise ObjectStorageFailureError(
+                f"S3 conditional probe delete failed for key={key!r} "
+                f"({type(exc).__name__})."
             ) from exc
         return ObjectDeleteResult(key=key, status=ObjectDeleteStatus.DELETED)
 

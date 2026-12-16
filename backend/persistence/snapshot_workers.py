@@ -17,11 +17,17 @@ retention plan has already declared unretained. It refuses to start on
 implicit in-memory storage, because a fresh empty store would look like every
 object was already absent and PostgreSQL cleanup would still complete.
 
+``sweep-orphans`` lists snapshot keys with no registry row and leftover
+startup probes. ``--dry-run`` does not delete. ``--apply`` exact-match
+deletes those keys. It is opt-in, it is not scheduled, and it does not
+authorise production cutover.
+
 Run from ``backend``::
 
     python -m persistence.snapshot_workers verify-publish --help
     python -m persistence.snapshot_workers recover --help
     python -m persistence.snapshot_workers retain-cleanup --help
+    python -m persistence.snapshot_workers sweep-orphans --help
 """
 from __future__ import annotations
 
@@ -42,7 +48,7 @@ from psycopg.rows import dict_row
 from physics.asset import AssetIntegrityError
 
 from .object_lifecycle import ObjectLifecycleDeleter
-from .object_storage import ObjectStorageError, snapshot_object_key
+from .object_storage import ObjectStorage, ObjectStorageError, snapshot_object_key
 from .object_storage_config import (
     ObjectStorageConfigError,
     build_worker_object_storage,
@@ -56,10 +62,12 @@ from .snapshot_recovery import RecoveryResult, recover_stone_state
 from .snapshot_retention import (
     CleanupProtectedError,
     CleanupResult,
+    OrphanSweepResult,
     RetentionError,
     cleanup_snapshot,
     plan_snapshot_retention,
     reconcile_cleanup_intent,
+    sweep_unregistered_objects,
 )
 from .stone_service import StoneCache
 
@@ -220,6 +228,20 @@ def _emit(payload: dict[str, object]) -> None:
     sys.stdout.flush()
 
 
+def _sweep_payload(result: OrphanSweepResult) -> dict[str, object]:
+    return {
+        "command": "sweep-orphans",
+        "dry_run": result.dry_run,
+        "ok": result.ok,
+        "orphan_keys": list(result.orphan_keys),
+        "deleted_orphan_keys": list(result.deleted_orphan_keys),
+        "probe_keys": list(result.probe_keys),
+        "deleted_probe_keys": list(result.deleted_probe_keys),
+        "skipped": [{"key": item.key, "reason": item.reason} for item in result.skipped],
+        "errors": list(result.errors),
+    }
+
+
 def _retention_payload(report: RetentionPassReport) -> dict[str, object]:
     return {
         "command": "retain-cleanup",
@@ -325,6 +347,42 @@ def run_retain_cleanup(args: argparse.Namespace, *, dsn: str, storage: object) -
             return EXIT_OK
 
 
+def run_sweep_orphans(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
+    """List or exact-delete unregistered keys and startup-probe leftovers.
+
+    Requires ``--dry-run`` or ``--apply``. Does not capture, publish, or move
+    ``last_snapshot_*``. Does not change the default object store.
+    """
+    if not isinstance(storage, ObjectStorage) or not isinstance(
+        storage, ObjectLifecycleDeleter
+    ):
+        raise WorkerConfigError(
+            "object storage adapter does not implement listing and "
+            "exact-match lifecycle delete"
+        )
+    try:
+        result = sweep_unregistered_objects(
+            storage=storage,
+            lifecycle=storage,
+            dry_run=not bool(args.apply),
+            dsn=dsn,
+        )
+    except psycopg.OperationalError:
+        print(
+            "database connection failed "
+            f"({psycopg.OperationalError.__name__})",
+            file=sys.stderr,
+        )
+        return EXIT_OPERATIONAL
+    except RetentionError as exc:
+        print(f"sweep-orphans failed: {exc}", file=sys.stderr)
+        return EXIT_OPERATIONAL
+    _emit(_sweep_payload(result))
+    if not result.ok:
+        return EXIT_OPERATIONAL
+    return EXIT_OK
+
+
 def _recovery_result_dict(result: RecoveryResult) -> dict[str, object]:
     source = None if result.recovery_source is None else result.recovery_source.value
     return {
@@ -412,9 +470,10 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m persistence.snapshot_workers",
         description=(
             "Verify/publish a stored snapshot, recover stone state from "
-            "published snapshots, or run retention cleanup as a separate "
-            "process. Does not capture or upload, does not deploy a Railway "
-            "worker, and does not switch the default store off memory."
+            "published snapshots, run retention cleanup, or sweep unregistered "
+            "object keys as a separate process. Does not capture or upload, "
+            "does not deploy a Railway worker, and does not switch the "
+            "default store off memory."
         ),
     )
     parser.add_argument(
@@ -484,6 +543,30 @@ def _parser() -> argparse.ArgumentParser:
         default=None,
         help="Repeat until interrupted. Minimum 1 second. Omit for one pass.",
     )
+
+    sweep = sub.add_parser(
+        "sweep-orphans",
+        help="List or exact-delete unregistered keys and probe leftovers.",
+        description=(
+            "List snapshot keys with no stone_snapshots row, no open or "
+            "cancelled cleanup intent, and no active snapshot job, plus "
+            "leftover startup probe keys. --dry-run does not delete. "
+            "--apply deletes an orphan only when stored metadata still "
+            "matches, and deletes one exact probe key at a time. "
+            "This does not deploy Railway or authorise production cutover."
+        ),
+    )
+    sweep_mode = sweep.add_mutually_exclusive_group(required=True)
+    sweep_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List orphans and probe leftovers. Does not delete.",
+    )
+    sweep_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="Exact-match delete listed orphans and sweep probe leftovers.",
+    )
     return parser
 
 
@@ -517,6 +600,8 @@ def main(
             return run_recover(args, dsn=dsn, storage=storage)
         if args.command == "retain-cleanup":
             return run_retain_cleanup(args, dsn=dsn, storage=storage)
+        if args.command == "sweep-orphans":
+            return run_sweep_orphans(args, dsn=dsn, storage=storage)
         raise WorkerConfigError(f"unknown command {args.command!r}")
     except (WorkerConfigError, ObjectStorageConfigError) as exc:
         print(str(exc), file=sys.stderr)

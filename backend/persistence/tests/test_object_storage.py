@@ -15,6 +15,7 @@ import pytest
 
 from persistence.object_storage import (
     DENTSNP1_CONTENT_TYPE,
+    PROBE_OBJECT_KEY_PREFIX,
     ImmutableObjectConflictError,
     ImmutableObjectMetadata,
     InvalidObjectKeyError,
@@ -353,3 +354,39 @@ def test_concurrent_identical_retries_after_create():
         futs = [pool.submit(worker) for _ in range(12)]
         refs = [f.result(timeout=30) for f in futs]
     assert all(r.created is False for r in refs)
+
+
+def test_list_keys_is_prefix_scoped_and_sorted():
+    store = InMemoryObjectStorage()
+    sid_a = _stone()
+    sid_b = uuid.uuid4()
+    later = _payload(b"later")
+    earlier = _payload(b"earlier")
+    other = _payload(b"other-stone")
+    key_later = _key(sid_a, 3)
+    key_earlier = _key(sid_a, 1)
+    key_other = _key(sid_b, 1)
+    store.put_if_absent(key_later, later, _meta(sid_a, 3, later))
+    store.put_if_absent(key_earlier, earlier, _meta(sid_a, 1, earlier))
+    store.put_if_absent(key_other, other, _meta(sid_b, 1, other))
+
+    listed = store.list_keys("dent/v1/stones")
+    assert listed == tuple(sorted((key_later, key_earlier, key_other)))
+    stone_prefix = f"dent/v1/stones/{sid_a}"
+    assert store.list_keys(stone_prefix) == tuple(sorted((key_later, key_earlier)))
+    assert key_other not in store.list_keys(stone_prefix)
+
+
+def test_list_keys_rejects_unsafe_or_foreign_prefix():
+    store = InMemoryObjectStorage()
+    for prefix in ("", "other/prefix", "dent/v1/stones/", "dent/v1/stone", "../dent/v1/stones"):
+        with pytest.raises(InvalidObjectKeyError):
+            store.list_keys(prefix)
+
+
+def test_list_keys_sees_probe_leftover_only_under_probe_prefix():
+    store = InMemoryObjectStorage()
+    probe = f"{PROBE_OBJECT_KEY_PREFIX}/{uuid.uuid4()}"
+    store._plant_probe_leftover_for_tests(probe)
+    assert store.list_keys(PROBE_OBJECT_KEY_PREFIX) == (probe,)
+    assert store.list_keys("dent/v1/stones") == ()

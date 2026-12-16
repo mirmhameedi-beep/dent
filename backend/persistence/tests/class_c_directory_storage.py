@@ -34,6 +34,7 @@ from persistence.object_storage import (
     RetrievedObject,
     StoredObjectRef,
     build_dentsnp1_metadata,
+    list_prefix_bound,
     prepare_create,
     resolve_put_if_absent,
     sha256_hex,
@@ -198,6 +199,12 @@ class DirectoryObjectStorage(ObjectStorage):
 
     def exists(self, key: str) -> bool:
         return self._read_published(key) is not None
+
+    def list_keys(self, prefix: str) -> tuple[str, ...]:
+        bound = list_prefix_bound(prefix)
+        return tuple(
+            key for key in self.published_object_keys() if key.startswith(bound)
+        )
 
     def _published_dir(self, key: str) -> Path:
         validate_object_key(key)

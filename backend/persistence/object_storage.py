@@ -35,6 +35,10 @@ DENTSNP1_CONTENT_TYPE: str = "application/vnd.dent.snapshot.dentsnp1"
 # Key namespace prefix — all snapshot object keys must live under this root.
 SNAPSHOT_OBJECT_KEY_PREFIX: str = "dent/v1/stones"
 
+# Startup conditional-write probes. Not snapshot keys. Listing and an exact
+# leftover delete are allowed; create-if-absent still rejects this prefix.
+PROBE_OBJECT_KEY_PREFIX: str = "dent-internal/conditional-write-probe"
+
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _KEY_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAX_KEY_LEN: int = 512
@@ -162,29 +166,77 @@ def snapshot_object_key(
     return key
 
 
-def validate_object_key(key: str) -> None:
-    """Reject unsafe / malformed object keys."""
-    if not isinstance(key, str) or not key:
-        raise InvalidObjectKeyError("object key must be a non-empty string")
-    if len(key) > _MAX_KEY_LEN:
-        raise InvalidObjectKeyError(f"object key exceeds {_MAX_KEY_LEN} characters")
-    if key.startswith("/") or key.endswith("/"):
-        raise InvalidObjectKeyError("object key must not start or end with '/'")
-    if "\\" in key or "\0" in key:
-        raise InvalidObjectKeyError("object key contains illegal characters")
-    if "//" in key or "/./" in key or "/../" in key or key in (".", ".."):
-        raise InvalidObjectKeyError("object key path traversal is forbidden")
-    segments = key.split("/")
+def _reject_unsafe_path(value: str, *, kind: str) -> None:
+    """Reject empty, oversized, or traversable key text. Does not check namespace."""
+    if not isinstance(value, str) or not value:
+        raise InvalidObjectKeyError(f"{kind} must be a non-empty string")
+    if len(value) > _MAX_KEY_LEN:
+        raise InvalidObjectKeyError(f"{kind} exceeds {_MAX_KEY_LEN} characters")
+    if value.startswith("/") or value.endswith("/"):
+        raise InvalidObjectKeyError(f"{kind} must not start or end with '/'")
+    if "\\" in value or "\0" in value:
+        raise InvalidObjectKeyError(f"{kind} contains illegal characters")
+    if "//" in value or "/./" in value or "/../" in value or value in (".", ".."):
+        raise InvalidObjectKeyError(f"{kind} path traversal is forbidden")
+    segments = value.split("/")
     if any(seg in ("", ".", "..") for seg in segments):
-        raise InvalidObjectKeyError("object key has empty or relative segments")
+        raise InvalidObjectKeyError(f"{kind} has empty or relative segments")
     for seg in segments:
         if not _KEY_SEGMENT_RE.fullmatch(seg):
             raise InvalidObjectKeyError(
-                f"object key segment {seg!r} is not in the allowed charset"
+                f"{kind} segment {seg!r} is not in the allowed charset"
             )
+
+
+def validate_object_key(key: str) -> None:
+    """Reject unsafe / malformed snapshot object keys."""
+    _reject_unsafe_path(key, kind="object key")
     if not key.startswith(f"{SNAPSHOT_OBJECT_KEY_PREFIX}/"):
         raise InvalidObjectKeyError(
             f"object key must start with {SNAPSHOT_OBJECT_KEY_PREFIX}/"
+        )
+
+
+def _under_root(prefix: str, root: str) -> bool:
+    return prefix == root or prefix.startswith(root + "/")
+
+
+def list_prefix_bound(prefix: str) -> str:
+    """Validate a list prefix and return the descendant bound, with a trailing slash.
+
+    Listing is a read. The snapshot namespace and the startup-probe namespace
+    are the only roots. The bound itself is not an object key.
+    """
+    _reject_unsafe_path(prefix, kind="list prefix")
+    if not (
+        _under_root(prefix, SNAPSHOT_OBJECT_KEY_PREFIX)
+        or _under_root(prefix, PROBE_OBJECT_KEY_PREFIX)
+    ):
+        raise InvalidObjectKeyError(
+            "list prefix must be the snapshot namespace, the startup-probe "
+            "namespace, or a prefix under one of them"
+        )
+    return prefix + "/"
+
+
+def validate_probe_object_key(key: str) -> None:
+    """Exact startup-probe key: ``dent-internal/conditional-write-probe/<uuid>``."""
+    _reject_unsafe_path(key, kind="probe object key")
+    marker = f"{PROBE_OBJECT_KEY_PREFIX}/"
+    if not key.startswith(marker):
+        raise InvalidObjectKeyError(f"probe object key must start with {marker}")
+    segment = key[len(marker) :]
+    if "/" in segment:
+        raise InvalidObjectKeyError("probe object key must have one uuid segment")
+    try:
+        parsed = uuid.UUID(segment)
+    except ValueError as exc:
+        raise InvalidObjectKeyError(
+            "probe object key segment must be a UUID"
+        ) from exc
+    if segment != str(parsed):
+        raise InvalidObjectKeyError(
+            "probe object key uuid must be canonical lowercase"
         )
 
 
@@ -325,6 +377,14 @@ class ObjectStorage(ABC):
     @abstractmethod
     def exists(self, key: str) -> bool:
         """Return True if a complete object is visible under ``key``."""
+
+    @abstractmethod
+    def list_keys(self, prefix: str) -> tuple[str, ...]:
+        """Return complete object keys under ``prefix``, sorted and unique.
+
+        ``prefix`` is validated by ``list_prefix_bound``. This does not delete
+        and does not authorise a provider cutover.
+        """
 
 
 def resolve_put_if_absent(
