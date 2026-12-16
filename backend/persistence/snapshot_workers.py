@@ -19,8 +19,10 @@ object was already absent and PostgreSQL cleanup would still complete.
 
 ``sweep-orphans`` lists snapshot keys with no registry row and leftover
 startup probes. ``--dry-run`` does not delete. ``--apply`` exact-match
-deletes those keys. It is opt-in, it is not scheduled, and it does not
-authorise production cutover.
+deletes a snapshot key only when it is strictly older than the apply grace
+and a post-pause registry re-read still leaves it unprotected. Young
+unregistered objects are listed and not deleted. It is opt-in, it is not
+scheduled, and it does not authorise production cutover.
 
 Run from ``backend``::
 
@@ -60,11 +62,14 @@ from .snapshot_publish import (
 )
 from .snapshot_recovery import RecoveryResult, recover_stone_state
 from .snapshot_retention import (
+    ORPHAN_APPLY_GRACE,
+    ORPHAN_APPLY_RECHECK_DELAY,
     CleanupProtectedError,
     CleanupResult,
     OrphanSweepResult,
     RetentionError,
     cleanup_snapshot,
+    orphan_apply_grace_label,
     plan_snapshot_retention,
     reconcile_cleanup_intent,
     sweep_unregistered_objects,
@@ -350,8 +355,10 @@ def run_retain_cleanup(args: argparse.Namespace, *, dsn: str, storage: object) -
 def run_sweep_orphans(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
     """List or exact-delete unregistered keys and startup-probe leftovers.
 
-    Requires ``--dry-run`` or ``--apply``. Does not capture, publish, or move
-    ``last_snapshot_*``. Does not change the default object store.
+    Requires ``--dry-run`` or ``--apply``. ``--apply`` uses the default grace
+    window and post-pause re-read; this command cannot shrink that window.
+    Does not capture, publish, or move ``last_snapshot_*``. Does not change
+    the default object store.
     """
     if not isinstance(storage, ObjectStorage) or not isinstance(
         storage, ObjectLifecycleDeleter
@@ -544,6 +551,7 @@ def _parser() -> argparse.ArgumentParser:
         help="Repeat until interrupted. Minimum 1 second. Omit for one pass.",
     )
 
+    grace_label = orphan_apply_grace_label(ORPHAN_APPLY_GRACE)
     sweep = sub.add_parser(
         "sweep-orphans",
         help="List or exact-delete unregistered keys and probe leftovers.",
@@ -551,8 +559,12 @@ def _parser() -> argparse.ArgumentParser:
             "List snapshot keys with no stone_snapshots row, no open or "
             "cancelled cleanup intent, and no active snapshot job, plus "
             "leftover startup probe keys. --dry-run does not delete. "
-            "--apply deletes an orphan only when stored metadata still "
-            "matches, and deletes one exact probe key at a time. "
+            f"--apply deletes an orphan only when it is older than {grace_label}, "
+            "a fresh check after a "
+            f"{ORPHAN_APPLY_RECHECK_DELAY:g}s pause still leaves it unprotected, "
+            "and stored metadata still matches. Objects newer than that grace, "
+            "or with no stored timestamp, are skipped. Probe leftovers are one "
+            "exact key at a time and are not covered by the grace window. "
             "This does not deploy Railway or authorise production cutover."
         ),
     )

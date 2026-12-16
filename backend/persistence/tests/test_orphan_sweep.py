@@ -4,10 +4,14 @@ Memory cases stand in for the registry with an explicit protected-key set.
 The moto case talks to in-process S3, not a live bucket and not ``s3_live``.
 The PostgreSQL case is the real ``stone_snapshots`` / intent / job check.
 Default object storage stays in memory. This is not a cutover.
+
+``--apply`` refuses a just-uploaded key with no registry row and no active
+job. Tests that expect a delete pass a clock past ``ORPHAN_APPLY_GRACE``.
 """
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import boto3
 import psycopg
@@ -27,6 +31,8 @@ from persistence.object_storage_config import S3ObjectStorageSettings, build_obj
 from persistence.object_storage_memory import InMemoryObjectStorage
 from persistence.object_storage_s3 import PROBE_KEY_PREFIX, S3ObjectStorage
 from persistence.snapshot_retention import (
+    ORPHAN_APPLY_GRACE,
+    ORPHAN_APPLY_RECHECK_DELAY,
     canonical_job_object_keys,
     load_protected_object_keys,
     sweep_unregistered_objects,
@@ -53,6 +59,11 @@ def _put(storage, stone_id: uuid.UUID, seq: int, tag: bytes) -> str:
 
 def _probe() -> str:
     return f"{PROBE_OBJECT_KEY_PREFIX}/{uuid.uuid4()}"
+
+
+def _after_grace() -> datetime:
+    """Clock reading that makes a just-published object strictly older than the grace."""
+    return datetime.now(timezone.utc) + ORPHAN_APPLY_GRACE + timedelta(seconds=5)
 
 
 def test_default_store_stays_in_memory():
@@ -127,6 +138,8 @@ def test_apply_deletes_exact_orphan_and_probe_and_keeps_registered():
         lifecycle=listed,
         dry_run=False,
         protected_keys={registered},
+        now=_after_grace(),
+        recheck_delay_s=0,
     )
     assert result.ok is True
     assert result.dry_run is False
@@ -145,11 +158,137 @@ def test_apply_deletes_exact_orphan_and_probe_and_keeps_registered():
         lifecycle=listed,
         dry_run=False,
         protected_keys={registered},
+        now=_after_grace(),
+        recheck_delay_s=0,
     )
     assert again.deleted_orphan_keys == ()
     assert again.deleted_probe_keys == ()
     assert again.ok is True
     assert listed.exists(registered)
+
+
+def test_apply_grace_and_recheck_delay_stay_positive():
+    assert ORPHAN_APPLY_GRACE >= timedelta(minutes=15)
+    assert ORPHAN_APPLY_RECHECK_DELAY >= 0.2
+
+
+def test_apply_refuses_just_uploaded_object_with_no_registry_or_job():
+    """Object is in the bucket; stone_snapshots.object_key is not; no job covers it."""
+    store = InMemoryObjectStorage()
+    uploaded = _put(store, _stone(), 8, b"inflight")
+
+    dry = sweep_unregistered_objects(
+        storage=store,
+        lifecycle=store,
+        dry_run=True,
+        protected_keys=set(),
+    )
+    assert dry.dry_run is True
+    assert dry.orphan_keys == (uploaded,)
+    assert dry.deleted_orphan_keys == ()
+    assert store.exists(uploaded)
+
+    applied = sweep_unregistered_objects(
+        storage=store,
+        lifecycle=store,
+        dry_run=False,
+        protected_keys=set(),
+    )
+    assert applied.ok is True
+    assert applied.orphan_keys == (uploaded,)
+    assert applied.deleted_orphan_keys == ()
+    assert store.exists(uploaded)
+    assert any(
+        item.key == uploaded and "within apply grace" in item.reason
+        for item in applied.skipped
+    )
+
+
+def test_apply_refuses_object_exactly_at_grace_boundary():
+    store = InMemoryObjectStorage()
+    key = _put(store, _stone(), 11, b"boundary")
+    published = store.stored_at(key)
+    assert published is not None
+    held = sweep_unregistered_objects(
+        storage=store,
+        lifecycle=store,
+        dry_run=False,
+        protected_keys=set(),
+        now=published + ORPHAN_APPLY_GRACE,
+        recheck_delay_s=0,
+    )
+    assert held.deleted_orphan_keys == ()
+    assert store.exists(key)
+    assert any("within apply grace" in item.reason for item in held.skipped)
+
+
+def test_apply_recheck_after_pause_sees_registry_insert():
+    """Aged object, still unprotected on the early reads; the row lands in the pause."""
+    store = InMemoryObjectStorage()
+    key = _put(store, _stone(), 12, b"lands-late")
+    protected: set[str] = set()
+
+    def land(seen: str) -> None:
+        assert seen == key
+        protected.add(seen)
+
+    result = sweep_unregistered_objects(
+        storage=store,
+        lifecycle=store,
+        dry_run=False,
+        protected_keys=protected,
+        now=_after_grace(),
+        recheck_delay_s=0,
+        before_apply_recheck=land,
+    )
+    assert result.ok is True
+    assert result.deleted_orphan_keys == ()
+    assert store.exists(key)
+    assert any(
+        item.key == key and item.reason == "registered before delete"
+        for item in result.skipped
+    )
+
+
+def test_apply_refuses_when_publish_time_is_missing():
+    store = InMemoryObjectStorage()
+    key = _put(store, _stone(), 13, b"untimed")
+    with store._lock:
+        store._objects[key].stored_at = None
+    result = sweep_unregistered_objects(
+        storage=store,
+        lifecycle=store,
+        dry_run=False,
+        protected_keys=set(),
+        now=_after_grace(),
+        recheck_delay_s=0,
+    )
+    assert result.deleted_orphan_keys == ()
+    assert store.exists(key)
+    assert any(
+        item.key == key and item.reason == "object age unknown; refusing delete"
+        for item in result.skipped
+    )
+
+
+def test_apply_rejects_a_disabled_grace_or_naive_clock():
+    store = InMemoryObjectStorage()
+    with pytest.raises(Exception, match="grace must be positive"):
+        sweep_unregistered_objects(
+            storage=store,
+            lifecycle=store,
+            dry_run=True,
+            protected_keys=set(),
+            grace=timedelta(0),
+        )
+    with pytest.raises(Exception, match="timezone-aware"):
+        sweep_unregistered_objects(
+            storage=store,
+            lifecycle=store,
+            dry_run=True,
+            protected_keys=set(),
+            now=datetime(2026, 1, 1, 0, 0, 0),
+        )
 
 
 def test_apply_skips_metadata_mismatch_and_corrupt_heads():
@@ -166,6 +305,8 @@ def test_apply_skips_metadata_mismatch_and_corrupt_heads():
         lifecycle=conflict,
         dry_run=False,
         protected_keys=set(),
+        now=_after_grace(),
+        recheck_delay_s=0,
     )
     assert refused.ok is True
     assert refused.deleted_orphan_keys == ()
@@ -279,6 +420,8 @@ def test_moto_sweep_deletes_unregistered_key_and_probe_leftover():
             lifecycle=store,
             dry_run=False,
             protected_keys={registered},
+            now=_after_grace(),
+            recheck_delay_s=0,
         )
         assert applied.ok is True
         assert applied.deleted_orphan_keys == (orphan,)
@@ -287,6 +430,83 @@ def test_moto_sweep_deletes_unregistered_key_and_probe_leftover():
         assert store.exists(orphan) is False
         assert store.list_keys(PROBE_KEY_PREFIX) == (junk,)
         raw.head_object(Bucket=BUCKET, Key=junk)
+
+
+def test_moto_apply_refuses_just_uploaded_unregistered_object():
+    """In-process moto. Uploaded key, no registry row, no active job."""
+    with mock_aws():
+        raw = boto3.client(
+            "s3",
+            region_name=REGION,
+            endpoint_url=ENDPOINT,
+            aws_access_key_id="test-access-key",
+            aws_secret_access_key="test-secret-key",
+        )
+        raw.create_bucket(Bucket=BUCKET)
+        store = S3ObjectStorage(_s3_settings())
+        uploaded = _put(store, _stone(), 8, b"moto-inflight")
+        assert store.stored_at(uploaded) is not None
+
+        dry = sweep_unregistered_objects(
+            storage=store,
+            lifecycle=store,
+            dry_run=True,
+            protected_keys=set(),
+        )
+        assert dry.orphan_keys == (uploaded,)
+        assert dry.deleted_orphan_keys == ()
+        assert store.exists(uploaded)
+
+        applied = sweep_unregistered_objects(
+            storage=store,
+            lifecycle=store,
+            dry_run=False,
+            protected_keys=set(),
+        )
+        assert applied.ok is True
+        assert applied.deleted_orphan_keys == ()
+        assert store.exists(uploaded)
+        assert any(
+            item.key == uploaded and "within apply grace" in item.reason
+            for item in applied.skipped
+        )
+
+
+def test_moto_apply_recheck_keeps_object_when_registry_appears_during_pause():
+    """In-process moto. The protecting key appears only on the post-pause re-read."""
+    with mock_aws():
+        raw = boto3.client(
+            "s3",
+            region_name=REGION,
+            endpoint_url=ENDPOINT,
+            aws_access_key_id="test-access-key",
+            aws_secret_access_key="test-secret-key",
+        )
+        raw.create_bucket(Bucket=BUCKET)
+        store = S3ObjectStorage(_s3_settings())
+        uploaded = _put(store, _stone(), 9, b"moto-lands-late")
+        protected: set[str] = set()
+
+        def land(seen: str) -> None:
+            assert seen == uploaded
+            protected.add(seen)
+
+        applied = sweep_unregistered_objects(
+            storage=store,
+            lifecycle=store,
+            dry_run=False,
+            protected_keys=protected,
+            now=_after_grace(),
+            recheck_delay_s=0,
+            before_apply_recheck=land,
+        )
+        assert applied.ok is True
+        assert applied.deleted_orphan_keys == ()
+        assert store.exists(uploaded)
+        assert any(
+            item.key == uploaded and item.reason == "registered before delete"
+            for item in applied.skipped
+        )
 
 
 def _sha(n: int) -> str:
@@ -442,7 +662,12 @@ def test_postgres_registry_protects_rows_intents_and_active_jobs(service, stone_
     assert store.exists(keys[9])
 
     applied = sweep_unregistered_objects(
-        storage=store, lifecycle=store, dry_run=False, dsn=clean_db
+        storage=store,
+        lifecycle=store,
+        dry_run=False,
+        dsn=clean_db,
+        now=_after_grace(),
+        recheck_delay_s=0,
     )
     assert applied.ok is True
     assert applied.deleted_orphan_keys == tuple(sorted((keys[2], keys[6], keys[9])))
