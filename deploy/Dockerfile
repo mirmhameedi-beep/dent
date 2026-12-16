@@ -41,7 +41,7 @@ COPY deploy/requirements.txt deploy/requirements.txt
 RUN pip install -r deploy/requirements.txt
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
-COPY backend/staging_api.py backend/staging_delta.py backend/
+COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/
 COPY backend/physics backend/physics
 COPY backend/persistence backend/persistence
 COPY --from=fastcore /out/ backend/physics/
