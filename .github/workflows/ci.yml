@@ -191,12 +191,13 @@ jobs:
 
   launch-slo:
     # Hard public-launch gate: e2e committed-strike p95 < 15 ms for chisel k=1,
-    # hammer k=100, and drill k=1000. Expected to FAIL until remediated.
-    # No continue-on-error. No chisel-only waiver. Visible on every PR + schedule +
-    # workflow_dispatch so status cannot be mistaken for soft measurement green.
+    # hammer k=100, and drill k=1000 (required; met after remediation).
+    # Concurrent 8-worker same-stone load is documented in test output only — not
+    # hard-asserted (~130 ms p95 in reports; unmet). No continue-on-error. No
+    # chisel-only waiver. Does not authorise production cutover.
     # PR uses reduced N (same 15 ms threshold; higher variance). Schedule / dispatch
     # use full Gate 2.2.8 sample sizes.
-    name: "launch-slo (p95<15ms all tools — expected fail until remediated)"
+    name: "launch-slo (per-tool p95<15ms hard gate)"
     if: >-
       github.event_name == 'pull_request' ||
       github.event_name == 'schedule' ||
@@ -254,7 +255,7 @@ jobs:
             echo "Using full launch-slo samples (schedule/workflow_dispatch)"
           fi
       - name: Assert launch SLO (all permitted tools)
-        # Intentionally no continue-on-error. Failure is the correct status today.
+        # Intentionally no continue-on-error. Failure blocks merge.
         run: >-
           pytest -v -s -o addopts= -m launch_slo
           backend/persistence/tests/test_launch_slo_qualification.py

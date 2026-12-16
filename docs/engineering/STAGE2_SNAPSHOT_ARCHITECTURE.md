@@ -36,7 +36,7 @@ This document freezes the Stage 2.2.0 architecture. Implementation proceeds only
 - Idempotency / permanent tombstones independent of snapshot retention.
 - No SQLite dual-write.
 - Immutable provider-independent object storage. An opt-in S3-compatible adapter exists (§15). Production provider choice, encryption, and cutover remain **unauthorised**.
-- Public committed-strike p95 **&lt; 15 ms** remains unmet for all permitted tools; snapshots do not claim to solve it. Soft measurement must not be read as overall SLO pass (see §11 / CI `launch-slo`).
+- Public committed-strike p95 **&lt; 15 ms** for chisel k=1, hammer k=100, and drill k=1000 is **hard-gated in CI** (`launch-slo`; met after remediation). **Concurrent** same-stone multi-worker contention is **not** met (~130 ms p95 in qualification reports) and is **documented only**, not hard-asserted. Snapshots do not claim to solve contention or authorise production cutover. Soft measurement must not be read as overall SLO pass (see §11).
 
 ### Capture and recovery semantics
 - Immutable pinned-state capture (copy-under-lock or private reconstruct-to-P); never live export during concurrent apply.
@@ -129,7 +129,7 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
 | **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** background recovery worker. Class A/B recovery tests still use in-memory storage. Class C uses a test-only directory store. The opt-in S3 adapter (§15) is not a cutover and is not the Class C byte store. |
 | **2.2.7** | Retention + cleanup | **Conditionally complete** — planner, durable cleanup intents, in-memory exact-match delete, and an opt-in S3 lifecycle deleter plus a separate-process cleanup entrypoint are in this tree (§13, §15). **Still open:** production cutover, deployed Railway worker, unregistered orphan cleanup. |
-| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). Soft measurement and the hard `launch-slo` job stay as in §11 (expected fail until all-tool p95 is met). **Still open:** durable completed-tip recovery, overall supported-tool p95 &lt; 15 ms (no chisel-only waiver). Class C snapshot bytes live in a test-only directory store, not the opt-in S3 adapter (§15). |
+| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, **concurrent** same-stone contention p95 &lt; 15 ms (documented only today), production cutover. Class C snapshot bytes live in a test-only directory store, not the opt-in S3 adapter (§15). |
 
 ---
 
@@ -233,7 +233,7 @@ Order: read pin metadata (PG) → release → short transition lock for live cop
 - Focused: `pytest persistence/tests/test_pinned_capture.py -q` → **21 passed** (Gate 2.2.3 baseline).
 - Full persistence on fresh DB `dent_stage223_clean`: **72 passed**.
 - Density buffer: **1 492 992 bytes** (`GRID_N * 4`).
-- Public committed-strike p95 &lt; 15 ms: **not claimed**.
+- Public committed-strike per-tool p95 &lt; 15 ms: tracked by CI `launch-slo` (§11). Concurrent contention and production cutover are **not** claimed here.
 
 ### Explicitly not in Gate 2.2.3
 Workers, object storage, upload, metadata CAS publish, `last_verified_*` publication, recovery/fallback, retention, production scheduler/API/Railway, asset freeze, latency remediation. Gates **2.2.4–2.2.8** were out of scope for this gate (Gate **2.2.4** is documented in §9).
@@ -287,7 +287,7 @@ Strike impact (n=60 each; **not** a &lt;15 ms launch claim):
 | Baseline strikes (no capture) | 5.87 ms | 23.57 ms | 25.72 ms |
 | Strikes with interleaved capture | 5.75 ms | 18.60 ms | 19.00 ms |
 
-Interpretation: transition-lock hold stays at copy/encode scale (~1 ms p95). Stage B topology/invariant verification, fingerprint, and export are fully outside the lock and dominate wall time. Interleaved capture did not show a clear strike-p95 regression in this sample; public committed-strike p95 **&lt; 15 ms** remains unmet.
+Interpretation: transition-lock hold stays at copy/encode scale (~1 ms p95). Stage B topology/invariant verification, fingerprint, and export are fully outside the lock and dominate wall time. Interleaved capture did not show a clear strike-p95 regression in this sample. This Gate 2.2.3.1 strike sample is **not** the launch-SLO qualification; current hard-gate status is §11 / CI `launch-slo`.
 
 ### Regression (Gate 2.2.3.1 working tree)
 - `pytest persistence/tests/test_pinned_capture.py -q` → **43 passed** (~248 s) on `dent_audit_223`.
@@ -403,8 +403,8 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 - Concurrent conflicting same-sequence publication is covered by `test_concurrent_conflicting_same_seq_exactly_one_wins` (preview). Sequential conflict remains covered as well.
 - Full-pipeline PostgreSQL verification coverage is strongest for genesis and ordinary carved states.
 - Object-storage provider selection for production remains unresolved. The default adapter is still in-memory. An opt-in S3-compatible adapter exists (§15) and is not a cutover.
-- Gates **2.2.6–2.2.8** are **conditionally complete** in this tree for in-process recovery, retention, class A/B fault injection, and Class C local process-kill recovery (§12–§14). They are **not** a claim that production cloud cutover or overall launch p95 is done. The S3 adapter in §15 is opt-in. Class C does not use it.
-- Public committed-strike p95 &lt; 15 ms remains unmet for **all permitted tools** (chisel may pass locally; hammer k=100 / drill k=1000 do not). There is **no** chisel-only waiver.
+- Gates **2.2.6–2.2.8** are **conditionally complete** in this tree for in-process recovery, retention, class A/B fault injection, and Class C local process-kill recovery (§12–§14). They are **not** a claim that production cloud cutover or concurrent contention SLO is done. The S3 adapter in §15 is opt-in. Class C does not use it.
+- Hard launch gate: CI `launch-slo` asserts e2e committed-strike p95 &lt; 15 ms for **chisel k=1, hammer k=100, drill k=1000** (met after remediation; no chisel-only waiver). **Concurrent** 8-worker same-stone p95 remains **unmet** (~130 ms in qualification reports) and is **documented only**, not hard-asserted.
 - Physics genesis asset is **frozen** (Tripo rock 2, 2026-12-12;
   `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE` / `ASSET_FREEZE_RECORD.json`). Persistence tests load this preview file. Its SHA-256 currently matches the stage1 copy, so no provisional fingerprint constants were retargeted. **Stage 2 /
   production cutover** remains incomplete and **not authorised** (`production_cutover:
@@ -412,17 +412,17 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 
 ---
 
-## 11. Launch SLO gate (Wave 3 integrity — honest fail until remediated)
+## 11. Launch SLO gate (Wave 3 integrity — per-tool hard gate; concurrent documented only)
 
-**Status:** Gate docs remain **CONDITIONALLY COMPLETE** on correctness/measurement; **overall supported-tool launch p95 is unmet**. CI job `launch-slo` is expected to **fail** until remediated.
+**Status:** Gate docs remain **CONDITIONALLY COMPLETE** on correctness/measurement. **Per-tool** launch p95 (chisel k=1, hammer k=100, drill k=1000) is **met** in required CI job `launch-slo` after hammer/drill remediation (commit `ea95158` and follow-ups). **Concurrent** same-stone 8-worker contention p95 **remains unmet** (~130 ms in qualification reports) and is **documented only** — not a hard assert. **Production cutover is not authorised.**
 
 | Piece | Role |
 |---|---|
-| `backend/persistence/tests/test_snapshot_perf.py` | Soft **measurement** only (`perf`/`slow`). May pass while SLO unmet. Report uses `chisel_k1_local_p95_met` — do **not** read as overall SLO. |
+| `backend/persistence/tests/test_snapshot_perf.py` | Soft **measurement** only (`perf`/`slow`). Green ≠ launch qualification. Report uses `chisel_k1_local_p95_met` — do **not** read as overall SLO. |
 | `backend/persistence/tests/test_launch_slo_qualification.py` | Hard assert: chisel k=1, hammer k=100, drill k=1000 each e2e p95 &lt; 15 ms. |
-| CI job `launch-slo` | Runs the hard assert on PR / push to `main` / schedule / `workflow_dispatch`. No `continue-on-error`. |
+| CI job `launch-slo` | Runs the hard assert on PR / push to `main` / schedule / `workflow_dispatch`. Required; no `continue-on-error`. |
 
-- Concurrent multi-worker load is **documented separately** (noisy under CI); it is not a hard assert and does **not** authorize claiming overall SLO met without hammer/drill.
+- Concurrent multi-worker load is **documented separately** (noisy under CI; p95 well above 15 ms in reports). It is not a hard assert and does **not** block the per-tool gate — and **must not** be read as contention SLO met.
 - Reduced sample counts on PR (`DENT_LAUNCH_SLO_N_*`) keep runtime bounded; the threshold stays **15 ms** (reduced N increases variance — never used to loosen the gate).
 - Do **not** weaken TX durability, idempotency, or accounting to chase latency.
 - `test_snapshot_perf.py` also interleaves in-process `recover_stone_state` once a published snapshot exists. That interleave is class A/B measurement only. It is not Class C OS-kill recovery and it is not an overall launch-SLO pass. Class C evidence is the subprocess drill in §14.
@@ -498,14 +498,14 @@ Recovery skips rows with a blocking cleanup intent, a purged object, or a null `
 
 ## 14. Gate 2.2.8 — fault injection, drills, and performance
 
-**Status:** **Conditionally complete.** Persistence class A/B coverage is in this tree. Class C local process-kill / fresh-interpreter recovery is demonstrated below. Overall launch p95 is not complete. Production cutover is not authorised.
+**Status:** **Conditionally complete.** Persistence class A/B coverage is in this tree. Class C local process-kill / fresh-interpreter recovery is demonstrated below. Per-tool launch p95 hard gate passes CI (§11). Concurrent contention SLO is not met. Production cutover is not authorised.
 
 | Path | Role |
 |---|---|
 | `backend/persistence/tests/test_snapshot_fault_inject.py` | Injected interrupts across strike, object create, CAS, recovery, and cleanup |
 | `backend/persistence/tests/test_snapshot_recovery_drills.py` | End-to-end drills checked against PostgreSQL and an independent `reconstruct_to_seq` |
 | `backend/persistence/tests/test_snapshot_perf.py` | Soft measurement only (`perf` / `slow`). See §11. |
-| `backend/persistence/tests/test_launch_slo_qualification.py` | Hard all-tool p95 assert. Expected fail until remediated. See §11. |
+| `backend/persistence/tests/test_launch_slo_qualification.py` | Hard per-tool p95 assert (CI `launch-slo`). See §11. |
 | `backend/persistence/snapshot_publish.py` | Test-only `after_stone_lock_hook` after `stones … FOR UPDATE` |
 | `backend/persistence/tests/test_snapshot_class_c.py` | Class C subprocess drills (`slow` / `class_c`). Disposable schema. |
 | `backend/persistence/tests/class_c_worker.py` | Process A commits the tip; process B is a new interpreter calling `recover_stone_state` |
@@ -542,12 +542,12 @@ Marked `slow` and `class_c`. Default addopts (`not slow and not launch_slo and n
 This is process-death evidence (another process can read what was fsynced and committed). It is not a power-loss certificate, not an S3 round-trip, not a PostgreSQL server crash, and not launch-p95 evidence. It does not authorise production cutover.
 
 ### Performance
-- Do **not** mark overall launch p95 complete.
-- The requirement remains e2e committed-strike p95 &lt; 15 ms for every permitted tool (`PERMITTED_TOOLS = (1, 100, 1000)`).
+- Do **not** mark concurrent contention launch p95 complete or authorise production cutover.
+- Hard requirement (CI `launch-slo`): e2e committed-strike p95 &lt; 15 ms for every permitted tool (`PERMITTED_TOOLS = (1, 100, 1000)`). Met in CI after remediation.
 - There is no chisel-only waiver.
-- Local chisel results, when measured, are chisel-only. Hammer k=100 and drill k=1000 remain in scope.
+- Concurrent same-stone load: reported in qualification output only; p95 ~130 ms in recent reports — **unmet**, not hard-gated.
 - Railway / production-like network performance is not qualified.
-- `test_snapshot_perf.py` may pass while the SLO is unmet. `launch-slo` is the hard assert and is expected to fail until hammer and drill are remediated.
+- `test_snapshot_perf.py` is soft measurement only. `launch-slo` is the required hard per-tool assert.
 
 ### Local verification (this working tree)
 PostgreSQL 17.11 at `DENT_STAGE21_DSN` default (`127.0.0.1:5432/dent_stage21`).
@@ -580,7 +580,7 @@ The four drills were `durable_hang`, `durable_os_exit`, `partial_open_tx`, and `
 - Durable PostgreSQL completed-tip recovery (full carve-to-completion) is not demonstrated.
 - Cloud object storage is opt-in only (§15). It is not the default, and no Railway snapshot/retention worker is deployed.
 - Class C covers local process death and a fresh interpreter on a disposable schema (§14). It does not cover killing PostgreSQL, power loss, a background recovery worker, or S3.
-- Overall supported-tool launch p95 &lt; 15 ms is not met and is not claimed.
+- Per-tool launch p95 is hard-gated and passes CI (§11). Concurrent contention p95 &lt; 15 ms is **not** met and is **not** claimed.
 - Canonical asset file is the frozen preview rock. Production cutover remains not authorised (`production_cutover: not_authorised`).
 
 ---
@@ -667,5 +667,5 @@ python -m persistence.snapshot_workers retain-cleanup --all --interval 60
 - Bucket versioning is not supported. Conditional deletes assume an unversioned bucket.
 - Unregistered orphan objects are not listed. A crashed startup probe can leave a key under `dent-internal/conditional-write-probe/`.
 - Corrupt objects (metadata or bytes) are not auto-deleted.
-- Overall launch p95 remains unmet. Class C local process-kill recovery is a separate drill and is not evidence for this adapter.
+- Per-tool launch p95 passes CI `launch-slo`; concurrent contention remains unmet (documented only). Class C local process-kill recovery is a separate drill and is not evidence for this adapter.
 - The endpoint must implement S3 conditional writes and conditional deletes (AWS conditional writes, or a compatible MinIO / LocalStack release). There is no fallback path.

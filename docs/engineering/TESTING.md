@@ -11,7 +11,7 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Tier A on the frozen rock | `DENT_RUN_SLOW_TIER_A=1 pytest backend -m slow` | about 2.5 min |
 | Capture benchmark, full gate sample | `DENT_PERF_SAMPLES=200 DENT_PERF_WARMUP=10 pytest backend -m perf -s` | about 5.5 min. The default run uses 20 samples as a smoke check. |
 | Soft committed-strike perf measurement (does **not** assert SLO) | `pytest backend -m "perf and slow" -s persistence/tests/test_snapshot_perf.py` (override addopts) or `pytest -o addopts= -m perf -s backend/persistence/tests/test_snapshot_perf.py` | Postgres; writes `research/gate_228_perf_report.json`. Green ≠ launch SLO met. |
-| Launch SLO hard assert (all tools p95 &lt; 15 ms) | `pytest -o addopts= -m launch_slo -s backend/persistence/tests/test_launch_slo_qualification.py` | Postgres. **Expected fail** until hammer/drill remediated. Optional reduced N via `DENT_LAUNCH_SLO_N_CHISEL` / `_HAMMER` / `_DRILL` (threshold stays 15 ms; smaller N ↑ variance). |
+| Launch SLO hard assert (chisel/hammer/drill p95 &lt; 15 ms) | `pytest -o addopts= -m launch_slo -s backend/persistence/tests/test_launch_slo_qualification.py` | Postgres. Required CI gate; passes after hammer/drill remediation. Optional reduced N via `DENT_LAUNCH_SLO_N_CHISEL` / `_HAMMER` / `_DRILL` (threshold stays 15 ms; smaller N ↑ variance). Concurrent 8-worker load in the report is **documented only** (~130 ms p95 — unmet, not hard-asserted). |
 | S3 snapshot adapter (moto) | `pytest backend/persistence/tests/test_object_storage_s3.py backend/persistence/tests/test_snapshot_workers.py -q` | boto3 and moto from `backend/persistence/requirements.txt`. In-process moto. No cloud account. Included in the default suite. A green run is not a live bucket. |
 | S3 adapter against a real endpoint | `pytest -o addopts= -m s3_live backend/persistence/tests/test_object_storage_s3_live.py` | `DENT_S3_INTEGRATION=1` plus `DENT_S3_ENDPOINT_URL`, bucket, and keys. Fails if the endpoint is down or rejects conditional writes. Deselected by default; deselection is not live coverage. |
 | Class C process-kill recovery | `pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py` | Postgres. Marked `slow` and `class_c` (off the PR fast tier). Local process death and a fresh interpreter. Not cloud storage and not a launch-SLO result. |
@@ -44,13 +44,14 @@ Pull requests and pushes to `main` (not the weekly schedule) run:
 | `physics-fast-core` | Compile `_fast_core`, assert `HAS_FAST_CORE`, run equivalence tests (`DENT_REQUIRE_FAST_CORE=1`) |
 | `backend-pr-correctness` | post-commit race + golden mid-snapshot`[False]` (marker `pr_correctness`; Cython `[True]` stays with `physics-fast-core` / local builds) |
 | `durable-e2e` | `web-preview/tools/durable_e2e.py` against disposable Postgres (starts proxy + staging) |
-| `launch-slo` | Hard assert: e2e committed-strike **p95 &lt; 15 ms** for chisel k=1, hammer k=100, drill k=1000. **Expected to fail** until remediated. No `continue-on-error`. No chisel-only waiver. PR/push use reduced N (same threshold); schedule/`workflow_dispatch` use full N. Concurrent load is documented in the report only (not hard-asserted). |
+| `launch-slo` | Hard assert: e2e committed-strike **p95 &lt; 15 ms** for chisel k=1, hammer k=100, drill k=1000 (required; passes after remediation). No `continue-on-error`. No chisel-only waiver. PR/push use reduced N (same threshold); schedule/`workflow_dispatch` use full N. Concurrent 8-worker same-stone load is in the report only (~130 ms p95 — unmet, not hard-asserted). Does **not** authorise production cutover. |
 | `web-preview` / `web` / `app` / `container` | preview proxy, node web, iOS, deploy image smoke |
 
 Weekly schedule and `workflow_dispatch` run `backend-slow` (`-m "slow or perf"` with `DENT_RUN_SLOW_TIER_A=1` and 200-sample perf). Full Tier A / heavy perf stay off the PR path.
 
 ### Launch SLO integrity (do not soften)
 
-- Soft measurement (`test_snapshot_perf.py`, marker `perf`/`slow`) may pass while the overall SLO is unmet. Its report field is `chisel_k1_local_p95_met` — **not** overall launch qualification.
-- Hard qualification is only `test_launch_slo_qualification.py` / CI job **`launch-slo`**. A red `launch-slo` is the correct status until all permitted tools meet p95 &lt; 15 ms.
+- Soft measurement (`test_snapshot_perf.py`, marker `perf`/`slow`) is not launch qualification. Its report field is `chisel_k1_local_p95_met` — **not** the hard gate.
+- Hard qualification is only `test_launch_slo_qualification.py` / CI job **`launch-slo`** (chisel k=1, hammer k=100, drill k=1000, each p95 &lt; 15 ms). A red `launch-slo` blocks merge until per-tool thresholds are met.
+- Concurrent same-stone contention is **documented only** in qualification output; it is **not** hard-asserted and remains **unmet** in reports (~130 ms p95). Do not claim concurrent SLO met or production cutover authorised.
 - Do not weaken TX durability, idempotency, or accounting to chase latency.

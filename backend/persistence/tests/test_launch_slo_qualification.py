@@ -1,7 +1,7 @@
 """Launch SLO hard gate — all permitted tools must meet e2e committed-strike p95 < 15 ms.
 
-CI job: `launch-slo`. This test is expected to FAIL until hammer/drill (and any unmet
-tool) are remediated. No continue-on-error. No chisel-only waiver. Do not weaken
+CI job: `launch-slo` (required hard gate for chisel k=1, hammer k=100, drill k=1000).
+No continue-on-error. No chisel-only waiver. Do not weaken
 TX durability, idempotency, or accounting to chase latency.
 
 Sample counts may be reduced via DENT_LAUNCH_SLO_N_* for PR CI time; the threshold
@@ -37,7 +37,7 @@ pytestmark = [pytest.mark.launch_slo]
 
 
 def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path):
-    """Fail until chisel, hammer, and drill each have committed-strike p95 < 15 ms."""
+    """Hard gate: chisel, hammer, and drill each committed-strike p95 < 15 ms (concurrent documented only)."""
     counts = sample_counts()
     close_all_pools()
     pool = get_pool(clean_db, min_size=2, max_size=16)
