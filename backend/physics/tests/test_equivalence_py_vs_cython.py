@@ -148,16 +148,24 @@ def test_misses_equivalence(loaded_asset):
     _assert_states_identical(s_py, s_cy)
 
 
-def test_tier_a_and_tier_b_topology_rejection_equivalence(loaded_asset):
-    # Tier A: reachable permitted-tool split from canonical rock
-    s_py = StoneState.from_asset(loaded_asset, verify_invariants=False, use_fast_core=False)
-    s_cy = StoneState.from_asset(loaded_asset, verify_invariants=False, use_fast_core=True)
+def test_tier_a_and_tier_b_topology_rejection_equivalence(
+    archived_provisional_asset, loaded_asset
+):
+    # Tier A: reachable permitted-tool split on the archived Stage 1 needle tip.
+    # Frozen Tripo rock 2 is chunky / not tip-prone (see test_topology_rejection.py);
+    # coordinates (19,42,36) are researched against the archived provisional asset.
+    s_py = StoneState.from_asset(
+        archived_provisional_asset, verify_invariants=False, use_fast_core=False
+    )
+    s_cy = StoneState.from_asset(
+        archived_provisional_asset, verify_invariants=False, use_fast_core=True
+    )
 
     target = cell_center_fix(19, 42, 36)
     orig, d = ray_from_to_fix((target[0] - 80_000, target[1] - 25_000, target[2]), target)
 
     rejected = False
-    for _ in range(60):
+    for _ in range(100):
         p_py = s_py.evaluate_strike(orig, d, 1000)
         p_cy = s_cy.evaluate_strike(orig, d, 1000)
         _assert_proposals_identical(p_py, p_cy)
@@ -171,7 +179,7 @@ def test_tier_a_and_tier_b_topology_rejection_equivalence(loaded_asset):
     assert rejected
     _assert_states_identical(s_py, s_cy)
 
-    # Tier B: synthetic k=50,000 rollback stress test
+    # Tier B: synthetic k=50,000 rollback stress test (frozen rock base + edits)
     dens = array("I", loaded_asset.density)
     hard = array("H", loaded_asset.hardness_q8)
     bridge = (43, 51, 41)

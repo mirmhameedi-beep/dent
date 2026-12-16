@@ -113,9 +113,9 @@ jobs:
       # Explicit node ids (also marked pr_correctness). Mid-snapshot[True] needs Cython and
       # is covered by physics-fast-core / local builds — not selected here to avoid a skip-green.
       - run: >-
-          pytest backend -v
-          persistence/tests/test_stage211_corrections.py::test_same_instance_post_commit_race
-          "physics/tests/test_dentsnp1_golden_equivalence.py::test_golden_history_misses_rejects_mid_snapshot[False]"
+          pytest -v
+          backend/persistence/tests/test_stage211_corrections.py::test_same_instance_post_commit_race
+          "backend/physics/tests/test_dentsnp1_golden_equivalence.py::test_golden_history_misses_rejects_mid_snapshot[False]"
 
   durable-e2e:
     # Proxy → staging API → disposable Postgres (throwaway stone, restart survival).
