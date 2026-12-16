@@ -2,7 +2,8 @@
   "launch_p95_target_ms": 15.0,
   "threshold_changed": false,
   "waiver": "none — no chisel-only waiver",
-  "durability": "unchanged: FOR UPDATE, one synchronous commit, idempotency row, event-chain digest over the same little-endian cell_deltas",
+  "durability": "unchanged: FOR UPDATE, one synchronous commit per accepted strike, idempotency row, event-chain digest over the same little-endian cell_deltas",
+  "production_cutover": "not started",
   "baseline_source": "dent-stage1-physics-core/research/gate_228_perf_report.json",
   "baseline": {
     "chisel_k1_p95_ms": 9.225,
@@ -15,29 +16,91 @@
     "concurrent_n": 200,
     "primary_cost": "hammer/drill e2e was dominated by a Python occupancy re-walk (~4ms), per-cell delta packing (~3ms), and three write round trips plus commit"
   },
-  "after": {
-    "environment": "Windows-11-10.0.26300, Python 3.12.10, PostgreSQL 17.11, local 127.0.0.1, cython_available true",
-    "qualification_test": "persistence/tests/test_launch_slo_qualification.py passed (failures=[])",
-    "chisel_k1": {"n": 200, "p50_ms": 5.307, "p95_ms": 7.057, "met": true, "note": "n reduced vs baseline 1000; an earlier n=400 run in this session was p95 8.103 ms"},
-    "hammer_k100": {"n": 500, "p50_ms": 9.383, "p95_ms": 11.836, "p99_ms": 14.118, "max_ms": 30.892, "met": true},
-    "drill_k1000": {"n": 300, "p50_ms": 9.087, "p95_ms": 11.418, "p99_ms": 15.525, "max_ms": 23.374, "met": true},
+  "previous_remediation": {
     "concurrent_8workers": {
       "n": 80,
       "p50_ms": 55.067,
       "p95_ms": 132.802,
       "met": false,
-      "hard_assert": false,
-      "note": "Improved versus the baseline 632 ms p95 (n=200) but still above 15 ms. Not part of the hard launch assert. Serialized on one stone row lock."
+      "note": "Prior pass on this branch. Same-stone strikes still serialized on one stones row. A cold pool (min_size=2, max_size=16) was also queueing checkouts: psycopg grows one connection at a time, and a later profile on that shape showed getconn p50 ~22ms stacked on FOR UPDATE wait."
     },
-    "encode_path_measured": "NumPy <u4 little-endian pack. Installed _fast_core.pyd does not yet export encode_packed_deltas_fast (no local C compiler to rebuild). Bytes checked equal to the struct reference. launch-slo CI now compiles _fast_core, which includes that export."
+    "single_tool_p95_ms": {
+      "chisel_k1": 7.057,
+      "chisel_n": 200,
+      "hammer_k100": 11.836,
+      "hammer_n": 500,
+      "drill_k1000": 11.418,
+      "drill_n": 300
+    }
+  },
+  "after": {
+    "environment": "Windows-11-10.0.26300, Python 3.12.10, PostgreSQL 17.11, local 127.0.0.1, cython_available true, cpu_count 8",
+    "harness": "persistence/tests/test_launch_slo_qualification.py",
+    "evidence": "research/launch_slo_qualification_report.json",
+    "qualification_test": "passed (failures=[])",
+    "chisel_k1": {"n": 1000, "p50_ms": 3.670, "p95_ms": 6.155, "met": true},
+    "hammer_k100": {"n": 500, "p50_ms": 6.678, "p95_ms": 9.223, "met": true},
+    "drill_k1000": {"n": 300, "p50_ms": 6.733, "p95_ms": 8.909, "met": true},
+    "concurrent_8workers": {
+      "n": 200,
+      "workers": 8,
+      "pool_min_size": 8,
+      "pool_max_size": 8,
+      "p50_ms": 34.676,
+      "p95_ms": 38.147,
+      "p99_ms": 38.647,
+      "max_ms": 39.519,
+      "met": false,
+      "hard_assert": false,
+      "reconstructions": 0,
+      "note": "15 ms not met. Pool is warm and sized to the worker count, so this sample is the stone row lock, not checkout queueing."
+    }
+  },
+  "concurrent_profile_ms": {
+    "source": "same harness run, chisel strikes, 8 workers, n=200",
+    "uncontended_chisel_critical_section_p50_ms": 3.446,
+    "uncontended_chisel_critical_section_p95_ms": 5.750,
+    "uncontended_phases_p50_ms": {
+      "pool_acquire": 0.020,
+      "row_lock_query": 0.742,
+      "idempotency_lookup": 0.359,
+      "physics_evaluate": 0.243,
+      "pre_write_cpu": 0.106,
+      "sql_writes": 1.435,
+      "commit": 0.479,
+      "memory_apply_outside_lock": 0.028
+    },
+    "contended_phases_p50_ms": {
+      "pool_acquire": 0.025,
+      "row_lock_includes_wait": 30.866,
+      "idempotency_lookup": 0.539,
+      "physics_evaluate": 0.318,
+      "pre_write_cpu": 0.130,
+      "sql_writes": 1.803,
+      "commit": 0.643,
+      "critical_section_includes_wait": 34.394,
+      "memory_apply_outside_lock": 0.033
+    },
+    "contended_row_lock_min_ms": 0.898,
+    "where_it_goes": "Under 8-way same-stone load the end-to-end time is the critical section. pool_acquire is ~0.03 ms. memory_apply is outside the lock and ~0.03 ms. reconstruction did not run (0 of 200). row_lock p50 30.9 ms is queue time on SELECT … FOR UPDATE; the query itself is ~0.7–0.9 ms. The work each holder does before COMMIT is about 3.4 ms uncontended (p50 critical_section) and stretches toward ~4.7 ms while eight sessions pile up (e2e p50 34.7 minus row_lock p50 30.9, plus the ~0.9 ms lock query inside that row_lock sample)."
+  },
+  "fifteen_ms_under_current_lock": {
+    "reachable": false,
+    "reason": "Eight workers time their strikes from the moment each worker starts, and every strike takes the same stones row FOR UPDATE and holds it through idempotency lookup, evaluate, the write CTE, and one synchronous commit. A full queue therefore costs about eight critical sections. Uncontended chisel critical-section p50 is already 3.45 ms and p95 is 5.75 ms, so eight of them are ~28–46 ms. The measured contended p95 is 38.1 ms, which matches that stack. The database portion alone (lock query ~0.74 ms + idempotency ~0.36 ms + write ~1.43 ms + commit fsync ~0.48 ms) is ~3.0 ms before Python. Eight serialized synchronous commits cannot land under 15 ms: 15/8 = 1.875 ms per strike, and the fastest uncontended critical section in the chisel sample was 1.90 ms.",
+    "what_would_not_be_enough": "Hiding the ~0.35 ms of physics behind the idempotency round trip, folding the idempotency lookup into the following write, or pipelining COMMIT with the write each remove well under 1 ms per strike. That is a few milliseconds off 38 ms, not a path through 15 ms. Turning synchronous_commit off would undercut the durability this gate is required to keep."
+  },
+  "smallest_architecture_change": {
+    "implemented": false,
+    "name": "per-stone commit coalescing",
+    "summary": "When several strikes for one stone are already waiting in the same process, evaluate them in order on the in-memory state, then persist the batch under a single SELECT … FOR UPDATE: N strike_events rows, N idempotency rows, one stones tip update, one event-chain digest chain, one synchronous COMMIT. If the version fence loses to another process, roll the batch back, reconstruct from the durable tip, and retry. Callers still receive per-strike outcomes and client UUIDs. Row authority, idempotency, topology, and fingerprints stay as they are; the concurrent sample would then pay one commit instead of eight.",
+    "why_this_is_the_smallest": "Same-stone strikes are dependent, so they cannot evaluate in parallel on one row. The measured cost that stacks eight times is the synchronous commit plus the write round trip. Coalescing queued strikes into that one transaction is the smallest change that makes a 15 ms same-stone p95 a real target. With ~0.35 ms physics and ~0.11 ms encode per chisel, eight sequential evaluations are ~3.6 ms of CPU plus one ~3 ms lock-and-commit, which can sit under 15 ms. This is a proposal only. No cutover.",
+    "expected_shape": "Group latency ≈ (queued_strikes × evaluate_and_encode) + one FOR UPDATE + one multi-row write + one synchronous commit. It is not 8 × today's critical section."
   },
   "changes": [
-    "preview_occupancy uses signed occ/iso deltas classified during evaluate_strike with the same threshold rules as apply_proposal, instead of a second Python walk",
-    "accepted event insert, stones version-fenced update, and idempotency insert run as one statement; the caller still commits explicitly",
-    "removed a redundant BEGIN (psycopg already opens the transaction). Idempotency lookup stays a second statement after FOR UPDATE so a duplicate UUID that commits while waiting is replayed",
-    "encode_deltas prefers encode_packed_deltas_fast, then optional NumPy, then the struct loop",
-    "pool connections prepare statements from the first execution",
-    "CI job launch-slo compiles _fast_core before the gate"
+    "get_pool now waits until min_size connections are open. Default min_size is 8, matching max_size, so a process does not check out against a pool that is still growing one connection at a time.",
+    "Launch SLO harness opens min_size=max_size=max(8, workers) and primes each connection with 3 strikes before the timed window so prepared statements are hot. Concurrent measurement is unchanged in threshold, sample meaning, and durability. It is still not a hard assert.",
+    "Latency probes are per-thread. The harness records pool, row lock, idempotency, physics, pre-write CPU, sql, commit, critical section, memory apply, and reconstruction for the concurrent sample."
   ],
-  "overall_supported_tools_launch_slo_met": true
+  "overall_supported_tools_launch_slo_met": true,
+  "concurrent_8workers_15ms_met": false
 }

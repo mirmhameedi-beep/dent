@@ -151,12 +151,36 @@ class StrikeService:
         self.post_commit_gate = post_commit_gate
         self.post_commit_released = post_commit_released
         self.latency_probe = latency_probe
+        self._probe_local = threading.local()
         self.auto_provision_partitions = auto_provision_partitions
         self.evaluate_override = evaluate_override
         self.asset_binary_sha256 = asset.binary_file_sha256
         self.asset_payload_sha256 = asset.payload_sha256
         self.asset_physical_fingerprint = asset.physical_fingerprint
         self.hardness_sha256 = hardness_lut_sha256(asset)
+
+    def bind_thread_probe(self, probe: LatencyProbe | None) -> None:
+        """Attach a probe to this thread only.
+
+        Concurrent strikes must not share one LatencyProbe. ``latency_probe``
+        remains the fallback for single-threaded callers.
+        """
+        if probe is None:
+            if hasattr(self._probe_local, "probe"):
+                del self._probe_local.probe
+        else:
+            self._probe_local.probe = probe
+
+    def _active_probe(self) -> LatencyProbe | None:
+        probe = getattr(self._probe_local, "probe", None)
+        if probe is not None:
+            return probe
+        return self.latency_probe
+
+    def _mark_phase(self, name: str, started: float) -> None:
+        probe = self._active_probe()
+        if probe is not None:
+            probe.mark(name, time.perf_counter() - started)
 
     def _pool_or_none(self) -> ConnectionPool | None:
         if not self.use_pool:
@@ -171,17 +195,11 @@ class StrikeService:
         t0 = time.perf_counter()
         if pool is not None:
             with pool.connection() as conn:
-                if self.latency_probe is not None:
-                    self.latency_probe.mark(
-                        "pool_acquire", time.perf_counter() - t0
-                    )
+                self._mark_phase("pool_acquire", t0)
                 yield conn
         else:
             with psycopg.connect(self.dsn, row_factory=dict_row) as conn:
-                if self.latency_probe is not None:
-                    self.latency_probe.mark(
-                        "connect_open", time.perf_counter() - t0
-                    )
+                self._mark_phase("connect_open", t0)
                 yield conn
 
     # Back-compat name used by older tests
@@ -334,10 +352,7 @@ class StrikeService:
                         (request.stone_id,),
                     )
                     stone = cur.fetchone()
-                    if self.latency_probe is not None:
-                        self.latency_probe.mark(
-                            "row_lock", time.perf_counter() - t_lock
-                        )
+                    self._mark_phase("row_lock", t_lock)
                     if stone is None:
                         raise RuntimeError(f"unknown stone_id={request.stone_id}")
 
@@ -374,10 +389,7 @@ class StrikeService:
                         ),
                     )
                     existing = cur.fetchone()
-                    if self.latency_probe is not None:
-                        self.latency_probe.mark(
-                            "idempotency_lookup", time.perf_counter() - t_idemp
-                        )
+                    self._mark_phase("idempotency_lookup", t_idemp)
                     if existing is not None:
                         # Synchronise memory to durable tip on replay (lost-ack /
                         # post-commit crash recovery must not leave stale cache).
@@ -430,10 +442,7 @@ class StrikeService:
                             k_req,
                             compute_fingerprint=False,
                         )
-                    if self.latency_probe is not None:
-                        self.latency_probe.mark(
-                            "physics_evaluate", time.perf_counter() - t_phys
-                        )
+                    self._mark_phase("physics_evaluate", t_phys)
 
                     if not prop.ok:
                         kind = prop.reason
@@ -478,6 +487,7 @@ class StrikeService:
                         # separate connection — never CREATE PARTITION here.
                         pass
 
+                    t_cpu = time.perf_counter()
                     cell_blob = encode_deltas(prop)
                     detached_blob = encode_detached_swept_p(
                         prop.detached_swept_p or None
@@ -516,6 +526,7 @@ class StrikeService:
                         stone["event_chain_digest"], fields
                     )
                     next_occ, next_iso = preview_occupancy_after_proposal(state, prop)
+                    self._mark_phase("pre_write_cpu", t_cpu)
 
                     t_write = time.perf_counter()
                     completed_at = (
@@ -539,20 +550,15 @@ class StrikeService:
                         next_iso=next_iso,
                         completed_at=completed_at,
                     )
-                    if self.latency_probe is not None:
-                        self.latency_probe.mark(
-                            "sql_writes", time.perf_counter() - t_write
-                        )
+                    self._mark_phase("sql_writes", t_write)
                     proposal_to_apply = prop
 
                     if self.fail_before_commit:
                         raise RuntimeError("injected_fail_before_commit")
                     t_commit = time.perf_counter()
                     conn.commit()
-                    if self.latency_probe is not None:
-                        self.latency_probe.mark(
-                            "commit", time.perf_counter() - t_commit
-                        )
+                    self._mark_phase("commit", t_commit)
+                    self._mark_phase("critical_section", t_lock)
                     if self.lose_commit_ack:
                         # COMMIT succeeded on server; application lost the ack.
                         raise RuntimeError("injected_lost_commit_ack")
@@ -580,10 +586,7 @@ class StrikeService:
                 raise RuntimeError("injected_fail_after_commit_before_apply")
             t_apply = time.perf_counter()
             self._apply_after_commit(request.stone_id, proposal_to_apply)
-            if self.latency_probe is not None:
-                self.latency_probe.mark(
-                    "memory_apply", time.perf_counter() - t_apply
-                )
+            self._mark_phase("memory_apply", t_apply)
 
         return result
 
@@ -691,10 +694,7 @@ class StrikeService:
                     hardness_sha256=self.hardness_sha256,
                     compute_tip_fingerprint=False,
                 )
-                if self.latency_probe is not None:
-                    self.latency_probe.mark(
-                        "reconstruction", time.perf_counter() - t0
-                    )
+                self._mark_phase("reconstruction", t0)
             except ReconstructionError:
                 with conn.cursor() as cur:
                     cur.execute(

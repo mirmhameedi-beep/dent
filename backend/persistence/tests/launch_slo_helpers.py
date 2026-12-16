@@ -154,8 +154,10 @@ CHISEL_PHASES = (
     "row_lock",
     "idempotency_lookup",
     "physics_evaluate",
+    "pre_write_cpu",
     "sql_writes",
     "commit",
+    "critical_section",
     "memory_apply",
     "reconstruction",
 )

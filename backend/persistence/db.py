@@ -13,11 +13,16 @@ _pools: dict[str, ConnectionPool] = {}
 def get_pool(
     dsn: str,
     *,
-    min_size: int = 1,
+    min_size: int = 8,
     max_size: int = 8,
     **kwargs: Any,
 ) -> ConnectionPool:
-    """Return a process-wide pool for the DSN (created once)."""
+    """Return a process-wide pool for the DSN (created once).
+
+    Blocks until ``min_size`` connections are open. psycopg grows a pool one
+    connection at a time; a cold pool smaller than in-flight strikes queues
+    checkouts on top of the stone row lock.
+    """
     pool = _pools.get(dsn)
     if pool is None or pool.closed:
         pool = ConnectionPool(
@@ -28,6 +33,11 @@ def get_pool(
             open=True,
             **kwargs,
         )
+        try:
+            pool.wait(timeout=30.0)
+        except Exception:
+            pool.close()
+            raise
         _pools[dsn] = pool
     return pool
 

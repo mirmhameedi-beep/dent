@@ -22,13 +22,15 @@ from pathlib import Path
 import pytest
 
 from persistence.db import close_all_pools, get_pool
-from persistence.stone_service import StoneCache, StrikeService
+from persistence.stone_service import LatencyProbe, StoneCache, StrikeService
 from persistence.tests.conftest import ASSET_PATH
 from persistence.tests.launch_slo_helpers import (
+    CHISEL_PHASES,
     LAUNCH_P95_MS,
     env_report,
     make_req,
     measure_accepted,
+    phase_summary,
     sample_counts,
     summary,
 )
@@ -40,10 +42,18 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
     """Hard gate: chisel, hammer, and drill each committed-strike p95 < 15 ms (concurrent documented only)."""
     counts = sample_counts()
     close_all_pools()
-    pool = get_pool(clean_db, min_size=2, max_size=16)
+    # One connection per in-flight strike. A smaller cold pool queues checkouts
+    # (psycopg grows one connection at a time) and inflates same-stone p95.
+    pool_size = max(8, counts["concurrent_workers"])
+    pool = get_pool(clean_db, min_size=pool_size, max_size=pool_size)
     svc = StrikeService(
         clean_db, asset, ASSET_PATH, cache=StoneCache(), pool=pool, use_pool=True
     )
+    prime_id = uuid.uuid4()
+    svc.bootstrap_stone(prime_id)
+    for _ in range(3 * pool_size):
+        primed = svc.process_strike(principal, make_req(prime_id))
+        assert primed.outcome_kind == "accepted", primed
 
     results: dict[str, dict] = {}
     failures: list[str] = []
@@ -59,7 +69,7 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
             r = svc.process_strike(principal, make_req(stone_id, tool=tool))
             assert r.outcome_kind == "accepted", (tool, r)
 
-        e2e, _probes = measure_accepted(svc, principal, stone_id, n=n, tool=tool)
+        e2e, probes = measure_accepted(svc, principal, stone_id, n=n, tool=tool)
         min_ok = int(0.95 * n)
         assert len(e2e) >= min_ok, (
             f"{tool}: too many non-accepted/errors: got {len(e2e)} / {n} "
@@ -73,6 +83,7 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
             "target_ms": LAUNCH_P95_MS,
             "met": met,
             "sample_n_requested": n,
+            "phases_ms": {k: phase_summary(probes, k) for k in CHISEL_PHASES},
         }
         if not met:
             failures.append(
@@ -86,14 +97,21 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
     for _ in range(min(20, counts["warmup"])):
         svc.process_strike(principal, make_req(stone_c))
     conc_ms: list[float] = []
+    phase_rows: list[dict] = []
     workers = counts["concurrent_workers"]
     conc_n = counts["concurrent_n"]
 
     def worker():
+        probe = LatencyProbe()
+        svc.bind_thread_probe(probe)
         t0 = time.perf_counter()
-        r = svc.process_strike(principal, make_req(stone_c))
-        assert r.outcome_kind == "accepted"
-        conc_ms.append((time.perf_counter() - t0) * 1000.0)
+        try:
+            r = svc.process_strike(principal, make_req(stone_c))
+            assert r.outcome_kind == "accepted"
+            conc_ms.append((time.perf_counter() - t0) * 1000.0)
+            phase_rows.append(dict(probe.phases))
+        finally:
+            svc.bind_thread_probe(None)
 
     with ThreadPoolExecutor(max_workers=workers) as pool_ex:
         futs = [pool_ex.submit(worker) for _ in range(conc_n)]
@@ -103,10 +121,15 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
     concurrent = {
         **summary(conc_ms),
         "workers": workers,
+        "pool_min_size": pool_size,
         "hard_assert": False,
+        "phases_ms": {k: phase_summary(phase_rows, k) for k in CHISEL_PHASES},
         "note": (
             "Documented separately; too flaky for hard CI assert. "
-            "Does not waive chisel/hammer/drill p95 < 15 ms."
+            "Does not waive chisel/hammer/drill p95 < 15 ms. "
+            "Pooled connections are opened before the sample "
+            f"(min_size=max_size={pool_size}) so this is stone-row "
+            "serialization, not connection-checkout queueing."
         ),
     }
 
