@@ -2,7 +2,9 @@
 
 ``writer`` commits a durable PostgreSQL tip (and, when asked, a published
 snapshot) then stops via ``os._exit`` or an infinite sleep so the parent can
-``TerminateProcess`` / ``SIGKILL`` it.
+``TerminateProcess`` / ``SIGKILL`` it. Snapshot bytes go to the test directory
+store, or to ``S3ObjectStorage`` on the parent's moto HTTP server when the job
+says ``moto_s3``. That server is not a live bucket.
 
 ``recover`` is a new interpreter: empty ``StoneCache``, ``recover_stone_state``,
 then an independent ``reconstruct_to_seq``. It writes a result file and exits
@@ -20,6 +22,7 @@ import time
 import traceback
 import uuid
 from pathlib import Path
+from typing import Any
 
 import psycopg
 from psycopg.pq import TransactionStatus
@@ -43,6 +46,63 @@ from physics.asset import load_stone_binary
 _SCENARIOS = frozenset(
     {"durable_hang", "durable_os_exit", "partial_open_tx", "genesis_hang"}
 )
+_SNAPSHOT_KEY_PREFIX = "dent/v1/stones/"
+
+
+def _storage_backend(job: dict) -> str:
+    backend = str(job.get("storage_backend") or "directory")
+    if backend not in {"directory", "moto_s3"}:
+        raise RuntimeError(f"unknown storage_backend {backend!r}")
+    return backend
+
+
+def _open_storage(job: dict):
+    """Directory store, or S3ObjectStorage pointed at the shared moto server.
+
+    ``mock_aws()`` is not used. A fresh interpreter only sees objects the moto
+    HTTP server kept after the writer process died.
+    """
+    backend = _storage_backend(job)
+    if backend == "directory":
+        return DirectoryObjectStorage(job["object_dir"])
+    from persistence.tests.class_c_moto_s3 import open_moto_storage
+
+    return open_moto_storage(job["s3"])
+
+
+class _HaltBeforeSnapshotPut:
+    """Sleep inside the production ``PutObject`` call, before HTTP is sent.
+
+    Probe keys are forwarded so adapter startup can still prove conditional
+    writes. A snapshot key is recorded and then this process waits to be
+    killed. The adapter's single ``PutObject`` has no multipart leftover, so
+    the key must stay absent. This is not a live bucket.
+    """
+
+    def __init__(self, inner: Any, marker: Path) -> None:
+        self._inner = inner
+        self._marker = marker
+
+    def put_object(self, **kwargs: Any) -> Any:
+        key = str(kwargs.get("Key") or "")
+        if key.startswith("dent-internal/"):
+            return self._inner.put_object(**kwargs)
+        if not key.startswith(_SNAPSHOT_KEY_PREFIX):
+            raise RuntimeError(f"refusing to halt unexpected key {key!r}")
+        atomic_write_json(
+            self._marker,
+            {
+                "halted": True,
+                "key": key,
+                "pid": os.getpid(),
+                "before": "PutObject",
+            },
+        )
+        while True:
+            time.sleep(0.25)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inner, name)
 
 
 def _guard_schema(dsn: str, schema: str) -> None:
@@ -234,8 +294,19 @@ def _halt_with_open_transaction(job: dict, service, storage, asset, stone_id) ->
     _wait_file(marker, error_path, timeout=60)
     if not thread.is_alive():
         raise RuntimeError("open-transaction thread exited before the halt point")
-    storage.halt_before_rename_marker = Path(job["halt_path"])
-    # Fsyncs the unpublished object, writes the halt marker, then sleeps.
+    backend = _storage_backend(job)
+    if backend == "directory":
+        # Fsyncs the unpublished object, writes the halt marker, then sleeps.
+        storage.halt_before_rename_marker = Path(job["halt_path"])
+    else:
+        # Production put_if_absent issues one PutObject. Sleep before that
+        # request is sent so the killed process leaves no visible key.
+        client = getattr(storage, "_client", None)
+        if client is None:
+            raise RuntimeError(
+                "S3ObjectStorage has no _client; cannot halt before PutObject"
+            )
+        storage._client = _HaltBeforeSnapshotPut(client, Path(job["halt_path"]))
     storage.put_if_absent(key, payload, metadata)
     raise RuntimeError("halted put_if_absent returned")
 
@@ -255,7 +326,7 @@ def _run_writer(job: dict) -> None:
     stone_id = uuid.UUID(str(job["stone_id"]))
     asset_path = Path(job["asset_path"])
     asset = load_stone_binary(asset_path, verify_connectivity=True)
-    storage = DirectoryObjectStorage(job["object_dir"])
+    storage = _open_storage(job)
     service = StrikeService(
         job["dsn"],
         asset,
@@ -328,7 +399,7 @@ def _run_recover(job: dict) -> int:
     asset = load_stone_binary(job["asset_path"], verify_connectivity=True)
     cache = StoneCache()
     cache_was_empty = cache.get(stone_id) is None
-    storage = DirectoryObjectStorage(job["object_dir"])
+    storage = _open_storage(job)
     result = recover_stone_state(
         dsn=job["dsn"],
         storage=storage,

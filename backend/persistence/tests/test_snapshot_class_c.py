@@ -1,17 +1,22 @@
 """Class C — OS process death, then a fresh interpreter recovers the tip.
 
-Process A commits strikes and (when the scenario publishes) a verified snapshot
-whose bytes are fsynced to a test-only directory store. The parent then either
-kills that process or lets it ``os._exit``. Process B is a new Python
-interpreter with an empty stone cache. It calls ``recover_stone_state`` and
-checks the installed tip against ``reconstruct_to_seq`` and against the tip
-Process A recorded after commit.
+Process A commits strikes and (when the scenario publishes) a verified snapshot.
+The parent then either kills that process or lets it ``os._exit``. Process B is
+a new Python interpreter with an empty stone cache. It calls
+``recover_stone_state`` and checks the installed tip against
+``reconstruct_to_seq`` and against the tip Process A recorded after commit.
+
+The directory-store drills fsync snapshot bytes under a shared directory.
+The moto drills use ``S3ObjectStorage`` against one moto HTTP server on
+127.0.0.1, shared by process A and process B. ``mock_aws()`` is not used: it
+would not survive process death. That server is not a live bucket and these
+tests are not marked ``s3_live``.
 
 Marked ``slow`` and ``class_c`` so the PR fast tier does not run the drills.
-The directory store is not cloud object storage. ``stone_snapshots.payload``
-stays NULL. Launch p95 and production cutover are out of scope.
+``stone_snapshots.payload`` stays NULL. Launch p95 and production cutover are
+out of scope.
 
-The fast tests below only check that directory-store contract. They are not
+The fast tests below only check the directory-store contract. They are not
 Class C stone-recovery evidence.
 """
 from __future__ import annotations
@@ -31,7 +36,12 @@ import pytest
 from psycopg.rows import dict_row
 
 from persistence.migrate import migration_files
-from persistence.object_storage import build_dentsnp1_metadata, snapshot_object_key
+from persistence.object_storage import (
+    PROBE_OBJECT_KEY_PREFIX,
+    SNAPSHOT_OBJECT_KEY_PREFIX,
+    build_dentsnp1_metadata,
+    snapshot_object_key,
+)
 from persistence.tests.class_c_directory_storage import (
     CLASS_C_OS_EXIT_CODE,
     PROBE_PAYLOAD,
@@ -329,11 +339,61 @@ def _read_stone(dsn: str, stone_id: str) -> tuple[dict, dict]:
     return dict(registry), tip
 
 
-def _run_class_c(base_dsn: str, scenario: str) -> None:
+def _open_check_store(job: dict, object_dir: Path):
+    backend = str(job.get("storage_backend") or "directory")
+    if backend == "directory":
+        return DirectoryObjectStorage(object_dir)
+    if backend == "moto_s3":
+        from persistence.tests.class_c_moto_s3 import open_moto_storage
+
+        return open_moto_storage(job["s3"])
+    raise AssertionError(f"unknown storage_backend {backend!r}")
+
+
+def _published_snapshot_keys(store) -> tuple[str, ...]:
+    if isinstance(store, DirectoryObjectStorage):
+        return store.published_object_keys()
+    return store.list_keys(SNAPSHOT_OBJECT_KEY_PREFIX)
+
+
+def _assert_no_multipart(raw: dict) -> None:
+    """The adapter does not start multipart uploads. A halted PutObject leaves none."""
+    import boto3
+    from botocore.config import Config
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=str(raw["endpoint_url"]),
+        aws_access_key_id=str(raw["access_key_id"]),
+        aws_secret_access_key=str(raw["secret_access_key"]),
+        region_name=str(raw["region"]),
+        config=Config(
+            signature_version="s3v4",
+            s3={"addressing_style": str(raw["addressing_style"])},
+            retries={"max_attempts": 2, "mode": "standard"},
+            connect_timeout=2,
+            read_timeout=10,
+        ),
+    )
+    response = client.list_multipart_uploads(Bucket=str(raw["bucket"]))
+    uploads = response.get("Uploads") or []
+    assert list(uploads) == []
+
+
+def _run_class_c(
+    base_dsn: str, scenario: str, *, storage_backend: str = "directory"
+) -> None:
+    if storage_backend not in {"directory", "moto_s3"}:
+        raise AssertionError(f"unknown storage_backend {storage_backend!r}")
     fields = _scenario_fields(scenario)
     schema = f"dent_class_c_{uuid.uuid4().hex[:16]}"
     public_before = _public_stone_count(base_dsn)
+    moto = None
     try:
+        if storage_backend == "moto_s3":
+            from persistence.tests.class_c_moto_s3 import ClassCMotoS3
+
+            moto = ClassCMotoS3()
         try:
             writer_dsn, recover_dsn, parent_dsn = _create_disposable(base_dsn, schema)
         except psycopg.errors.InsufficientPrivilege as exc:
@@ -371,7 +431,10 @@ def _run_class_c(base_dsn: str, scenario: str) -> None:
                 "accept_before": fields["accept_before"],
                 "miss_after": fields["miss_after"],
                 "accept_after": fields["accept_after"],
+                "storage_backend": storage_backend,
             }
+            if moto is not None:
+                job["s3"] = moto.settings_dict()
             # Recoverer must use its own DSN so its backends are not mistaken
             # for the writer we just killed. The job file is rewritten below.
             atomic_write_json(job_path, job)
@@ -459,8 +522,11 @@ def _run_class_c(base_dsn: str, scenario: str) -> None:
                 else int(tip["last_snapshot_seq"])
             )
             assert pre_snapshot == ready["last_snapshot_seq"]
-            store = DirectoryObjectStorage(object_dir)
-            published = store.published_object_keys()
+            store = _open_check_store(job, object_dir)
+            published = _published_snapshot_keys(store)
+            if storage_backend == "moto_s3":
+                assert store.list_keys(PROBE_OBJECT_KEY_PREFIX) == ()
+                assert DirectoryObjectStorage(object_dir).published_object_keys() == ()
             if fields["publish"]:
                 assert registry["n"] == 1
                 assert int(registry["max_seq"]) == int(fields["accept_before"])
@@ -474,8 +540,13 @@ def _run_class_c(base_dsn: str, scenario: str) -> None:
             if scenario == "partial_open_tx":
                 halt = json.loads(halt_path.read_text(encoding="utf-8"))
                 assert halt["key"] not in published
-                assert store.partial_directory_count() >= 1
                 assert lock_path.is_file()
+                if storage_backend == "directory":
+                    assert store.partial_directory_count() >= 1
+                else:
+                    assert halt.get("before") == "PutObject"
+                    assert store.exists(halt["key"]) is False
+                    _assert_no_multipart(job["s3"])
             # Fresh interpreter. Rewrite the job DSN so recovery backends are distinct.
             job["dsn"] = recover_dsn
             atomic_write_json(job_path, job)
@@ -540,13 +611,16 @@ def _run_class_c(base_dsn: str, scenario: str) -> None:
                 assert _registry_after["n"] == 1
                 assert _registry_after["payloads_null"] is True
             print(
-                f"CLASS_C {scenario} writer_pid={ready['pid']} "
+                f"CLASS_C {scenario} storage={storage_backend} "
+                f"writer_pid={ready['pid']} "
                 f"recover_pid={result['pid']} outcome={result['outcome']} "
                 f"tip={result['recovered_seq']} snapshot={result['snapshot_seq']} "
                 f"replayed={result['events_replayed']} "
                 f"watermark_advanced={result['watermark_advanced']}"
             )
     finally:
+        if moto is not None:
+            moto.stop()
         _drop_schema(base_dsn, schema)
         public_after = _public_stone_count(base_dsn)
         if public_before is not None and public_after is not None:
@@ -706,3 +780,41 @@ def test_class_c_kill_during_partial_snapshot_and_open_transaction(dsn, pg_avail
 def test_class_c_terminate_genesis_replay_without_snapshot(dsn, pg_available):
     """Kill after committed strikes and no snapshot; process B replays from genesis."""
     _run_class_c(dsn, "genesis_hang")
+
+
+@pytest.mark.slow
+@pytest.mark.class_c
+def test_class_c_moto_terminate_after_snapshot_and_tail(dsn, pg_available):
+    """Kill process A after a moto S3 snapshot and tail; process B recovers.
+
+    Both interpreters use ``S3ObjectStorage`` on one localhost moto server.
+    Not a live bucket and not ``s3_live``.
+    """
+    _run_class_c(dsn, "durable_hang", storage_backend="moto_s3")
+
+
+@pytest.mark.slow
+@pytest.mark.class_c
+def test_class_c_moto_os_exit_after_snapshot_and_tail(dsn, pg_available):
+    """``os._exit`` after a moto S3 snapshot; a new interpreter still recovers the tip."""
+    _run_class_c(dsn, "durable_os_exit", storage_backend="moto_s3")
+
+
+@pytest.mark.slow
+@pytest.mark.class_c
+def test_class_c_moto_kill_during_partial_snapshot_and_open_transaction(
+    dsn, pg_available
+):
+    """Kill before the unpublished ``PutObject`` and during an open transaction.
+
+    The halted key stays absent. No multipart upload is left. Recovery uses the
+    last published moto object plus the committed tail.
+    """
+    _run_class_c(dsn, "partial_open_tx", storage_backend="moto_s3")
+
+
+@pytest.mark.slow
+@pytest.mark.class_c
+def test_class_c_moto_terminate_genesis_replay_without_snapshot(dsn, pg_available):
+    """Kill with no moto object published; process B replays from genesis."""
+    _run_class_c(dsn, "genesis_hang", storage_backend="moto_s3")

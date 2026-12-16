@@ -127,9 +127,9 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (interface). Opt-in S3-compatible adapter added later (§15); not a cutover. |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
-| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** deployed scheduler/Railway recovery worker (a local one-shot `recover` CLI and staging `POST /staging/recover` exist; §12; neither is a cutover). Class A/B recovery tests use in-memory storage, plus parallel moto coverage for published recovery, older-snapshot fallback, and bad-artifact skip (not a live bucket). Class C uses a test-only directory store. The opt-in S3 adapter (§15) is not a cutover and is not the Class C byte store. |
+| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** deployed scheduler/Railway recovery worker (a local one-shot `recover` CLI and staging `POST /staging/recover` exist; §12; neither is a cutover). Class A/B recovery tests use in-memory storage, plus parallel moto coverage for published recovery, older-snapshot fallback, and bad-artifact skip (not a live bucket). Class C uses a test-only directory store and, in parallel, moto S3 shared by the killed process and the fresh interpreter (§14). That moto server is not a live bucket. The opt-in S3 adapter (§15) is not a cutover. |
 | **2.2.7** | Retention + cleanup | **Conditionally complete** — planner, durable cleanup intents, in-memory exact-match delete, an opt-in S3 lifecycle deleter, a separate-process cleanup entrypoint, and an opt-in unregistered-key / probe-leftover sweep are in this tree (§13, §15). **Still open:** production cutover, deployed Railway worker. The sweep is not deployed and is not a cutover. |
-| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, **concurrent** same-stone contention p95 &lt; 15 ms (documented only today), production cutover. Class C snapshot bytes live in a test-only directory store, not the opt-in S3 adapter (§15). |
+| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, **concurrent** same-stone contention p95 &lt; 15 ms (documented only today), production cutover. Class C snapshot bytes live in a test-only directory store or in moto S3 shared across processes (§14). That moto server is not a live bucket and not a cutover. |
 
 ---
 
@@ -403,7 +403,7 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 - Concurrent conflicting same-sequence publication is covered by `test_concurrent_conflicting_same_seq_exactly_one_wins` (preview). Sequential conflict remains covered as well.
 - Full-pipeline PostgreSQL verification coverage is strongest for genesis and ordinary carved states.
 - Object-storage provider selection for production remains unresolved. The default adapter is still in-memory. An opt-in S3-compatible adapter exists (§15) and is not a cutover.
-- Gates **2.2.6–2.2.8** are **conditionally complete** in this tree for in-process recovery, retention, class A/B fault injection, and Class C local process-kill recovery (§12–§14). They are **not** a claim that production cloud cutover or concurrent contention SLO is done. The S3 adapter in §15 is opt-in. Class C does not use it.
+- Gates **2.2.6–2.2.8** are **conditionally complete** in this tree for in-process recovery, retention, class A/B fault injection, and Class C local process-kill recovery (§12–§14). They are **not** a claim that production cloud cutover or concurrent contention SLO is done. The S3 adapter in §15 is opt-in. Class C moto coverage is a localhost server shared by two processes (§14), not a cutover.
 - Hard launch gate: CI `launch-slo` asserts e2e committed-strike p95 &lt; 15 ms for **chisel k=1, hammer k=100, drill k=1000** (met after remediation; no chisel-only waiver). **Concurrent** 8-worker same-stone p95 remains **unmet** (~130 ms in qualification reports) and is **documented only**, not hard-asserted.
 - Physics genesis asset is **frozen** (Tripo rock 2, 2026-12-12;
   `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE` / `ASSET_FREEZE_RECORD.json`). Persistence tests load this preview file. Its SHA-256 currently matches the stage1 copy, so no provisional fingerprint constants were retargeted. **Stage 2 /
@@ -458,7 +458,7 @@ In-process recovery from published snapshots, older-snapshot fallback, genesis r
 
 ### Still open (do not read the gate row as these)
 - A local one-shot `recover` CLI exists (above), and staging exposes `POST /staging/recover`. No scheduler or Railway worker runs recovery. That HTTP route is not on the public proxy. Invoking the CLI or the staging route does not authorise cutover.
-- Production cloud object storage is not the default. An opt-in S3-compatible adapter exists (§15). Class A/B recovery tests still use the in-memory adapter, and `test_snapshot_recovery_s3.py` adds parallel moto coverage for published-snapshot recovery, older-snapshot fallback, and bad-artifact skip. That moto run is not a live bucket. Class C uses a test-only local directory store (§14), not S3. Cutover is not authorised.
+- Production cloud object storage is not the default. An opt-in S3-compatible adapter exists (§15). Class A/B recovery tests still use the in-memory adapter, and `test_snapshot_recovery_s3.py` adds parallel moto coverage for published-snapshot recovery, older-snapshot fallback, and bad-artifact skip. That moto run is not a live bucket. Class C uses a test-only directory store and a parallel moto server (§14), not a live bucket. Cutover is not authorised.
 - Online carve-to-completion of a durable PostgreSQL completed tip. Not demonstrated. The completed DENTSNP1 fixture load is covered; the live tip flag is checked against PostgreSQL.
 - Process-local `transition_lock` / `StoneCache` are not multi-process coordination.
 
@@ -505,7 +505,7 @@ Recovery skips rows with a blocking cleanup intent, a purged object, or a null `
 
 ## 14. Gate 2.2.8 — fault injection, drills, and performance
 
-**Status:** **Conditionally complete.** Persistence class A/B coverage is in this tree. Class C local process-kill / fresh-interpreter recovery is demonstrated below. Per-tool launch p95 hard gate passes CI (§11). Concurrent contention SLO is not met. Production cutover is not authorised.
+**Status:** **Conditionally complete.** Persistence class A/B coverage is in this tree. Class C local process-kill / fresh-interpreter recovery is demonstrated below, on the directory store and on shared moto S3. Per-tool launch p95 hard gate passes CI (§11). Concurrent contention SLO is not met. Production cutover is not authorised.
 
 | Path | Role |
 |---|---|
@@ -514,9 +514,10 @@ Recovery skips rows with a blocking cleanup intent, a purged object, or a null `
 | `backend/persistence/tests/test_snapshot_perf.py` | Soft measurement only (`perf` / `slow`). See §11. |
 | `backend/persistence/tests/test_launch_slo_qualification.py` | Hard per-tool p95 assert (CI `launch-slo`). See §11. |
 | `backend/persistence/snapshot_publish.py` | Test-only `after_stone_lock_hook` after `stones … FOR UPDATE` |
-| `backend/persistence/tests/test_snapshot_class_c.py` | Class C subprocess drills (`slow` / `class_c`). Disposable schema. |
-| `backend/persistence/tests/class_c_worker.py` | Process A commits the tip; process B is a new interpreter calling `recover_stone_state` |
+| `backend/persistence/tests/test_snapshot_class_c.py` | Class C subprocess drills (`slow` / `class_c`). Directory store plus the same four scenarios on moto S3. Not `s3_live`. Disposable schema. |
+| `backend/persistence/tests/class_c_worker.py` | Process A commits the tip; process B is a new interpreter calling `recover_stone_state`. Bytes go to the directory store or to `S3ObjectStorage`. |
 | `backend/persistence/tests/class_c_directory_storage.py` | Test-only fsynced directory store. Not S3 and not production. |
+| `backend/persistence/tests/class_c_moto_s3.py` | Moto HTTP server on 127.0.0.1 shared by process A and process B. Not `mock_aws()` and not a live bucket. |
 
 ### Crash classes (do not conflate)
 
@@ -524,13 +525,13 @@ Recovery skips rows with a blocking cleanup intent, a purged object, or a null `
 |---|---|---|
 | **A** | Deterministic injected exception | Covered by fault-inject hooks |
 | **B** | In-process interrupt, then another call in the same process | Covered (retry, reconcile, barrier stress) |
-| **C** | OS process kill, then a fresh process | Demonstrated on this Windows host: `subprocess.kill` (TerminateProcess) and `os._exit`, disposable schema, fresh interpreter, `recover_stone_state` checked against the pre-death tip and `reconstruct_to_seq`. The same `subprocess.kill()` is SIGKILL on POSIX; that host was not part of this run. Not an S3 drill and not a PostgreSQL-server crash. |
+| **C** | OS process kill, then a fresh process | Demonstrated on this Windows host: `subprocess.kill` (TerminateProcess) and `os._exit`, disposable schema, fresh interpreter, `recover_stone_state` checked against the pre-death tip and `reconstruct_to_seq`. The same `subprocess.kill()` is SIGKILL on POSIX; that host was not part of this run. A parallel moto HTTP drill shares one bucket between the two processes. Not a live bucket and not a PostgreSQL-server crash. |
 
 Hooks (`mid_replay_hook`, `after_stone_lock_hook`, `before_get`, `RecoveryProcessInterrupt`) default to no-ops. They do not change durable semantics when unused.
 
 ### Class C drill
 
-Process A and process B are separate Python interpreters. They share a disposable PostgreSQL schema (`dent_class_c_<hex>`, `search_path` set on the DSN, dropped at the end) and a directory on disk. The shared `public` tables are not the write target. `stone_snapshots.payload` stays NULL, which is the normal publish path.
+Process A and process B are separate Python interpreters. They share a disposable PostgreSQL schema (`dent_class_c_<hex>`, `search_path` set on the DSN, dropped at the end) and either a directory on disk or one moto HTTP server. The shared `public` tables are not the write target. `stone_snapshots.payload` stays NULL, which is the normal publish path. The numbered steps below are the directory-store drill. The moto drill uses the same stop and the same recovery checks, with the byte store replaced by that server.
 
 1. Process A bootstraps a stone, commits chisel strikes, and — except in the genesis scenario — captures, fsyncs, and CAS-publishes one snapshot, then commits a further tail (including one miss). It writes the committed tip (sequence, event-chain digest, life, mass, occupancy, iso, completed, snapshot pointer) to a ready file and fsyncs that file.
 2. The parent either `subprocess.kill`s process A while it is still alive, or process A calls `os._exit` (`atexit` must not run). For the partial scenario the parent kills process A after a newer object has been fsynced only under `.partial` and after an uncommitted `quarantined=true` update is open.
@@ -546,7 +547,13 @@ Process A and process B are separate Python interpreters. They share a disposabl
 
 Marked `slow` and `class_c`. Default addopts (`not slow and not launch_slo and not s3_live`) keep this off the PR fast tier. Command: `pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py`.
 
-This is process-death evidence (another process can read what was fsynced and committed). It is not a power-loss certificate, not an S3 round-trip, not a PostgreSQL server crash, and not launch-p95 evidence. It does not authorise production cutover.
+The directory drills are process-death evidence (another process can read what was fsynced and committed). They are not an S3 round-trip. The moto drills below are a round-trip through `S3ObjectStorage` on moto's HTTP server. Neither drill is a power-loss certificate, a live bucket, a PostgreSQL server crash, or launch-p95 evidence. Neither authorises production cutover.
+
+### Moto S3 (not live)
+
+The same four scenarios also run with `S3ObjectStorage` against one moto HTTP server bound to 127.0.0.1 (`class_c_moto_s3.py`). `mock_aws()` is not used, because it does not survive `os._exit` or a process kill. The parent starts moto, both children construct the real adapter with that endpoint and bucket, and the parent lists snapshot keys on the bucket after the kill. Not `s3_live`, not AWS, MinIO, or LocalStack, and not a cutover.
+
+For `partial_open_tx` on moto, process A holds the same uncommitted `quarantined=true` update, then enters production `put_if_absent`. The test client sleeps before the snapshot `PutObject` is sent. This adapter does not use multipart upload, so there is no visible partial object: the halted key is absent, no multipart upload remains, and recovery still uses the last published snapshot plus the committed tail.
 
 ### Performance
 - Do **not** mark concurrent contention launch p95 complete or authorise production cutover.
@@ -581,12 +588,21 @@ pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py
 → 4 passed, 3 deselected in 68s
 ```
 
-The four drills were `durable_hang`, `durable_os_exit`, `partial_open_tx`, and `genesis_hang`. Each fresh interpreter reported `matches_independent` and `matches_ready_tip`. Snapshot scenarios recovered tip seq 4 from snapshot seq 2 with 2 events replayed. The partial-object drill left `quarantined` false and did not publish the halted key. Genesis replay recovered tip seq 3 with no snapshot. Disposable schemas were dropped. Default addopts still deselect these drills (`--collect-only` keeps the 3 directory-store contract tests and drops the 4 Class C tests). This run does not qualify launch p95 and does not authorise cutover.
+The four drills were `durable_hang`, `durable_os_exit`, `partial_open_tx`, and `genesis_hang`. Each fresh interpreter reported `matches_independent` and `matches_ready_tip`. Snapshot scenarios recovered tip seq 4 from snapshot seq 2 with 2 events replayed. The partial-object drill left `quarantined` false and did not publish the halted key. Genesis replay recovered tip seq 3 with no snapshot. Disposable schemas were dropped. Default addopts still deselect these drills (`--collect-only` keeps the 3 directory-store contract tests and drops the Class C tests). This run does not qualify launch p95 and does not authorise cutover.
+
+The same marker on this Windows host later ran those four directory drills and the four moto drills together (`S3ObjectStorage` on a 127.0.0.1 moto HTTP server shared by the two processes; not `mock_aws()`, not `s3_live`):
+
+```
+pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py -q
+→ 8 passed, 3 deselected in 140s
+```
+
+The passing moto tests checked the same tip contract: snapshot scenarios recovered tip seq 4 from snapshot seq 2 with 2 events replayed; genesis recovered tip seq 3 with no snapshot object; `quarantined` stayed false. The moto partial drill killed process A before `PutObject` was sent, left that key absent, and left no multipart upload. Selecting `-m s3_live` on this file collects nothing. The fast tier still runs only the 3 directory-store contract tests (3 passed, 8 deselected). This run does not qualify launch p95 and does not authorise cutover.
 
 ### Also still open
 - Durable PostgreSQL completed-tip recovery (full carve-to-completion) is not demonstrated.
 - Cloud object storage is opt-in only (§15). It is not the default, and no Railway snapshot/retention worker is deployed.
-- Class C covers local process death and a fresh interpreter on a disposable schema (§14). It does not cover killing PostgreSQL, power loss, a background recovery worker, or S3.
+- Class C covers local process death and a fresh interpreter on a disposable schema (§14), including moto S3 shared by the two processes. It does not cover killing PostgreSQL, power loss, a background recovery worker, or a live bucket.
 - Per-tool launch p95 is hard-gated and passes CI (§11). Concurrent contention p95 &lt; 15 ms is **not** met and is **not** claimed.
 - Canonical asset file is the frozen preview rock. Production cutover remains not authorised (`production_cutover: not_authorised`).
 
@@ -678,12 +694,12 @@ python -m persistence.snapshot_workers sweep-orphans --apply
 `--all` is required when `--stone-id` is omitted. Exit `0` success, `1` operational failure (including a blocked retention plan), `2` configuration. One-shot is the default. `--interval` repeats cleanup until a failure or interrupt. A blocked plan does not delete that stone.
 
 ### Still not production
-- No cutover. The default factory and the existing in-memory unit tests stay on in-memory storage. Class A/B moto recovery tests construct `S3ObjectStorage` directly and do not change that default. Class C (§14) uses its own test-only directory store and does not use this adapter.
+- No cutover. The default factory and the existing in-memory unit tests stay on in-memory storage. Class A/B moto recovery tests construct `S3ObjectStorage` directly and do not change that default. Class C (§14) keeps its directory store and also runs the same four scenarios against this adapter on a moto server. That is not a live bucket and not a cutover.
 - No Railway service, cron, or process supervisor is deployed. Running the module locally is optional.
 - Capture, serialization, and upload are not performed. `snapshot_jobs` is not claimed or completed by these entrypoints.
 - Encryption / KMS / SSE is not configured.
 - Bucket versioning is not supported. Conditional deletes assume an unversioned bucket.
 - Unregistered snapshot keys and startup-probe leftovers are listed only when `sweep-orphans` is invoked. `--apply` is required before any delete. A crashed startup probe can leave a key under `dent-internal/conditional-write-probe/<uuid>`; that command can remove the exact key. This is not scheduled and not a cutover.
 - Corrupt objects (metadata or bytes) are not auto-deleted.
-- Per-tool launch p95 passes CI `launch-slo`; concurrent contention remains unmet (documented only). Class C local process-kill recovery is a separate drill and is not evidence for this adapter.
+- Per-tool launch p95 passes CI `launch-slo`; concurrent contention remains unmet (documented only). The Class C moto drills (§14) show process A and process B can share this adapter through a moto server. They are not live-bucket evidence and not launch-p95 evidence.
 - The endpoint must implement S3 conditional writes and conditional deletes (AWS conditional writes, or a compatible MinIO / LocalStack release). There is no fallback path.
