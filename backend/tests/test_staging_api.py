@@ -187,3 +187,11 @@ def test_memory_marks_survive_process_reload_then_reset_clears_file():
 
     with _memory_client(marks_dir=marks_dir) as client3:
         assert client3.get("/staging/marks").json()["marks"] == []
+
+
+def test_recover_requires_durable_staging():
+    """In-memory staging has no PostgreSQL tip. Recover stays off that mode."""
+    with _memory_client() as client:
+        refused = client.post("/staging/recover", json={})
+        assert refused.status_code == 503
+        assert "durable" in refused.json()["detail"]

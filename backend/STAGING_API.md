@@ -61,6 +61,7 @@ Durable strikes **require** `client_strike_uuid` (idempotency key).
 | POST | `/staging/strike_aim` | Aim with `u,v,w` in `[0,1]` + `tool_k`. Optional `origin_world` + `dir_world` use a camera ray. |
 | GET | `/staging/density` | Current tip density as preview float32 volume |
 | POST | `/staging/reset` | Reload genesis (durable needs allow flag) |
+| POST | `/staging/recover` | Durable only. Body `{ "stone_id": "<uuid>" }` (omit to use the staging stone). Calls `recover_stone_state`. Response includes `stone_id`, `outcome`, and the other recovery result fields. `X-Dent-Staging-Token` when `DENT_STAGING_TOKEN` is set. Not on the public preview proxy. Not a cutover. |
 | GET | `/staging/docs` | OpenAPI |
 
 ## Example (durable)

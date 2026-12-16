@@ -127,7 +127,7 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (interface). Opt-in S3-compatible adapter added later (§15); not a cutover. |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
-| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** deployed scheduler/Railway recovery worker and HTTP surface (a local one-shot `recover` CLI exists; §12). Class A/B recovery tests use in-memory storage, plus parallel moto coverage for published recovery, older-snapshot fallback, and bad-artifact skip (not a live bucket). Class C uses a test-only directory store. The opt-in S3 adapter (§15) is not a cutover and is not the Class C byte store. |
+| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** deployed scheduler/Railway recovery worker (a local one-shot `recover` CLI and staging `POST /staging/recover` exist; §12; neither is a cutover). Class A/B recovery tests use in-memory storage, plus parallel moto coverage for published recovery, older-snapshot fallback, and bad-artifact skip (not a live bucket). Class C uses a test-only directory store. The opt-in S3 adapter (§15) is not a cutover and is not the Class C byte store. |
 | **2.2.7** | Retention + cleanup | **Conditionally complete** — planner, durable cleanup intents, in-memory exact-match delete, and an opt-in S3 lifecycle deleter plus a separate-process cleanup entrypoint are in this tree (§13, §15). **Still open:** production cutover, deployed Railway worker, unregistered orphan cleanup. |
 | **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, **concurrent** same-stone contention p95 &lt; 15 ms (documented only today), production cutover. Class C snapshot bytes live in a test-only directory store, not the opt-in S3 adapter (§15). |
 
@@ -435,12 +435,15 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 
 In-process recovery from published snapshots, older-snapshot fallback, genesis replay, and monotonic `last_verified_*` watermark advancement are implemented. Class C local OS process termination followed by a fresh interpreter is demonstrated in §14. That drill is not a cloud object-storage cutover.
 
-`python -m persistence.snapshot_workers recover` runs the same `recover_stone_state` path in a separate process, for one `--stone-id` or for `--all`, after `build_worker_object_storage` opens the store. It does not capture, upload, or move `last_snapshot_*`. The `StoneCache` it fills is process-local and ends when the process exits. The command is not a Railway service, not an HTTP surface, and not a production cutover. Default object storage is unchanged. Cutover is not authorised.
+`python -m persistence.snapshot_workers recover` runs the same `recover_stone_state` path in a separate process, for one `--stone-id` or for `--all`, after `build_worker_object_storage` opens the store. It does not capture, upload, or move `last_snapshot_*`. The `StoneCache` it fills is process-local and ends when the process exits. The command is not a Railway service and not a production cutover.
+
+`POST /staging/recover` on the staging API calls `recover_stone_state` for one `stone_id` (default: the configured staging stone). It uses the canonical asset already loaded for the other staging paths and `build_object_storage`, so an unset `DENT_OBJECT_STORAGE` stays in-memory. The route is not on the public preview proxy, not a Railway worker, and not a production cutover. Default object storage is unchanged. Cutover is not authorised.
 
 | Path | Role |
 |---|---|
 | `backend/persistence/snapshot_recovery.py` | Candidate selection, private reconstruct, cache install |
 | `backend/persistence/snapshot_workers.py` | Separate-process `recover` command. Not deployed. Not a cutover. |
+| `backend/staging_api.py` | `POST /staging/recover`. Staging HTTP only. Not on the public proxy. Not a cutover. |
 | `backend/persistence/reconstruction.py` | `replay_events_after` plus test-only `mid_replay_hook` (default no-op) |
 | `backend/persistence/tests/test_snapshot_recovery.py` | Disposable PostgreSQL recovery and fallback (in-memory storage) |
 | `backend/persistence/tests/test_snapshot_recovery_s3.py` | Published-snapshot recovery, older-snapshot fallback, and bad-artifact skip against moto. Not the default factory. Not a live bucket. |
@@ -454,7 +457,7 @@ In-process recovery from published snapshots, older-snapshot fallback, genesis r
 - Storage I/O, parse, replay, and fingerprint work run privately. Install takes `stones … FOR UPDATE` before `transition_lock`.
 
 ### Still open (do not read the gate row as these)
-- A local one-shot `recover` CLI exists (above). No scheduler, Railway worker, or HTTP surface runs it. Invoking the CLI does not authorise cutover.
+- A local one-shot `recover` CLI exists (above), and staging exposes `POST /staging/recover`. No scheduler or Railway worker runs recovery. That HTTP route is not on the public proxy. Invoking the CLI or the staging route does not authorise cutover.
 - Production cloud object storage is not the default. An opt-in S3-compatible adapter exists (§15). Class A/B recovery tests still use the in-memory adapter, and `test_snapshot_recovery_s3.py` adds parallel moto coverage for published-snapshot recovery, older-snapshot fallback, and bad-artifact skip. That moto run is not a live bucket. Class C uses a test-only local directory store (§14), not S3. Cutover is not authorised.
 - Online carve-to-completion of a durable PostgreSQL completed tip. Not demonstrated. The completed DENTSNP1 fixture load is covered; the live tip flag is checked against PostgreSQL.
 - Process-local `transition_lock` / `StoneCache` are not multi-process coordination.

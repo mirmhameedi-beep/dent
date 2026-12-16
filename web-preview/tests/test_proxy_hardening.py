@@ -54,6 +54,13 @@ def client(srv, host="203.0.113.7"):
     return TestClient(app)
 
 
+def test_recover_is_not_on_the_public_proxy(srv):
+    """Staging recover stays internal. The preview proxy has no forward for it."""
+    r = client(srv).post("/api/staging/recover", json={"stone_id": "00000000-0000-4000-8000-000000000001"})
+    assert r.status_code == 404
+    assert srv._calls == []
+
+
 def test_reset_blocked_for_remote_clients_by_default(srv):
     c = client(srv)
     r = c.post("/api/staging/reset")

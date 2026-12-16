@@ -185,3 +185,67 @@ def test_durable_marks_survive_reload_and_reset_clears(durable_client):
     assert cleared.status_code == 200
     assert client.get("/staging/marks").json()["marks"] == []
     assert store.load(uuid.UUID(stone_id)) is None
+
+
+def test_durable_recover_genesis_success(durable_client, monkeypatch):
+    """POST /staging/recover installs genesis when no snapshot is published.
+
+    Default object storage stays unset (in-memory factory). The route is the
+    staging token gate, same header as the other staging endpoints.
+    """
+    client, stone_id = durable_client
+    monkeypatch.delenv("DENT_OBJECT_STORAGE", raising=False)
+    monkeypatch.delenv("DENT_OBJECT_STORAGE_ALLOW_MEMORY", raising=False)
+
+    import staging_api
+
+    staging_api._RT.svc.cache._states.clear()
+    recovered = client.post("/staging/recover", json={"stone_id": stone_id})
+    assert recovered.status_code == 200
+    body = recovered.json()
+    assert body["stone_id"] == stone_id
+    assert body["success"] is True
+    assert body["ok"] is True
+    assert body["outcome"] == "success_genesis"
+    assert body["recovery_source"] == "genesis"
+    assert body["recovered_seq"] == 0
+    assert body["recovered_state_version"] == 0
+    assert body["events_replayed"] == 0
+    assert body["cache_installed"] is True
+    assert body["fallback_required"] is False
+    assert body["production"] is False
+    assert body["cutover_authorised"] is False
+    assert body["original_tip_seq"] == 0
+    installed = staging_api._RT.svc.cache.get(uuid.UUID(stone_id))
+    assert installed is not None
+    assert installed.state_version == 0
+    assert os.environ.get("DENT_OBJECT_STORAGE") in (None, "")
+
+    omitted = client.post("/staging/recover", json={})
+    assert omitted.status_code == 200
+    assert omitted.json()["stone_id"] == stone_id
+    assert omitted.json()["outcome"] == "success_genesis"
+
+    staging_api._RT.staging_token = "stage-secret"
+    denied = client.post("/staging/recover", json={"stone_id": stone_id})
+    assert denied.status_code == 401
+    wrong = client.post(
+        "/staging/recover",
+        json={"stone_id": stone_id},
+        headers={"X-Dent-Staging-Token": "nope"},
+    )
+    assert wrong.status_code == 401
+    allowed = client.post(
+        "/staging/recover",
+        json={"stone_id": stone_id},
+        headers={"X-Dent-Staging-Token": "stage-secret"},
+    )
+    assert allowed.status_code == 200
+    assert allowed.json()["outcome"] == "success_genesis"
+
+    bad = client.post(
+        "/staging/recover",
+        json={"stone_id": "not-a-uuid"},
+        headers={"X-Dent-Staging-Token": "stage-secret"},
+    )
+    assert bad.status_code == 422

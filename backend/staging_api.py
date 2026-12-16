@@ -18,7 +18,8 @@ Env:
 No DSN → in-memory StoneState (process restart restores genesis; marks may
 survive via file tip under DENT_STAGING_MARKS_DIR / system temp).
 With DSN → StrikeService: idempotent, survives restart. Display marks tip is
-kept in staging_display_marks. Still NOT production.
+kept in staging_display_marks. POST /staging/recover calls recover_stone_state
+for one stone. Still NOT production, and not a cutover.
 """
 from __future__ import annotations
 
@@ -464,6 +465,72 @@ class AimNormIn(BaseModel):
         return v
 
 
+class RecoverIn(BaseModel):
+    """One-stone recover on staging. Does not authorise production cutover."""
+
+    stone_id: str | None = Field(
+        default=None,
+        description="Stone UUID. Defaults to the configured staging stone.",
+    )
+
+
+def _parse_recover_stone_id(raw: str | None) -> uuid.UUID:
+    if raw is None or not str(raw).strip():
+        return _RT.stone_id
+    try:
+        return uuid.UUID(str(raw).strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="stone_id is not a UUID") from exc
+
+
+def _recovery_http_body(result: Any) -> dict[str, Any]:
+    """Public contract: stone_id plus the outcome fields recovery already returns."""
+    source = None if result.recovery_source is None else result.recovery_source.value
+    return {
+        "ok": bool(result.success),
+        "production": False,
+        "cutover_authorised": False,
+        "cache_scope": "staging-process",
+        "stone_id": str(result.stone_id),
+        "outcome": result.outcome.value,
+        "success": bool(result.success),
+        "original_tip_seq": result.original_tip_seq,
+        "original_tip_state_version": result.original_tip_state_version,
+        "recovered_seq": result.recovered_seq,
+        "recovered_state_version": result.recovered_state_version,
+        "recovery_source": source,
+        "snapshot_seq": result.snapshot_seq,
+        "snapshot_id": None if result.snapshot_id is None else str(result.snapshot_id),
+        "snapshot_object_key": result.snapshot_object_key,
+        "events_replayed": result.events_replayed,
+        "life_spent": result.life_spent,
+        "life_remaining": result.life_remaining,
+        "consumed_ordinary": result.consumed_ordinary,
+        "terminal_disposal": result.terminal_disposal,
+        "mass_dfix": result.mass_dfix,
+        "occupied_count": result.occupied_count,
+        "iso_count": result.iso_count,
+        "completed": result.completed,
+        "physical_fingerprint": result.physical_fingerprint,
+        "event_chain_digest": result.event_chain_digest,
+        "fallback_required": result.fallback_required,
+        "watermark_advanced": result.watermark_advanced,
+        "cache_installed": result.cache_installed,
+        "detail": result.detail,
+        "attempts": [
+            {
+                "seq": attempt.seq,
+                "snapshot_id": None if attempt.snapshot_id is None else str(attempt.snapshot_id),
+                "object_key": attempt.object_key,
+                "permanent_failure": attempt.permanent_failure,
+                "outcome": attempt.outcome.value,
+                "detail": attempt.detail,
+            }
+            for attempt in result.attempts
+        ],
+    }
+
+
 def _world_from_uvw(u: float, v: float, w: float) -> tuple[int, int, int]:
     return (
         int(ORIGIN_FIX + u * SPAN_FIX),
@@ -807,6 +874,54 @@ def reset(
         _RT.strike_count = 0
         _RT.started_at = time.time()
         return {"ok": True, "durable": False, "state": _public_state_from_memory(_RT.state)}
+
+
+@app.post("/staging/recover")
+def recover(
+    payload: RecoverIn | None = None,
+    x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
+) -> JSONResponse:
+    """Recover one stone into the staging process cache.
+
+    Uses the canonical asset already loaded for other staging paths and
+    ``build_object_storage`` (unset ``DENT_OBJECT_STORAGE`` stays in-memory).
+    Not on the public preview proxy. Not a Railway worker. Not a cutover.
+    """
+    _require_staging_auth(x_dent_staging_token)
+    if _RT.svc is None or not _RT.dsn:
+        raise HTTPException(
+            status_code=503,
+            detail="recover requires durable staging (DENT_STAGING_DSN or DENT_STAGE21_DSN)",
+        )
+    if _RT.asset is None:
+        raise HTTPException(status_code=503, detail="staging asset not loaded")
+
+    stone_id = _parse_recover_stone_id(None if payload is None else payload.stone_id)
+    from physics.carving import HAS_FAST_CORE
+    from persistence.object_storage_config import (
+        ObjectStorageConfigError,
+        build_object_storage,
+    )
+    from persistence.snapshot_recovery import recover_stone_state
+
+    try:
+        storage = build_object_storage()
+    except ObjectStorageConfigError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="staging recover object storage is not configured",
+        ) from exc
+
+    result = recover_stone_state(
+        dsn=_RT.dsn,
+        storage=storage,
+        asset=_RT.asset,
+        stone_id=stone_id,
+        cache=_RT.svc.cache,
+        use_fast_core=HAS_FAST_CORE,
+    )
+    body = _recovery_http_body(result)
+    return JSONResponse(status_code=200 if result.success else 409, content=body)
 
 
 def _apply_strike_memory(
