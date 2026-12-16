@@ -11,6 +11,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from .object_lifecycle import (
     ObjectDeleteResult,
@@ -39,6 +40,8 @@ from .object_storage import (
 class _CompleteObject:
     payload: bytes
     metadata: ImmutableObjectMetadata
+    # Publish time for the orphan-sweep grace window. Not part of content identity.
+    stored_at: datetime | None = None
 
 
 class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
@@ -118,7 +121,9 @@ class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
                 )
                 assert resolved is not None
                 return resolved
-            # Atomic publish of a complete object only.
+            # Atomic publish of a complete object only. The grace clock starts
+            # when the key becomes visible, not when staging began.
+            staged.stored_at = datetime.now(timezone.utc)
             self._objects[key] = staged
             return StoredObjectRef(key=key, metadata=metadata, created=True)
 
@@ -146,6 +151,20 @@ class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
                 f"meta={metadata.content_sha256}"
             )
         return RetrievedObject(key=key, payload=payload, metadata=metadata)
+
+    def stored_at(self, key: str) -> datetime | None:
+        """When this key became visible. None if the record has no publish time.
+
+        Idempotent retries do not refresh it. The orphan sweep treats None as
+        unknown age and refuses to delete.
+        """
+        validate_object_key(key)
+        with self._lock:
+            self._raise_if_forced()
+            obj = self._objects.get(key)
+            if obj is None:
+                raise ObjectNotFoundError(f"object not found: {key}")
+            return obj.stored_at
 
     def head(self, key: str) -> ImmutableObjectMetadata:
         validate_object_key(key)
@@ -182,7 +201,9 @@ class InMemoryObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
             if obj is None:
                 raise ObjectNotFoundError(f"object not found: {key}")
             self._objects[key] = _CompleteObject(
-                payload=bytes(new_payload), metadata=obj.metadata
+                payload=bytes(new_payload),
+                metadata=obj.metadata,
+                stored_at=obj.stored_at,
             )
 
     def _delete_for_tests(self, key: str) -> None:

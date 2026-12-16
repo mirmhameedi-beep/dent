@@ -14,15 +14,18 @@ Cleanup uses durable PostgreSQL intents and a separate
 
 Unregistered-object sweep is a separate opt-in operation. It lists keys and,
 only when asked to apply, deletes an object whose key is absent from the
-registry when the stored metadata still matches. It also deletes one exact
-startup-probe leftover at a time. It does not change retention roles, does
-not move publication pointers, and is not a production cutover.
+registry when the stored metadata still matches and the object is strictly
+older than ``ORPHAN_APPLY_GRACE``. It also deletes one exact startup-probe
+leftover at a time. It does not change retention roles, does not move
+publication pointers, and is not a production cutover.
 """
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any
 
@@ -988,7 +991,8 @@ class OrphanSweepResult:
     """Report for one opt-in unregistered-key and probe-leftover pass.
 
     ``dry_run`` lists without deleting. Apply deletes a snapshot key only when
-    a fresh registry check still leaves it unprotected and ``delete_if_matches``
+    it is strictly older than ``ORPHAN_APPLY_GRACE``, a fresh registry check
+    after a short pause still leaves it unprotected, and ``delete_if_matches``
     accepts the metadata just read. Probe deletes are one exact key each.
     """
 
@@ -1003,6 +1007,70 @@ class OrphanSweepResult:
     @property
     def ok(self) -> bool:
         return not self.errors
+
+
+# Apply refuses snapshot objects that are not strictly older than this.
+# Dry-run still lists them. Active jobs and protected intents are a separate
+# check and do not depend on age. The worker does not expose a way to shrink
+# or disable this window.
+ORPHAN_APPLY_GRACE = timedelta(minutes=15)
+# Pause before the final protection re-read so an insert that commits during
+# the sweep becomes visible. One pass freezes its clock before this pause, so
+# the pause itself cannot age an object into eligibility.
+ORPHAN_APPLY_RECHECK_DELAY = 0.25
+
+
+def orphan_apply_grace_label(grace: timedelta = ORPHAN_APPLY_GRACE) -> str:
+    minutes = grace.total_seconds() / 60.0
+    if minutes >= 1 and minutes.is_integer():
+        return f"{int(minutes)} minutes"
+    return f"{grace.total_seconds():g}s"
+
+
+def _grace_refusal_reason(grace: timedelta) -> str:
+    return f"within apply grace ({orphan_apply_grace_label(grace)}); refusing delete"
+
+
+def _as_utc(moment: datetime) -> datetime:
+    if moment.tzinfo is None:
+        return moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc)
+
+
+def _within_apply_grace(
+    *, stored_at: datetime, now: datetime, grace: timedelta
+) -> bool:
+    """True when the object is not strictly older than ``grace``."""
+    return (_as_utc(now) - _as_utc(stored_at)) <= grace
+
+
+def _stored_at_for_sweep(storage: ObjectStorage, key: str) -> datetime | None:
+    """Publish time, or None when this store cannot prove one.
+
+    ``None`` is not old enough to delete. A missing method is the same as a
+    missing timestamp.
+    """
+    reader = getattr(storage, "stored_at", None)
+    if not callable(reader):
+        return None
+    value = reader(key)
+    if value is None:
+        return None
+    if not isinstance(value, datetime):
+        raise ObjectIntegrityError(
+            f"stored_at for {key!r} was not a datetime"
+        )
+    return value
+
+
+def _apply_age_refusal(
+    stored_at: datetime | None, *, now: datetime, grace: timedelta
+) -> str | None:
+    if stored_at is None:
+        return "object age unknown; refusing delete"
+    if _within_apply_grace(stored_at=stored_at, now=now, grace=grace):
+        return _grace_refusal_reason(grace)
+    return None
 
 
 def canonical_job_object_keys(
@@ -1139,22 +1207,45 @@ def sweep_unregistered_objects(
     dry_run: bool,
     dsn: str | None = None,
     protected_keys: Collection[str] | None = None,
+    now: datetime | None = None,
+    grace: timedelta = ORPHAN_APPLY_GRACE,
+    recheck_delay_s: float | None = None,
+    before_apply_recheck: Callable[[str], None] | None = None,
 ) -> OrphanSweepResult:
     """List unregistered snapshot keys and startup-probe leftovers.
 
-    ``dry_run`` does not delete. Apply re-checks protection immediately before
-    each snapshot delete and calls ``delete_if_matches`` with the metadata
-    just read. A metadata mismatch, integrity failure, or malformed key is
-    skipped. A storage failure stops the pass. Probe leftovers are deleted
-    one exact uuid key at a time.
+    ``dry_run`` does not delete. It still lists keys that ``--apply`` will
+    skip because they are inside the grace window. Apply deletes a snapshot
+    key only when all of the following hold:
+
+    * a fresh registry check leaves it unprotected (no ``stone_snapshots``
+      row, no protected cleanup intent, no active snapshot job);
+    * ``stored_at`` / S3 ``LastModified`` is strictly older than ``grace``
+      (default ``ORPHAN_APPLY_GRACE``);
+    * after ``recheck_delay_s`` (default ``ORPHAN_APPLY_RECHECK_DELAY``) a
+      second protection read and a second age read still agree;
+    * ``delete_if_matches`` accepts the metadata just read.
+
+    The pass freezes ``now`` before the pause, so waiting cannot age a key
+    into eligibility. Unknown age (no ``stored_at``, or a timestamp the store
+    cannot prove) is refused. A metadata mismatch, integrity failure, or
+    malformed key is skipped. A storage failure stops the pass. Probe
+    leftovers are deleted one exact uuid key at a time and are not subject
+    to the snapshot grace window.
+
+    ``before_apply_recheck`` is a test seam. The worker does not set it. It
+    runs after the pause and before the final protection re-read.
 
     Pass ``protected_keys`` only for tests that stand in for the registry.
     The worker passes ``dsn`` and loads ``stone_snapshots`` itself.
 
     This does not move ``last_snapshot_*`` and does not authorise cutover.
-    An in-flight publish that has written an object but not yet inserted
-    ``stone_snapshots.object_key`` can still race ``--apply``; active
-    snapshot jobs are protected, and the registry is re-read before delete.
+
+    Residual: an unregistered object that is already older than the grace,
+    with no active job and no protected intent, can still be deleted if the
+    registry insert commits after the post-pause re-read. S3 ``LastModified``
+    skew that makes a new object look older than the grace has the same
+    hole. An object with no stored timestamp is never deleted by this pass.
     """
     if not isinstance(storage, ObjectStorage):
         raise RetentionError("sweep requires an ObjectStorage with list_keys")
@@ -1164,6 +1255,20 @@ def sweep_unregistered_objects(
         raise RetentionError(
             "sweep requires a PostgreSQL DSN or an explicit protected key set"
         )
+    if grace <= timedelta(0):
+        raise RetentionError("orphan apply grace must be positive")
+    if now is None:
+        clock = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        raise RetentionError("sweep clock must be timezone-aware")
+    else:
+        clock = now.astimezone(timezone.utc)
+    if recheck_delay_s is None:
+        delay = ORPHAN_APPLY_RECHECK_DELAY
+    else:
+        delay = float(recheck_delay_s)
+    if delay < 0:
+        raise RetentionError("orphan apply recheck delay must be >= 0")
 
     if protected_keys is None:
         assert dsn is not None
@@ -1200,6 +1305,7 @@ def sweep_unregistered_objects(
         try:
             validate_object_key(key)
             metadata = storage.head(key)
+            stored_at = _stored_at_for_sweep(storage, key)
         except ObjectNotFoundError:
             skipped.append(OrphanSweepSkip(key=key, reason="already_absent"))
             continue
@@ -1213,6 +1319,34 @@ def sweep_unregistered_objects(
             break
         if not _recheck_unprotected(dsn=dsn, protected_keys=protected_keys, key=key):
             skipped.append(OrphanSweepSkip(key=key, reason="registered before delete"))
+            continue
+        refusal = _apply_age_refusal(stored_at, now=clock, grace=grace)
+        if refusal is not None:
+            skipped.append(OrphanSweepSkip(key=key, reason=refusal))
+            continue
+        if delay > 0:
+            time.sleep(delay)
+        if before_apply_recheck is not None:
+            before_apply_recheck(key)
+        if not _recheck_unprotected(dsn=dsn, protected_keys=protected_keys, key=key):
+            skipped.append(OrphanSweepSkip(key=key, reason="registered before delete"))
+            continue
+        try:
+            stored_again = _stored_at_for_sweep(storage, key)
+        except ObjectNotFoundError:
+            skipped.append(OrphanSweepSkip(key=key, reason="already_absent"))
+            continue
+        except (ObjectIntegrityError, InvalidObjectKeyError) as exc:
+            skipped.append(
+                OrphanSweepSkip(key=key, reason=f"not exact-deletable: {exc}")
+            )
+            continue
+        except ObjectStorageFailureError as exc:
+            errors.append(f"head failed for {key}: {exc}")
+            break
+        refusal = _apply_age_refusal(stored_again, now=clock, grace=grace)
+        if refusal is not None:
+            skipped.append(OrphanSweepSkip(key=key, reason=refusal))
             continue
         try:
             result = lifecycle.delete_if_matches(key, metadata)
