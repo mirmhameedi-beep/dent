@@ -52,7 +52,8 @@ Weekly schedule and `workflow_dispatch` run `backend-slow` (`-m "slow or perf"` 
 
 ### Launch SLO integrity (do not soften)
 
+- **Product invariant** (Stage 2.2 architecture): One shared rock ⇒ one tip authority; in-process commit coalescing reduces queue wait under that invariant and does not promise N× single-strike latency.
 - Soft measurement (`test_snapshot_perf.py`, marker `perf`/`slow`) is not launch qualification. Its report field is `chisel_k1_local_p95_met` — **not** the hard gate.
 - Hard qualification is only `test_launch_slo_qualification.py` / CI job **`launch-slo`** (chisel k=1, hammer k=100, drill k=1000, each p95 &lt; 15 ms). A red `launch-slo` blocks merge until per-tool thresholds are met.
-- Concurrent same-stone contention is **documented only** in qualification output; it is **not** hard-asserted and remains **unmet** (full-sample 8-worker p95 23.8 ms after in-process coalescing). Do not claim concurrent SLO met or production cutover authorised.
-- Do not weaken TX durability, idempotency, or accounting to chase latency.
+- Concurrent same-stone contention is **documented only** in qualification output; it is **not** hard-asserted, **not** in progress as a CI gate, and remains **unmet** (full-sample 8-worker p95 23.8 ms after in-process coalescing). Concurrent p95 &lt; 15 ms is **parked** as documented residual until a separately founder-authorised architecture change. Do not claim concurrent SLO met or production cutover authorised.
+- Do not weaken `synchronous_commit`, TX durability, idempotency, or accounting to chase latency (including the parked concurrent residual).

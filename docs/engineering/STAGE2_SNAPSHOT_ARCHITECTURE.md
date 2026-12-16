@@ -27,6 +27,7 @@ This document freezes the Stage 2.2.0 architecture. Implementation proceeds only
 
 ### Persistence and recovery
 - One canonical shared stone (v1); PostgreSQL durable authority.
+- **Product invariant:** One shared rock ⇒ one tip authority; in-process commit coalescing reduces queue wait under that invariant and does not promise N× single-strike latency.
 - Global monotonic accepted-strike sequence; `seq = state_version`.
 - Authoritative recovery: canonical asset + ordered accepted commands via `evaluate_strike`.
 - Cell deltas are verification data only.
@@ -129,7 +130,7 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
 | **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** deployed scheduler/Railway recovery worker (a local one-shot `recover` CLI and staging `POST /staging/recover` exist; §12; neither is a cutover). Class A/B recovery tests use in-memory storage, plus parallel moto coverage for published recovery, older-snapshot fallback, and bad-artifact skip (not a live bucket). Class C uses a test-only directory store and, in parallel, moto S3 shared by the killed process and the fresh interpreter (§14). That moto server is not a live bucket. The opt-in S3 adapter (§15) is not a cutover. |
 | **2.2.7** | Retention + cleanup | **Conditionally complete** — planner, durable cleanup intents, in-memory exact-match delete, an opt-in S3 lifecycle deleter, a separate-process cleanup entrypoint, and an opt-in unregistered-key / probe-leftover sweep are in this tree (§13, §15). **Still open:** production cutover, deployed Railway worker. The sweep is not deployed and is not a cutover. |
-| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, **concurrent** same-stone contention p95 &lt; 15 ms (documented only today), production cutover. Class C snapshot bytes live in a test-only directory store or in moto S3 shared across processes (§14). That moto server is not a live bucket and not a cutover. |
+| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, production cutover. **Concurrent** same-stone 8-worker p95 &lt; 15 ms is a **parked documented residual** (~23.8 ms after coalescing; §11) — not a near-term hard goal and not in progress as a CI gate. Class C snapshot bytes live in a test-only directory store or in moto S3 shared across processes (§14). That moto server is not a live bucket and not a cutover. |
 
 ---
 
@@ -422,10 +423,11 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 | `backend/persistence/tests/test_launch_slo_qualification.py` | Hard assert: chisel k=1, hammer k=100, drill k=1000 each e2e p95 &lt; 15 ms. |
 | CI job `launch-slo` | Runs the hard assert on PR / push to `main` / schedule / `workflow_dispatch`. Required; no `continue-on-error`. |
 
-- Concurrent multi-worker load is **documented separately** (8 workers, same stone; p95 still above 15 ms after coalescing). It is not a hard assert and does **not** block the per-tool gate — and **must not** be read as contention SLO met.
-- **In-process commit coalescing** (`strike_coalescer.py`, wired from `stone_service`, `397973c`): waiting same-stone strikers share one `FOR UPDATE`, one batch of durable event and idempotency rows, one fenced tip update, and one synchronous commit; fence loss rolls back the whole batch. Qualification trajectory (same workload, warm pool, n=200): baseline ~632 ms p95 → ~133 ms → ~38.1 ms → **23.8 ms** after coalescing. **15 ms was not met.**
+- Concurrent multi-worker load is **documented separately** (8 workers, same stone; p95 still above 15 ms after coalescing). It is not a hard assert, is **not** in progress as a CI gate, and does **not** block the per-tool gate — and **must not** be read as contention SLO met.
+- **Concurrent same-stone p95 &lt; 15 ms is parked** as a **documented residual** (full-sample **23.8 ms** after in-process commit coalescing, `397973c`; n=200) until a **separately founder-authorised architecture change**; it is **not** a near-term hard goal. Chasing it by weakening `synchronous_commit`, TX durability, idempotency, or accounting is **forbidden**.
+- **In-process commit coalescing** (`strike_coalescer.py`, wired from `stone_service`, `397973c`): waiting same-stone strikers share one `FOR UPDATE`, one batch of durable event and idempotency rows, one fenced tip update, and one synchronous commit; fence loss rolls back the whole batch — under the product invariant (§1). Qualification trajectory (same workload, warm pool, n=200): baseline ~632 ms p95 → ~133 ms → ~38.1 ms → **23.8 ms** after coalescing. **15 ms was not met** and remains parked (not hard-gated).
 - Reduced sample counts on PR (`DENT_LAUNCH_SLO_N_*`) keep runtime bounded; the threshold stays **15 ms** (reduced N increases variance — never used to loosen the gate).
-- Do **not** weaken TX durability, idempotency, or accounting to chase latency.
+- Do **not** weaken TX durability, idempotency, or accounting to chase latency (including the parked concurrent residual).
 - `test_snapshot_perf.py` also interleaves in-process `recover_stone_state` once a published snapshot exists. That interleave is class A/B measurement only. It is not Class C OS-kill recovery and it is not an overall launch-SLO pass. Class C evidence is the subprocess drill in §14.
 
 ---
@@ -604,7 +606,7 @@ The passing moto tests checked the same tip contract: snapshot scenarios recover
 - Durable PostgreSQL completed-tip recovery (full carve-to-completion) is not demonstrated.
 - Cloud object storage is opt-in only (§15). It is not the default, and no Railway snapshot/retention worker is deployed.
 - Class C covers local process death and a fresh interpreter on a disposable schema (§14), including moto S3 shared by the two processes. It does not cover killing PostgreSQL, power loss, a background recovery worker, or a live bucket.
-- Per-tool launch p95 is hard-gated and passes CI (§11). Concurrent contention p95 &lt; 15 ms is **not** met and is **not** claimed.
+- Per-tool launch p95 is hard-gated and passes CI (§11). Concurrent contention p95 &lt; 15 ms is **parked** as documented residual (§11), **not** met, **not** claimed, and **not** in progress as a hard gate.
 - Canonical asset file is the frozen preview rock. Production cutover remains not authorised (`production_cutover: not_authorised`).
 
 ---
