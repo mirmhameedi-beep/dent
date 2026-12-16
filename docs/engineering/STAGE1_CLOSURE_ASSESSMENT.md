@@ -13,6 +13,14 @@
 
 This assessment is based on direct inspection of the implementation under `backend/physics/`, the dedicated Linux validation workflow, and the downloaded CI artifacts (`toolchain-versions.txt`, `build-gcc.txt`, `fast-core-check.txt`, `pytest-results.txt`, `benchmark-cython-500.json`).
 
+> **Post-closure amendment (documentation honesty, 2026-12-12+):** At Stage 1 closure the
+> canonical asset was correctly recorded as provisional. **Physics genesis has since been
+> founder-frozen** as Tripo rock 2 (`FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`; see
+> `backend/physics/assets/ASSET_FREEZE_RECORD.json` and `dent_stone_v1.manifest.json`). That
+> freeze is **not** production cutover: `production_cutover` / `main_merge` remain
+> `not_authorised`, and Stage 2 remains incomplete. Historical §0 / §12 wording below is left
+> as the closure record; do not read “provisional” as the current asset status.
+
 ---
 
 ## 0. Formal closure verdict (founder-approved)
@@ -36,12 +44,12 @@ This assessment is based on direct inspection of the implementation under `backe
 | Linux Ubuntu + GCC + Python 3.12 validation (acceptance host) | **Verified and passed** |
 | Pure-Python ↔ Cython bit-for-bit equivalence | **Verified and passed** (8 test functions / 10 collected cases) |
 | Physics / connectivity / startup latency targets | **Verified and passed** (Linux) |
-| Canonical rock asset freeze | **Provisional — not frozen** |
+| Canonical rock asset freeze | **Provisional — not frozen** *(at Stage 1 closure; physics genesis later frozen 2026-12-12 — see post-closure amendment)* |
 | PostgreSQL persistence / idempotency / snapshots | **Not implemented** (Stage 2) |
 | Production API / live-app integration | **Not implemented** |
 | End-to-end committed-strike p95 &lt; 15 ms | **Not tested** (Stage 2 hard launch gate) |
 
-Stage 1 delivered an isolated, correctness-locked, performance-validated physics core. It did **not** deliver durable shared-stone persistence, production integration, Railway cutover, or a frozen canonical asset.
+Stage 1 delivered an isolated, correctness-locked, performance-validated physics core. It did **not** deliver durable shared-stone persistence, production integration, or Railway cutover. The canonical asset was still provisional at closure; physics genesis was frozen later (2026-12-12) without authorising production cutover.
 
 ---
 
@@ -282,8 +290,13 @@ Earlier local Python 3.12.10 validation on Windows 11:
 
 ### Provisional product dependencies (explicit Stage 1 closure conditions)
 
-1. **Canonical asset not frozen.** Manifest status remains `PROVISIONAL_STAGE1_TEST_ASSET_NOT_FROZEN`. Metrics and fingerprints are locked only for Stage 1 testing. See Stage 2 architecture Part C for freeze rules (founder-approved: freeze before any production-durable physical state).
-2. Hardness LUT seed and Q8 distribution remain part of the provisional bake.
+1. **Canonical asset not frozen (as of Stage 1 closure).** Manifest status at closure was
+   `PROVISIONAL_STAGE1_TEST_ASSET_NOT_FROZEN`. **Later:** physics genesis frozen 2026-12-12
+   (`FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`); production cutover still not authorised. See the
+   post-closure amendment at the top of this document and Stage 2 architecture Part C.
+2. Hardness LUT seed and Q8 distribution remain part of the provisional bake (seed/policy still
+   subject to product review relative to production cutover; genesis freeze locked the bake that
+   includes the then-current LUT).
 
 ### Not yet tested / not implemented
 
@@ -327,7 +340,7 @@ Earlier local Python 3.12.10 validation on Windows 11:
 This closure:
 
 1. Limits Stage 1 scope to the isolated deterministic engine, tests, Cython acceleration, and Linux/Windows validation evidence cited above.
-2. Keeps the provisional asset and hardness configuration as **open product dependencies**.
+2. At closure, kept the provisional asset and hardness configuration as **open product dependencies** (physics genesis later frozen 2026-12-12; production cutover still open — see post-closure amendment).
 3. Does **not** claim Stage 2 complete.
 4. Does **not** authorise merge to `main`, Railway deployment, or production cutover.
 5. Does **not** authorise Stage 2 coding — that requires a **separate** founder authorisation after the revised Stage 2 architecture is accepted.

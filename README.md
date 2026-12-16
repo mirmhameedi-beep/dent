@@ -6,11 +6,23 @@ Every tap anywhere in the world carves a permanent dent into a single shared sto
 The counter is global and permanent; the Wall records everyone who ever added a dent.
 App Store pitch in one line: *a multi-generational group project with no purpose.*
 
+## What this README describes
+
+The **iOS app + `backend/main.py` SQLite sphere** path below is the **legacy prototype**
+(spherical stone, SQLite dents). It is **not** the physical-rock staging preview.
+
+The **physical rock** (72³ density asset, raymarch viewer, staging strikes) lives under
+`web-preview/` on preview/staging branches. Physics genesis for that asset is
+**founder-frozen** (Tripo rock 2, 2026-12-12; see
+`backend/physics/assets/ASSET_FREEZE_RECORD.json`), but **production cutover and `main`
+merge are still not authorised** — staging only. See `web-preview/README.md`.
+
 ## Repo layout
 
 ```
-app/       SwiftUI iOS app (iOS 17+, XcodeGen project, unit tests included)
-backend/   FastAPI service: dents, global counter, per-device tally, Wall, public site
+app/          SwiftUI iOS app (iOS 17+, XcodeGen project, unit tests included)
+backend/      FastAPI: legacy SQLite sphere prototype (`main.py`) + physics / staging
+web-preview/  Physical-rock browser preview (staging only; not production cutover)
 ```
 
 ## ⚠️ Before running the app

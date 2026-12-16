@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -13,15 +14,20 @@ if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 
-def _memory_client() -> TestClient:
+def _memory_client(*, marks_dir: Path | None = None) -> TestClient:
     # Ensure durable env cannot leak from other tests / shells.
     for key in (
         "DENT_STAGING_DSN",
         "DENT_STAGE21_DSN",
         "DENT_STAGING_TOKEN",
         "DENT_STAGING_ALLOW_RESET",
+        "DENT_REQUIRE_FAST_CORE",
     ):
         os.environ.pop(key, None)
+    # Isolate memory-mode mark files so scars do not leak across tests.
+    if marks_dir is None:
+        marks_dir = Path(tempfile.mkdtemp(prefix="dent_marks_test_"))
+    os.environ["DENT_STAGING_MARKS_DIR"] = str(marks_dir)
     import staging_api
 
     importlib.reload(staging_api)
@@ -149,3 +155,35 @@ def test_shared_display_marks_identical_for_every_viewer():
         cleared = client.post("/staging/reset")
         assert cleared.status_code == 200
         assert client.get("/staging/marks").json()["marks"] == []
+
+
+def test_memory_marks_survive_process_reload_then_reset_clears_file():
+    """File tip keyed by stone id: new MarkLog/process reload keeps scars; reset wipes them."""
+    marks_dir = Path(tempfile.mkdtemp(prefix="dent_marks_persist_"))
+    with _memory_client(marks_dir=marks_dir) as client:
+        hit = client.post(
+            "/staging/strike_aim",
+            json={
+                "u": 0.5,
+                "v": 0.45,
+                "w": 0.55,
+                "tool_k": 100,
+                "origin_world": [0.0, 2.4, 0.0],
+                "dir_world": [0.0, -1.0, 0.0],
+            },
+        )
+        assert hit.status_code == 200
+        assert hit.json()["applied"] is True
+        before = client.get("/staging/marks").json()["marks"]
+        assert len(before) >= 1
+
+    # Simulated restart: reload module, same marks dir + default stone id.
+    with _memory_client(marks_dir=marks_dir) as client2:
+        after = client2.get("/staging/marks").json()["marks"]
+        assert after == before
+        assert {"x", "y", "z", "rd"} <= set(after[0].keys())
+        assert client2.post("/staging/reset").status_code == 200
+        assert client2.get("/staging/marks").json()["marks"] == []
+
+    with _memory_client(marks_dir=marks_dir) as client3:
+        assert client3.get("/staging/marks").json()["marks"] == []

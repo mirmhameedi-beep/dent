@@ -509,6 +509,7 @@ def test_golden_near_topology_boundary(archived_provisional_asset, use_fast_core
 
 @pytest.mark.parametrize("use_fast_core", [False, True])
 @pytest.mark.slow  # ~55 s per variant: replays the 100-command stream several times
+@pytest.mark.pr_correctness  # PR gate runs this; True variant needs compiled _fast_core
 def test_golden_history_misses_rejects_mid_snapshot(
     archived_provisional_asset, use_fast_core: bool
 ):

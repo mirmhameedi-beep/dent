@@ -7,21 +7,47 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Backend fast tier (physics, persistence, staging API, legacy MVP) | `pytest backend` | `pip install -r backend/requirements.txt -r backend/persistence/requirements.txt httpx pytest` and a PostgreSQL at `DENT_STAGE21_DSN` (default `postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21`). Postgres tests skip themselves if it is unreachable. |
 | Same, without a database | `pytest backend -m "not postgres"` | no PostgreSQL |
 | Slow tier | `pytest backend -m slow` | long golden replays (about 55 s each), concurrency races, opt-in Tier A |
+| PR correctness subset | `pytest backend -m pr_correctness` | post-commit race + golden mid-snapshot (~1–2 min). Still marked `slow`, so excluded by default addopts. |
 | Tier A on the frozen rock | `DENT_RUN_SLOW_TIER_A=1 pytest backend -m slow` | about 2.5 min |
 | Capture benchmark, full gate sample | `DENT_PERF_SAMPLES=200 DENT_PERF_WARMUP=10 pytest backend -m perf -s` | about 5.5 min. The default run uses 20 samples as a smoke check. |
-| Everything | `pytest backend -m "slow or not slow"` | |
+| Soft committed-strike perf measurement (does **not** assert SLO) | `pytest backend -m "perf and slow" -s persistence/tests/test_snapshot_perf.py` (override addopts) or `pytest -o addopts= -m perf -s backend/persistence/tests/test_snapshot_perf.py` | Postgres; writes `research/gate_228_perf_report.json`. Green ≠ launch SLO met. |
+| Launch SLO hard assert (all tools p95 &lt; 15 ms) | `pytest -o addopts= -m launch_slo -s backend/persistence/tests/test_launch_slo_qualification.py` | Postgres. **Expected fail** until hammer/drill remediated. Optional reduced N via `DENT_LAUNCH_SLO_N_CHISEL` / `_HAMMER` / `_DRILL` (threshold stays 15 ms; smaller N ↑ variance). |
+| Everything | `pytest backend -m "slow or not slow"` | still excludes `launch_slo` unless you also select it |
 | Preview proxy | `pytest web-preview/tests` | `pip install -r web-preview/requirements.txt httpx pytest` |
 | Preview mesh generation | `pytest web-preview/tests -m slow` | numpy and scikit-image (skips if absent) |
 | Durable end-to-end (proxy to staging to Postgres, with restart) | `python web-preview/tools/durable_e2e.py` | local PostgreSQL; uses a throwaway stone id and removes it |
-| Stage 1 Cython equivalence | see `.github/workflows/stage1-physics-linux-validation.yml` | compiled `_fast_core`; skipped elsewhere |
+| Cython `_fast_core` build + py↔Cython equivalence | `cd backend/physics && python setup.py build_ext --inplace`, then `PYTHONPATH=backend pytest backend/physics/tests/test_equivalence_py_vs_cython.py` | `build-essential`, `setuptools`, `Cython`. Params with `use_fast_core=True` skip (or fail when `DENT_REQUIRE_FAST_CORE=1`) if the extension is missing — they do not silently re-run pure Python. |
 
 Markers (registered in `backend/pytest.ini`): `slow`, `postgres` (added automatically to any test that uses the
-database fixtures), `perf`.
+database fixtures), `perf`, `pr_correctness` (small PR-gated slow subset), `launch_slo` (hard launch gate; excluded by default addopts).
+
+## Fast core fail-closed
+
+- **Container / deploy image:** build asserts `HAS_FAST_CORE` when `FAST_CORE=1`, and sets `DENT_REQUIRE_FAST_CORE` from that build arg so staging refuses to boot if the `.so` did not load.
+- **Staging API:** when `DENT_REQUIRE_FAST_CORE=1` (CI `physics-fast-core`, container), boot raises if Cython is missing. Omit the env var locally to keep pure-Python staging workable.
+- **Physics tests:** an autouse gate on `use_fast_core=True` params skips without Cython, or fails under `DENT_REQUIRE_FAST_CORE=1`.
 
 Archived Stage 1 rock: tests that deliberately run on the old needle-tip rock (topology campaign, golden DENTSNP1
 vectors, terminal/replay) use the shared `archived_provisional_asset` fixture in `backend/physics/tests/conftest.py`.
 Everything else runs on the frozen canonical `dent_stone_v1.bin`.
 
-CI (`.github/workflows/ci.yml`): pull requests and pushes to `main` run the backend fast tier against a PostgreSQL
-service container, the preview proxy tests, the node web tests and the iOS tests. A weekly schedule and
-`workflow_dispatch` run the slow tier (`backend-slow`).
+## CI (`.github/workflows/ci.yml`)
+
+Pull requests and pushes to `main` (not the weekly schedule) run:
+
+| Job | What |
+| --- | --- |
+| `backend` | Fast tier against a PostgreSQL service |
+| `physics-fast-core` | Compile `_fast_core`, assert `HAS_FAST_CORE`, run equivalence tests (`DENT_REQUIRE_FAST_CORE=1`) |
+| `backend-pr-correctness` | post-commit race + golden mid-snapshot`[False]` (marker `pr_correctness`; Cython `[True]` stays with `physics-fast-core` / local builds) |
+| `durable-e2e` | `web-preview/tools/durable_e2e.py` against disposable Postgres (starts proxy + staging) |
+| `launch-slo` | Hard assert: e2e committed-strike **p95 &lt; 15 ms** for chisel k=1, hammer k=100, drill k=1000. **Expected to fail** until remediated. No `continue-on-error`. No chisel-only waiver. PR/push use reduced N (same threshold); schedule/`workflow_dispatch` use full N. Concurrent load is documented in the report only (not hard-asserted). |
+| `web-preview` / `web` / `app` / `container` | preview proxy, node web, iOS, deploy image smoke |
+
+Weekly schedule and `workflow_dispatch` run `backend-slow` (`-m "slow or perf"` with `DENT_RUN_SLOW_TIER_A=1` and 200-sample perf). Full Tier A / heavy perf stay off the PR path.
+
+### Launch SLO integrity (do not soften)
+
+- Soft measurement (`test_snapshot_perf.py`, marker `perf`/`slow`) may pass while the overall SLO is unmet. Its report field is `chisel_k1_local_p95_met` — **not** overall launch qualification.
+- Hard qualification is only `test_launch_slo_qualification.py` / CI job **`launch-slo`**. A red `launch-slo` is the correct status until all permitted tools meet p95 &lt; 15 ms.
+- Do not weaken TX durability, idempotency, or accounting to chase latency.

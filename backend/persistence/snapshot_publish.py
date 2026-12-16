@@ -10,6 +10,7 @@ accepts it. Publication never regresses ``last_snapshot_seq``.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
 
@@ -363,11 +364,13 @@ def publish_verified_snapshot(
     candidate: VerifiedSnapshotArtifact,
     *,
     snapshot_id: uuid.UUID | None = None,
+    after_stone_lock_hook: Callable[[], None] | None = None,
 ) -> PublishResult:
     """Monotonic CAS publication of a previously verified artifact.
 
     Requires an open connection. Performs no object-storage I/O.
     Caller commits/rolls back. Uses ``SELECT ... FOR UPDATE`` on the stone row.
+    ``after_stone_lock_hook`` is test-only coordination after ``stones`` FOR UPDATE.
     """
     sid = snapshot_id or uuid.uuid4()
     with conn.cursor(row_factory=dict_row) as cur:
@@ -388,6 +391,8 @@ def publish_verified_snapshot(
         stone = cur.fetchone()
         if stone is None:
             raise SnapshotPublicationError(f"unknown stone_id={candidate.stone_id}")
+        if after_stone_lock_hook is not None:
+            after_stone_lock_hook()
 
         current_seq = stone["last_snapshot_seq"]
         current_seq_i = None if current_seq is None else int(current_seq)
@@ -633,6 +638,7 @@ def verify_and_publish_snapshot(
     expected_state_version: int | None = None,
     expected_engine_version: str = PHYSICS_ENGINE_VERSION,
     use_fast_core: bool = True,
+    after_stone_lock_hook: Callable[[], None] | None = None,
 ) -> PublishResult:
     """Verify outside TX, then CAS-publish in a dedicated short transaction."""
     candidate = verify_stored_snapshot(
@@ -648,7 +654,11 @@ def verify_and_publish_snapshot(
     )
     with psycopg.connect(dsn, row_factory=dict_row) as conn:
         try:
-            result = publish_verified_snapshot(conn, candidate)
+            result = publish_verified_snapshot(
+                conn,
+                candidate,
+                after_stone_lock_hook=after_stone_lock_hook,
+            )
             conn.commit()
             return result
         except Exception:

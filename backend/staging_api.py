@@ -11,9 +11,14 @@ Env:
   DENT_STAGING_STONE_ID        fixed staging stone UUID (durable)
   DENT_STAGING_PRINCIPAL_ID    fixed staging principal UUID (durable)
   DENT_STAGING_ALLOW_RESET=1   allow POST /staging/reset in durable mode
+  DENT_STAGING_MARKS_DIR       optional dir for memory-mode mark JSON files
+  DENT_REQUIRE_FAST_CORE=1     fail boot if Cython _fast_core is not loaded
+                               (CI/container set this; omit locally for pure-Python)
 
-No DSN → in-memory StoneState (process restart restores genesis).
-With DSN → StrikeService: idempotent, survives restart. Still NOT production.
+No DSN → in-memory StoneState (process restart restores genesis; marks may
+survive via file tip under DENT_STAGING_MARKS_DIR / system temp).
+With DSN → StrikeService: idempotent, survives restart. Display marks tip is
+kept in staging_display_marks. Still NOT production.
 """
 from __future__ import annotations
 
@@ -54,6 +59,13 @@ except ImportError:  # pragma: no cover - degrades to full-density downloads
     DeltaLog = None  # type: ignore[assignment,misc]
     SAME = "same"
 
+from staging_mark_store import (
+    FileMarkStore,
+    MarkStore,
+    MarkTip,
+    PostgresMarkStore,
+    ensure_postgres_schema,
+)
 from staging_marks import MarkLog
 
 _ASSET_DEFAULT = Path(__file__).resolve().parent / "physics" / "assets" / "dent_stone_v1.bin"
@@ -94,6 +106,7 @@ class _Runtime:
     density_gen: int = 0  # bumped on reset so a slow in-flight pack cannot alias a new timeline
     delta_log: Any = field(default_factory=lambda: DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None)
     mark_log: MarkLog = field(default_factory=MarkLog)
+    mark_store: MarkStore | None = None
     connectivity_cache: tuple[tuple[int, int], tuple[int, int]] | None = None
 
 
@@ -120,6 +133,25 @@ def _refresh_env() -> None:
     _RT.principal_id = uuid.UUID(
         os.environ.get("DENT_STAGING_PRINCIPAL_ID", str(_DEFAULT_PRINCIPAL_ID))
     )
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _enforce_fast_core_requirement() -> None:
+    """Fail closed when CI/container expects Cython; local pure-Python stays optional."""
+    if not _env_flag("DENT_REQUIRE_FAST_CORE"):
+        return
+    from physics.carving import HAS_FAST_CORE
+
+    if not HAS_FAST_CORE:
+        raise RuntimeError(
+            "DENT_REQUIRE_FAST_CORE=1 but Cython _fast_core did not load "
+            "(HAS_FAST_CORE is False). Build backend/physics with "
+            "`python setup.py build_ext --inplace`, or unset DENT_REQUIRE_FAST_CORE "
+            "for a pure-Python local session."
+        )
 
 
 def _require_staging_auth(token: str | None) -> None:
@@ -226,6 +258,42 @@ def _hydrate_cache_to_tip() -> None:
         _RT.svc.cache.set(_RT.stone_id, recon.state)
 
 
+def _persist_marks() -> None:
+    """Flush the current MarkLog tip to the configured store (best-effort)."""
+    store = _RT.mark_store
+    if store is None:
+        return
+    tip = MarkTip(
+        marks=_RT.mark_log.export_records(),
+        state_version=int(_RT.mark_log.snapshot()["version"] or 0),
+    )
+    store.save(_RT.stone_id, tip)
+
+
+def _clear_persisted_marks() -> None:
+    store = _RT.mark_store
+    if store is None:
+        return
+    store.clear(_RT.stone_id)
+
+
+def _hydrate_marks() -> None:
+    """Reload shared scars into MarkLog under the current process epoch."""
+    store = _RT.mark_store
+    if store is None:
+        _RT.mark_log.reset(_epoch(_RT.density_gen))
+        return
+    tip = store.load(_RT.stone_id)
+    if tip is None or not tip.marks:
+        _RT.mark_log.reset(_epoch(_RT.density_gen))
+        return
+    _RT.mark_log.load(
+        tip.marks,
+        epoch=_epoch(_RT.density_gen),
+        version=tip.state_version,
+    )
+
+
 def _boot_durable(asset: LoadedStoneAsset) -> None:
     try:
         import psycopg
@@ -239,17 +307,29 @@ def _boot_durable(asset: LoadedStoneAsset) -> None:
 
     with psycopg.connect(_RT.dsn) as conn:
         apply_migrations(conn, dsn=_RT.dsn)
+        ensure_postgres_schema(conn)
 
     _RT.svc = StrikeService(_RT.dsn, asset, _RT.asset_path, cache=StoneCache())
+    _RT.mark_store = PostgresMarkStore(_RT.svc.connection)
     _RT.svc.bootstrap_stone(_RT.stone_id)
     _hydrate_cache_to_tip()
+    _hydrate_marks()
     _RT.mode = "staging_postgres"
+
+
+def _boot_memory() -> None:
+    _RT.svc = None
+    _RT.mode = "staging_in_memory"
+    _RT.state = _load_genesis_memory()
+    _RT.mark_store = FileMarkStore()
+    _hydrate_marks()
 
 
 def _delete_durable_stone() -> None:
     """Remove staging stone row + dependents (child tables first)."""
     assert _RT.svc is not None
     tables = (
+        "staging_display_marks",
         "snapshot_jobs",
         "stone_snapshots",
         "strike_idempotency",
@@ -283,6 +363,7 @@ def _delete_durable_stone() -> None:
 async def lifespan(_app: FastAPI):
     with _RT.lock:
         _refresh_env()
+        _enforce_fast_core_requirement()
         _RT.asset = _load_asset()
         _RT.started_at = time.time()
         _RT.strike_count = 0
@@ -290,9 +371,7 @@ async def lifespan(_app: FastAPI):
             _boot_durable(_RT.asset)
             _RT.state = None
         else:
-            _RT.svc = None
-            _RT.mode = "staging_in_memory"
-            _RT.state = _load_genesis_memory()
+            _boot_memory()
     yield
     if _RT.svc is not None:
         try:
@@ -681,12 +760,14 @@ def _record_display_mark(
         k = int(k_eff)
     except (TypeError, ValueError, IndexError):
         return _RT.mark_log.snapshot(epoch=_epoch(_RT.density_gen))["marks"]
-    return _RT.mark_log.record_hit(
+    tip = _RT.mark_log.record_hit(
         hit_point_fix=hit,
         k_eff=k,
         state_version=int(state_version),
         epoch=_epoch(_RT.density_gen),
     )
+    _persist_marks()
+    return tip
 
 
 @app.post("/staging/reset")
@@ -696,6 +777,11 @@ def reset(
     """Reload genesis. Durable mode requires DENT_STAGING_ALLOW_RESET=1."""
     _require_staging_auth(x_dent_staging_token)
     with _RT.lock:
+        if _RT.svc is not None and not _RT.allow_durable_reset:
+            raise HTTPException(
+                status_code=403,
+                detail="durable reset disabled; set DENT_STAGING_ALLOW_RESET=1",
+            )
         with _RT.density_cache_lock:
             # State versions restart at 0 after a reset; a stale entry could alias.
             _RT.density_gen += 1
@@ -704,12 +790,8 @@ def reset(
             # New timeline: delta clients resync with one full download.
             _RT.delta_log.reset(_epoch(_RT.density_gen))
         _RT.mark_log.reset(_epoch(_RT.density_gen))
+        _clear_persisted_marks()
         if _RT.svc is not None:
-            if not _RT.allow_durable_reset:
-                raise HTTPException(
-                    status_code=403,
-                    detail="durable reset disabled; set DENT_STAGING_ALLOW_RESET=1",
-                )
             _delete_durable_stone()
             _RT.svc.bootstrap_stone(_RT.stone_id)
             _hydrate_cache_to_tip()

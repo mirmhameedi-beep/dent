@@ -659,18 +659,9 @@ async function strikeAim(aim) {
   // Surface normal BEFORE the strike changes the density (effects fly out of this surface).
   const hitNormal = aim.point ? surfaceNormal(aim.point, aim.dir_world) : null;
   const toolAtClick = selectedTool;
-  // Instant feedback: the chips fly on the click itself, not after the network round trip (about
-  // 0.35 s on Railway). If the server then refuses the strike, the burst is cleared and replaced by
-  // the refusal ring, so a strike that did not land never stays on screen as one that did.
-  let optimistic = false;
-  if (strikeFx && aim.point && params.get("instant") !== "0") {
-    strikeFx.strike({ point: aim.point, normal: hitNormal, k: toolAtClick, kind: "hit" });
-    optimistic = true;
-  }
-  const retract = () => {
-    if (optimistic && strikeFx) strikeFx.clear();
-    optimistic = false;
-  };
+  // Hit FX only after the server confirms applied — never optimistic. A pre-response chip burst
+  // looked like a successful strike even when the engine later refused; reject FX still plays for
+  // topology_reject / insufficient_local_capacity once the response arrives.
   try {
     const res = await fetch("/api/staging/strike_aim", {
       method: "POST",
@@ -687,7 +678,6 @@ async function strikeAim(aim) {
     });
     const payload = await res.json().catch(() => ({}));
     if (!res.ok) {
-      retract();
       if (res.status === 429) {
         const wait = Number(payload.retry_after) || 1;
         strikeStatusEl.textContent = `Too fast — wait ${wait}s. Nothing was spent.`;
@@ -710,13 +700,9 @@ async function strikeAim(aim) {
         : aim.point;
       const reason = payload.reason || payload.outcome_kind || "";
       if (landed) {
-        // The burst already flew at click time; only fire here if instant feedback was off.
-        if (!optimistic) strikeFx.strike({ point: hp, normal: hitNormal, k: payload.k_eff || toolAtClick, kind: "hit" });
-      } else {
-        retract();
-        if (reason === "topology_reject" || reason === "insufficient_local_capacity") {
-          strikeFx.strike({ point: aim.point, normal: hitNormal, k: toolAtClick, kind: "reject" });
-        }
+        strikeFx.strike({ point: hp, normal: hitNormal, k: payload.k_eff || toolAtClick, kind: "hit" });
+      } else if (reason === "topology_reject" || reason === "insufficient_local_capacity") {
+        strikeFx.strike({ point: aim.point, normal: hitNormal, k: toolAtClick, kind: "reject" });
       }
     }
     // The strike response already carries the new life/version, so no separate /stone request.
@@ -734,7 +720,6 @@ async function strikeAim(aim) {
     window.__dentPreview.lastStrike = payload;
     return payload;
   } catch (err) {
-    retract();
     strikeStatusEl.textContent = `Strike failed: ${err.message || err}`;
     return null;
   } finally {

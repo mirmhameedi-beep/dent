@@ -67,9 +67,26 @@ class Mark:
         }
 
 
+def _mark_from_record(rec: dict) -> Mark | None:
+    """Parse one persisted/public mark dict. Returns None if unusable."""
+    try:
+        x = float(rec["x"])
+        y = float(rec["y"])
+        z = float(rec["z"])
+        rd = float(rec["rd"])
+        strength = float(rec.get("str", 0.0) or 0.0)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not all(math.isfinite(c) for c in (x, y, z, rd, strength)):
+        return None
+    if rd <= 0:
+        return None
+    return Mark(x=x, y=y, z=z, rd=min(RD1, max(RD0, rd)), str=max(0.0, strength))
+
+
 @dataclass
 class MarkLog:
-    """Process-local shared scar list for one staging timeline (cleared on reset)."""
+    """Shared scar list for one staging timeline (cleared on reset; may be hydrated from a store)."""
 
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _epoch: str | None = None
@@ -81,6 +98,42 @@ class MarkLog:
             self._epoch = epoch
             self._version = 0
             self._marks.clear()
+
+    def load(
+        self,
+        records: list[dict],
+        *,
+        epoch: str | None,
+        version: int = 0,
+    ) -> None:
+        """Replace in-memory tip from a durable/file snapshot (new process epoch is fine)."""
+        loaded: list[Mark] = []
+        for rec in records:
+            if not isinstance(rec, dict):
+                continue
+            m = _mark_from_record(rec)
+            if m is not None:
+                loaded.append(m)
+            if len(loaded) >= MAX_MARKS:
+                break
+        with self._lock:
+            self._epoch = epoch
+            self._version = max(0, int(version))
+            self._marks = loaded
+
+    def export_records(self) -> list[dict[str, float]]:
+        """Full tip for persistence (includes internal `str` for same-spot upgrades)."""
+        with self._lock:
+            return [
+                {
+                    "x": float(m.x),
+                    "y": float(m.y),
+                    "z": float(m.z),
+                    "rd": float(m.rd),
+                    "str": float(m.str),
+                }
+                for m in self._marks
+            ]
 
     def record_hit(
         self,

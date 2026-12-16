@@ -36,7 +36,7 @@ This document freezes the Stage 2.2.0 architecture. Implementation proceeds only
 - Idempotency / permanent tombstones independent of snapshot retention.
 - No SQLite dual-write.
 - Immutable provider-independent object storage (provider **unresolved**).
-- Public committed-strike p95 **&lt; 15 ms** remains unmet; snapshots do not claim to solve it.
+- Public committed-strike p95 **&lt; 15 ms** remains unmet for all permitted tools; snapshots do not claim to solve it. Soft measurement must not be read as overall SLO pass (see §11 / CI `launch-slo`).
 
 ### Capture and recovery semantics
 - Immutable pinned-state capture (copy-under-lock or private reconstruct-to-P); never live export during concurrent apply.
@@ -127,9 +127,9 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (this commit) |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
-| **2.2.6** | Recovery + older-snapshot fallback | Not authorised |
-| **2.2.7** | Retention + backlog | Not authorised |
-| **2.2.8** | Fault inject + perf | Not authorised |
+| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, and fingerprint-watermark rules are in this tree (§12). **Still open:** Class C OS process-kill / fresh-process restart, background recovery worker, cloud object storage. |
+| **2.2.7** | Retention + cleanup | **Conditionally complete** — planner, durable cleanup intents, and in-memory exact-match delete are in this tree (§13). **Still open:** cloud lifecycle adapter, retention worker, unregistered orphan cleanup. |
+| **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection and recovery drills are in this tree (§14). Soft measurement and the hard `launch-slo` job stay as in §11 (expected fail until all-tool p95 is met). **Still open:** Class C, durable completed-tip recovery, overall supported-tool p95 &lt; 15 ms (no chisel-only waiver). |
 
 ---
 
@@ -400,9 +400,152 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 - `pytest physics/tests/test_dentsnp1_golden_equivalence.py -q` → **36 passed**.
 
 ### Remaining limitations / non-blocking findings
-- Concurrent conflicting same-sequence publication is not yet covered by a dedicated threaded test (sequential conflict is covered).
+- Concurrent conflicting same-sequence publication is covered by `test_concurrent_conflicting_same_seq_exactly_one_wins` (preview). Sequential conflict remains covered as well.
 - Full-pipeline PostgreSQL verification coverage is strongest for genesis and ordinary carved states.
-- Object-storage provider selection remains unresolved.
-- Gates **2.2.6–2.2.8** remain incomplete (recovery/fallback, retention, fault-inject/perf, production provider, workers, Railway/API).
-- Public committed-strike p95 &lt; 15 ms remains unmet.
-- Canonical asset remains provisional (not production-frozen).
+- Object-storage provider selection remains unresolved (in-memory adapter only).
+- Gates **2.2.6–2.2.8** are **conditionally complete** in this tree for in-process recovery, retention, and class A/B fault injection (§12–§14). They are **not** a claim that Class C OS-kill recovery, cloud object storage, or overall launch p95 is done.
+- Public committed-strike p95 &lt; 15 ms remains unmet for **all permitted tools** (chisel may pass locally; hammer k=100 / drill k=1000 do not). There is **no** chisel-only waiver.
+- Physics genesis asset is **frozen** (Tripo rock 2, 2026-12-12;
+  `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE` / `ASSET_FREEZE_RECORD.json`). Persistence tests load this preview file. Its SHA-256 currently matches the stage1 copy, so no provisional fingerprint constants were retargeted. **Stage 2 /
+  production cutover** remains incomplete and **not authorised** (`production_cutover:
+  not_authorised`).
+
+---
+
+## 11. Launch SLO gate (Wave 3 integrity — honest fail until remediated)
+
+**Status:** Gate docs remain **CONDITIONALLY COMPLETE** on correctness/measurement; **overall supported-tool launch p95 is unmet**. CI job `launch-slo` is expected to **fail** until remediated.
+
+| Piece | Role |
+|---|---|
+| `backend/persistence/tests/test_snapshot_perf.py` | Soft **measurement** only (`perf`/`slow`). May pass while SLO unmet. Report uses `chisel_k1_local_p95_met` — do **not** read as overall SLO. |
+| `backend/persistence/tests/test_launch_slo_qualification.py` | Hard assert: chisel k=1, hammer k=100, drill k=1000 each e2e p95 &lt; 15 ms. |
+| CI job `launch-slo` | Runs the hard assert on PR / push to `main` / schedule / `workflow_dispatch`. No `continue-on-error`. |
+
+- Concurrent multi-worker load is **documented separately** (noisy under CI); it is not a hard assert and does **not** authorize claiming overall SLO met without hammer/drill.
+- Reduced sample counts on PR (`DENT_LAUNCH_SLO_N_*`) keep runtime bounded; the threshold stays **15 ms** (reduced N increases variance — never used to loosen the gate).
+- Do **not** weaken TX durability, idempotency, or accounting to chase latency.
+- `test_snapshot_perf.py` also interleaves in-process `recover_stone_state` once a published snapshot exists. That interleave is class A/B measurement only. It is not Class C OS-kill recovery and it is not an overall launch-SLO pass.
+
+---
+
+## 12. Gate 2.2.6 — recovery and fallback
+
+**Status:** **Conditionally complete** in this preview tree.
+
+In-process recovery from published snapshots, older-snapshot fallback, genesis replay, and monotonic `last_verified_*` watermark advancement are implemented. This is not a claim that a killed OS process can be restarted onto the same stone, and it is not a cloud object-storage adapter.
+
+| Path | Role |
+|---|---|
+| `backend/persistence/snapshot_recovery.py` | Candidate selection, private reconstruct, cache install |
+| `backend/persistence/reconstruction.py` | `replay_events_after` plus test-only `mid_replay_hook` (default no-op) |
+| `backend/persistence/tests/test_snapshot_recovery.py` | Disposable PostgreSQL recovery and fallback |
+
+### What this gate does
+- Eligible bases are **published** `stone_snapshots` rows with a non-null `object_key`, newest `seq` first. Uploaded-but-unpublished objects are not candidates.
+- `last_snapshot_*` is the publication pointer. Recovery does not move it and does not insert a manufactured snapshot row.
+- `last_verified_*` is the fingerprint watermark. After a verified install it may advance when it is behind the tip. A higher watermark does not mean a snapshot was published at that sequence.
+- A permanently bad snapshot artifact is skipped. The next older published snapshot, then genesis replay, may still be tried. Artifact failure alone does not quarantine the stone.
+- History divergence is classified separately from a bad artifact. If no fully verified state can be installed, recovery fails closed.
+- Storage I/O, parse, replay, and fingerprint work run privately. Install takes `stones … FOR UPDATE` before `transition_lock`.
+
+### Still open (do not read the gate row as these)
+- Class C: actual OS process termination followed by a fresh process restart. Not demonstrated.
+- Background recovery worker and HTTP surface. Not implemented.
+- Production / cloud object storage. Unresolved. Tests use the in-memory adapter.
+- Online carve-to-completion of a durable PostgreSQL completed tip. Not demonstrated. The completed DENTSNP1 fixture load is covered; the live tip flag is checked against PostgreSQL.
+- Process-local `transition_lock` / `StoneCache` are not multi-process coordination.
+
+---
+
+## 13. Gate 2.2.7 — retention and cleanup
+
+**Status:** **Conditionally complete** in this preview tree.
+
+The founder retention policy and the durable cleanup protocol are implemented against the in-memory lifecycle deleter. There is no cloud lifecycle adapter and no retention worker.
+
+| Path | Role |
+|---|---|
+| `backend/persistence/snapshot_retention.py` | Planner and cleanup protocol |
+| `backend/persistence/object_lifecycle.py` | Exact-match delete, separate from create-only `ObjectStorage` |
+| `backend/persistence/migrations/004_snapshot_retention_cleanup.sql` | `object_purged_at` and `snapshot_cleanup_intents` |
+| `backend/persistence/tests/test_snapshot_retention.py` | Policy, cleanup, and concurrency proofs |
+| `backend/persistence/object_storage_memory.py` | Test-only `ObjectLifecycleDeleter` |
+
+### Policy (unchanged)
+- Retain the latest **10** published snapshots by descending `seq`.
+- Archival representative for milestone `N * 1_000_000` is the earliest published snapshot whose own `life_spent` is at least that milestone.
+- Also always retain the authoritative latest (`last_snapshot_id` / `last_snapshot_seq`).
+- A life-spent decrease as `seq` increases blocks automatic cleanup for that stone.
+- Cleanup never moves `last_snapshot_*` or `last_verified_*`.
+
+### Protocol
+1. Short transaction: lock the stone and snapshot, recheck the plan, insert an `authorized` intent.
+2. Outside the transaction: conditional exact-metadata object delete.
+3. Short transactions mark `object_deleted`, then set `object_purged_at`, clear `object_key`, and complete the intent.
+4. `reconcile_cleanup_intent` resumes an interrupted `authorized` or `object_deleted` intent.
+5. If the candidate becomes retained after authorise, the intent is `cancelled` and the object is not deleted.
+
+Recovery skips rows with a blocking cleanup intent, a purged object, or a null `object_key`. There is no durable recovery lease. A selected object that disappears before install is a permanent miss for that candidate; fallback continues.
+
+### Still open
+- No production cloud lifecycle adapter. The in-memory deleter is test-only.
+- No background retention worker or cron.
+- Unregistered orphan objects are not listed or auto-deleted.
+
+---
+
+## 14. Gate 2.2.8 — fault injection, drills, and performance
+
+**Status:** **Conditionally complete.** Persistence class A/B coverage is in this tree. Overall launch p95 is not complete. Class C is not demonstrated.
+
+| Path | Role |
+|---|---|
+| `backend/persistence/tests/test_snapshot_fault_inject.py` | Injected interrupts across strike, object create, CAS, recovery, and cleanup |
+| `backend/persistence/tests/test_snapshot_recovery_drills.py` | End-to-end drills checked against PostgreSQL and an independent `reconstruct_to_seq` |
+| `backend/persistence/tests/test_snapshot_perf.py` | Soft measurement only (`perf` / `slow`). See §11. |
+| `backend/persistence/tests/test_launch_slo_qualification.py` | Hard all-tool p95 assert. Expected fail until remediated. See §11. |
+| `backend/persistence/snapshot_publish.py` | Test-only `after_stone_lock_hook` after `stones … FOR UPDATE` |
+
+### Crash classes (do not conflate)
+
+| Class | Meaning | This tree |
+|---|---|---|
+| **A** | Deterministic injected exception | Covered by fault-inject hooks |
+| **B** | In-process interrupt, then another call in the same process | Covered (retry, reconcile, barrier stress) |
+| **C** | OS process kill, then a fresh process | **Not demonstrated** |
+
+Hooks (`mid_replay_hook`, `after_stone_lock_hook`, `before_get`, `RecoveryProcessInterrupt`) default to no-ops. They do not change durable semantics when unused.
+
+### Performance
+- Do **not** mark overall launch p95 complete.
+- The requirement remains e2e committed-strike p95 &lt; 15 ms for every permitted tool (`PERMITTED_TOOLS = (1, 100, 1000)`).
+- There is no chisel-only waiver.
+- Local chisel results, when measured, are chisel-only. Hammer k=100 and drill k=1000 remain in scope.
+- Railway / production-like network performance is not qualified.
+- `test_snapshot_perf.py` may pass while the SLO is unmet. `launch-slo` is the hard assert and is expected to fail until hammer and drill are remediated.
+
+### Local verification (this working tree)
+PostgreSQL 17.11 at `DENT_STAGE21_DSN` default (`127.0.0.1:5432/dent_stage21`).
+
+```
+pytest backend/persistence/tests/test_object_storage.py
+      backend/persistence/tests/test_snapshot_retention.py
+      backend/persistence/tests/test_snapshot_recovery.py
+      backend/persistence/tests/test_snapshot_fault_inject.py
+      backend/persistence/tests/test_snapshot_recovery_drills.py -q
+→ 99 passed, 1 failed in 608s
+```
+
+The failure was `test_drill_storage_unavailable_then_restored`: `SnapshotPublicationError: unknown stone_id=…` while publishing. An isolated rerun of that test passed in 22s. The missing stone row matches another session truncating the shared `dent_stage21` database during the suite. It is not a reproduced recovery-logic defect. Do not treat the suite as a clean pass while that shared database is in use.
+
+Default `pytest` addopts collect those correctness tests (they are not marked `slow`). `test_snapshot_perf.py` and `test_launch_slo_qualification.py` stay deselected (`slow` / `launch_slo`).
+
+A reduced-sample smoke of `test_snapshot_perf.py` (`DENT_LAUNCH_SLO_N_CHISEL=8` and similarly small hammer/drill/concurrent counts) passed in 25s. That only checks the harness, including the in-process recovery interleave. It is **not** a p95 qualification and must not be cited as launch SLO evidence. The hard `launch-slo` assert was not run.
+
+### Also still open
+- Durable PostgreSQL completed-tip recovery (full carve-to-completion) is not demonstrated.
+- Cloud object storage and deployed snapshot/retention workers are not implemented.
+- Class C OS process-kill / fresh-process restart is not demonstrated.
+- Overall supported-tool launch p95 &lt; 15 ms is not met and is not claimed.
+- Canonical asset file is the frozen preview rock. Production cutover remains not authorised.

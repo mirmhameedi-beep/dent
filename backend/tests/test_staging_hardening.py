@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -18,12 +19,14 @@ _ENV_KEYS = (
     "DENT_STAGE21_DSN",
     "DENT_STAGING_TOKEN",
     "DENT_STAGING_ALLOW_RESET",
+    "DENT_REQUIRE_FAST_CORE",
 )
 
 
 def _client(token: str | None = None):
     for key in _ENV_KEYS:
         os.environ.pop(key, None)
+    os.environ["DENT_STAGING_MARKS_DIR"] = tempfile.mkdtemp(prefix="dent_marks_hard_")
     if token:
         os.environ["DENT_STAGING_TOKEN"] = token
     import staging_api
@@ -266,6 +269,27 @@ def test_strike_does_not_recompute_the_fingerprint_but_stone_still_reports_it(mo
         assert second["state_version"] == first["state_version"] + 1
         assert second["physical_fingerprint_sha256"] != first["physical_fingerprint_sha256"]
         assert calls["conn"] == 2
+
+def test_require_fast_core_fails_closed_when_missing():
+    """DENT_REQUIRE_FAST_CORE=1 must refuse boot if Cython is absent."""
+    from physics import carving as carving_mod
+
+    if carving_mod.HAS_FAST_CORE:
+        pytest.skip("fast core is present; cannot assert the missing-extension path")
+
+    for key in _ENV_KEYS:
+        os.environ.pop(key, None)
+    os.environ["DENT_REQUIRE_FAST_CORE"] = "1"
+    import staging_api
+
+    importlib.reload(staging_api)
+    try:
+        with pytest.raises(RuntimeError, match="DENT_REQUIRE_FAST_CORE"):
+            with TestClient(staging_api.app):
+                pass
+    finally:
+        os.environ.pop("DENT_REQUIRE_FAST_CORE", None)
+
 
 def test_life_header_on_density_and_changed_deltas_only():
     api, _ = _client()

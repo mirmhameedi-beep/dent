@@ -47,6 +47,7 @@ def durable_client():
     os.environ["DENT_STAGING_PRINCIPAL_ID"] = principal_id
     os.environ["DENT_STAGING_ALLOW_RESET"] = "1"
     os.environ.pop("DENT_STAGING_TOKEN", None)
+    os.environ.pop("DENT_REQUIRE_FAST_CORE", None)
 
     import staging_api
 
@@ -60,6 +61,7 @@ def durable_client():
         "DENT_STAGING_STONE_ID",
         "DENT_STAGING_PRINCIPAL_ID",
         "DENT_STAGING_ALLOW_RESET",
+        "DENT_REQUIRE_FAST_CORE",
     ):
         os.environ.pop(key, None)
 
@@ -133,3 +135,53 @@ def test_durable_health_strike_idempotency_and_reset(durable_client):
     assert reset.json()["durable"] is True
     assert reset.json()["state"]["life_spent"] == 0
     assert reset.json()["state"]["seq"] == 0
+
+
+def test_durable_marks_survive_reload_and_reset_clears(durable_client):
+    """Postgres tip: marks reload into a fresh MarkLog; durable reset clears the row."""
+    client, stone_id = durable_client
+    cuid = str(uuid.uuid4())
+
+    hit = client.post(
+        "/staging/strike_aim",
+        json={
+            "u": 0.5,
+            "v": 0.45,
+            "w": 0.55,
+            "tool_k": 100,
+            "client_strike_uuid": cuid,
+            "origin_world": [0.0, 2.4, 0.0],
+            "dir_world": [0.0, -1.0, 0.0],
+        },
+    )
+    assert hit.status_code == 200
+    assert hit.json()["applied"] is True
+    before = client.get("/staging/marks").json()["marks"]
+    assert len(before) >= 1
+    assert {"x", "y", "z", "rd"} <= set(before[0].keys())
+
+    import staging_api
+    from staging_marks import MarkLog
+
+    store = staging_api._RT.mark_store
+    assert store is not None
+    tip = store.load(uuid.UUID(stone_id))
+    assert tip is not None
+    assert len(tip.marks) >= 1
+
+    # Simulated restart: new MarkLog hydrated from the durable store tip.
+    reloaded = MarkLog()
+    reloaded.load(tip.marks, epoch="reloaded", version=tip.state_version)
+    assert reloaded.snapshot(epoch="reloaded")["marks"] == before
+
+    # In-process hydrate path used on durable boot.
+    staging_api._RT.mark_log = MarkLog()
+    staging_api._hydrate_marks()
+    assert staging_api._RT.mark_log.snapshot(
+        epoch=staging_api._epoch(staging_api._RT.density_gen)
+    )["marks"] == before
+
+    cleared = client.post("/staging/reset")
+    assert cleared.status_code == 200
+    assert client.get("/staging/marks").json()["marks"] == []
+    assert store.load(uuid.UUID(stone_id)) is None

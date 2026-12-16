@@ -104,8 +104,8 @@ def clean_db(migrated_db: str) -> str:
     with psycopg.connect(migrated_db) as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "TRUNCATE snapshot_jobs, stone_snapshots, strike_idempotency, "
-                "strike_events, stones CASCADE"
+                "TRUNCATE snapshot_cleanup_intents, snapshot_jobs, stone_snapshots, "
+                "strike_idempotency, strike_events, stones CASCADE"
             )
         conn.commit()
     return migrated_db

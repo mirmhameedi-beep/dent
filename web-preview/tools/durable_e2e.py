@@ -101,7 +101,14 @@ def start_staging() -> subprocess.Popen:
 def cleanup_stone() -> None:
     import psycopg
 
-    tables = ("snapshot_jobs", "stone_snapshots", "strike_idempotency", "strike_events", "stones")
+    tables = (
+        "staging_display_marks",
+        "snapshot_jobs",
+        "stone_snapshots",
+        "strike_idempotency",
+        "strike_events",
+        "stones",
+    )
     with psycopg.connect(DSN) as conn:
         with conn.cursor() as cur:
             cur.execute(

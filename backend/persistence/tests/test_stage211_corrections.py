@@ -305,6 +305,7 @@ def test_lost_commit_ack_retry(service, principal, stone_id, clean_db):
 
 
 @pytest.mark.slow
+@pytest.mark.pr_correctness
 def test_same_instance_post_commit_race(clean_db, asset, stone_id, principal):
     """A commits then pauses before apply; B processes against durable tip."""
     gate = threading.Event()

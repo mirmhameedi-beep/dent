@@ -1,11 +1,15 @@
 ﻿# Dent — Physical Rock Web Preview
 
-Isolated, read-only browser preview of the provisional Stage 1 physical rock.
+Isolated browser preview of the **physics-genesis-frozen** Tripo rock 2 asset
+(`dent_stone_v1.bin`, status `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`, freeze
+2026-12-12). This is **staging / preview only** — founder decisions still record
+`production_cutover: not_authorised` and `main_merge: not_authorised`
+(`backend/physics/assets/ASSET_FREEZE_RECORD.json`).
 
-This package is separate from the frozen SQLite prototype (`backend/main.py`) and
-does not open a database. It loads the committed provisional asset through the
-existing physics asset loader, converts the ISO density occupancy into a GLB
-mesh, and serves a Three.js viewer.
+This package is separate from the legacy SQLite sphere prototype (`backend/main.py`)
+and does not open that database. It loads the frozen canonical physics asset through
+the existing physics asset loader, converts ISO density occupancy into mesh/volume
+exports, and serves a Three.js viewer (optionally proxying strikes to durable staging).
 
 ## Authoritative rock-design reference
 
@@ -95,10 +99,10 @@ It strikes through the proxy, checks the exact life ledger and idempotent replay
 
 ## Display method
 
-**Option A volume raymarch** at density ISO=120 on the provisional `72³` field.
+**Option A volume raymarch** at density ISO=120 on the frozen canonical `72³` field.
 Visual appearance must be judged against
 `references/current-rock-reference.png` / `modeling/current_rock/`, not against obsolete competing rock-design images.
-**Frozen 2026-12-12:** the canonical physics asset `dent_stone_v1.bin` is now the Tripo rock 2 72³ bake (fingerprint `0deede75…4b6a13`, L0 = 1e9). The previous canonical (Tripo v2, `9efc8783…`) and its freeze record/tool are archived in `backend/physics/assets/archive/`; its site mesh is in `static/mesh_archive_tripo_v2/`. The site's default `/mesh` is rock 2 (density from `generate_mesh.py`, plus the display-only 192³ colour volume `dent_color_rgba8.bin` and `detail.png`, which physics never reads). Look controls via URL: `ccon`, `csat`, `ulift`, `damp`, `dbump`, `dscale`, `detail=0`.
+**Physics genesis frozen 2026-12-12:** the canonical physics asset `dent_stone_v1.bin` is the Tripo rock 2 72³ bake (fingerprint `0deede75…4b6a13`, L0 = 1e9; manifest `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`). Production cutover and `main` merge remain **not authorised**. The previous canonical (Tripo v2, `9efc8783…`) and its freeze record/tool are archived in `backend/physics/assets/archive/`; its site mesh is in `static/mesh_archive_tripo_v2/`. The site's default `/mesh` is rock 2 (density from `generate_mesh.py`, plus the display-only 192³ colour volume `dent_color_rgba8.bin` and `detail.png`, which physics never reads). Look controls via URL: `ccon`, `csat`, `ulift`, `damp`, `dbump`, `dscale`, `detail=0`.
 
 **Authenticity rules (locked for this preview):**
 - Sample the exported density volume directly — **no display-only geometry sculpt**.
@@ -110,36 +114,38 @@ Visual appearance must be judged against
 **Deliberate exception: visible strike dents (product decision, display-only).** A real carve is
 tiny next to the 72³ voxel size (one Chisel strike removes about 1e-3 of the 0-240 density scale,
 far below a pixel), so on the true density a strike is invisible. For player feedback the viewer
-therefore shows, wherever the live density is below the frozen genesis (`/mesh/dent_density_f32.bin`),
-a tiny dark hole plus a paler "fresh stone" rim (`static/js/dents.js`, tint in `shaders.js`):
+paints amplified dark holes with a pale "fresh stone" rim (`static/js/dents.js`, tint in `shaders.js`).
 
-- Derived only from `current - genesis`, so it is identical for every viewer, survives reloads and a
-  restore-to-genesis clears it. Physics, the staging API, picking of strikes' physical result and
-  `window.__dentPreview.density()` still use the true density; clicks pick against what is shown.
-- One tiny dark hole per strike, drawn on the stone surface at the strike point: about 0.2 / 0.27 / 0.55 of a
-  voxel in radius for a Chisel / Hammer / Drill (a dot, a needle tip, a pin), with a hair of pale chipped
-  stone round it. The 72^3 grid cannot hold features that small, so each cell stores one mark exactly (RGBA8:
-  position inside the cell + size) and the shader draws the dot analytically (sharp at any zoom). The
-  density is NOT carved: nothing opens in the geometry. The size is capped (`rd1`), so however many strikes
-  pile up on one spot the hole stays a pin (about 0.65 of a voxel) and the rock is never eaten. Strike points
-  are the peaks of the carve after a high-pass (carve minus its local mean), one per ~2 voxels, so a small
-  strike on the flank of a big one still gets its own hole; only hits within about 2 voxels of each
-  other (the same spot) merge into one mark. With nothing struck the output is bit-identical to the genesis
-  density and the shader change is a no-op.
-- `?dents=0` turns the whole thing off (the original, purely physical look).
-- Tuning lives in `DENT_PARAMS`. `backend/tests/web/dents.test.mjs` replays the real carves of one
-  Chisel/Hammer/Drill strike (`tools/make_dent_fixtures.py` regenerates
-  `backend/tests/web/fixtures/dent_carves.json`) and pins visibility, tool ordering, the bounds and
-  that incremental updates equal a full rebuild.
+- **Live scars are server-shared hit stamps**, not a density-derived peak merge that every viewer
+  recomputes identically. Staging keeps a process-local mark log (`backend/staging_marks.py`) that
+  matches the client stamp rules (`sameSpot` ≈ 0.55 voxels: only a re-hit that close upgrades size
+  in place; nearby hits each keep their own hole). Accepted strikes return `display_marks`; viewers
+  also sync `GET /staging/marks` (preview proxy: `/api/staging/marks`). Every client paints that tip
+  while the staging process is up — shared scars, not “everyone always sees the same dents because
+  density alone implies them.”
+- Marks live in a list the shader reads (not one mark per grid cell), so two holes in the same voxel
+  cell can both draw. Tool sizes follow the Chisel / Hammer / Drill ladder; radius is capped (`rd1`,
+  ~0.65 voxel). Physics density is **not** carved — nothing opens in the geometry; picking and
+  `window.__dentPreview.density()` still use the true field.
+- **Process-local only:** a staging restart clears the mark log until new strikes land. On **cold load**,
+  if the server mark list is empty, the viewer may **peak-fallback** from `current − genesis` carve
+  peaks so existing wear is still visible. That fallback is not the live shared path; restore-to-genesis
+  clears the server log and the viewer syncs the empty tip (no peak fallback on reset).
+- `?dents=0` turns display scars off (purely physical look).
+- Tuning lives in `DENT_PARAMS`. `backend/tests/web/dents.test.mjs` and
+  `backend/tests/test_staging_marks.py` pin stamp rules / shared tip behaviour;
+  `tools/make_dent_fixtures.py` regenerates `backend/tests/web/fixtures/dent_carves.json`.
 - Flying stone chips, dust puffs and grit are a separate 2D overlay (`static/js/strikefx.js`); they
-  appear when the server confirms the strike and the dent follows with the next density sync.
+  appear when the server confirms the strike; the shared mark tip arrives with the strike payload /
+  marks sync.
 
 `generate_mesh.py` exports:
 - `static/mesh/dent_density_f32.bin` — authoritative density volume for the GPU
 - `static/mesh/volume_meta.json`
 - a validation Marching Cubes GLB (not the primary display path)
 
-Requires `scikit-image` + `numpy` only for generation. The asset remains **provisional**.
+Requires `scikit-image` + `numpy` only for generation. Physics genesis is **frozen**; Stage 2 /
+production cutover is still incomplete and not authorised by the freeze record.
 
 Local review: `http://127.0.0.1:8080/` (and `?mode=geometry`). Review stills under `review/`.
 

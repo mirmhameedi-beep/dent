@@ -27,13 +27,15 @@ RUN mkdir /out \
 FROM python:3.12-slim
 
 ARG FAST_CORE=1
+# When FAST_CORE=1, staging fails closed at boot if the .so did not load.
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HOST=0.0.0.0 \
     PORT=8080 \
     STAGING_PORT=8090 \
-    DENT_TRUST_PROXY=1
+    DENT_TRUST_PROXY=1 \
+    DENT_REQUIRE_FAST_CORE=${FAST_CORE}
 
 WORKDIR /app
 
@@ -41,7 +43,7 @@ COPY deploy/requirements.txt deploy/requirements.txt
 RUN pip install -r deploy/requirements.txt
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
-COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/
+COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/
 COPY backend/physics backend/physics
 COPY backend/persistence backend/persistence
 COPY --from=fastcore /out/ backend/physics/
