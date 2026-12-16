@@ -54,6 +54,8 @@ except ImportError:  # pragma: no cover - degrades to full-density downloads
     DeltaLog = None  # type: ignore[assignment,misc]
     SAME = "same"
 
+from staging_marks import MarkLog
+
 _ASSET_DEFAULT = Path(__file__).resolve().parent / "physics" / "assets" / "dent_stone_v1.bin"
 _DEFAULT_STONE_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
 _DEFAULT_PRINCIPAL_ID = uuid.UUID("00000000-0000-4000-8000-0000000000a1")
@@ -91,6 +93,7 @@ class _Runtime:
     density_cache_lock: threading.Lock = field(default_factory=threading.Lock)
     density_gen: int = 0  # bumped on reset so a slow in-flight pack cannot alias a new timeline
     delta_log: Any = field(default_factory=lambda: DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None)
+    mark_log: MarkLog = field(default_factory=MarkLog)
     connectivity_cache: tuple[tuple[int, int], tuple[int, int]] | None = None
 
 
@@ -653,6 +656,39 @@ def delta(
     return Response(content=result.encode(), media_type="application/octet-stream", headers=headers)
 
 
+@app.get("/staging/marks")
+def marks(
+    x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
+) -> dict[str, Any]:
+    """Authoritative display scars for the current staging timeline (shared by every viewer)."""
+    _require_staging_auth(x_dent_staging_token)
+    snap = _RT.mark_log.snapshot(epoch=_epoch(_RT.density_gen))
+    snap["mark_count"] = len(snap["marks"])
+    return snap
+
+
+def _record_display_mark(
+    *,
+    hit_point_fix: Any,
+    k_eff: Any,
+    state_version: int,
+) -> list[dict[str, float]]:
+    """Stamp a shared scar for an accepted (non-replay) strike."""
+    if hit_point_fix is None:
+        return _RT.mark_log.snapshot(epoch=_epoch(_RT.density_gen))["marks"]
+    try:
+        hit = (int(hit_point_fix[0]), int(hit_point_fix[1]), int(hit_point_fix[2]))
+        k = int(k_eff)
+    except (TypeError, ValueError, IndexError):
+        return _RT.mark_log.snapshot(epoch=_epoch(_RT.density_gen))["marks"]
+    return _RT.mark_log.record_hit(
+        hit_point_fix=hit,
+        k_eff=k,
+        state_version=int(state_version),
+        epoch=_epoch(_RT.density_gen),
+    )
+
+
 @app.post("/staging/reset")
 def reset(
     x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
@@ -667,6 +703,7 @@ def reset(
         if _RT.delta_log is not None:
             # New timeline: delta clients resync with one full download.
             _RT.delta_log.reset(_epoch(_RT.density_gen))
+        _RT.mark_log.reset(_epoch(_RT.density_gen))
         if _RT.svc is not None:
             if not _RT.allow_durable_reset:
                 raise HTTPException(
@@ -704,10 +741,18 @@ def _apply_strike_memory(
         version_before = st.state_version
         prop = st.evaluate_strike(origin_fix, dir_fix, tool_k)
         applied = False
+        display_marks: list[dict[str, float]] = _RT.mark_log.snapshot(
+            epoch=_epoch(_RT.density_gen)
+        )["marks"]
         if prop.ok:
             st.apply_proposal(prop)
             applied = True
             _RT.strike_count += 1
+            display_marks = _record_display_mark(
+                hit_point_fix=prop.hit_point_fix,
+                k_eff=prop.k_eff,
+                state_version=st.state_version,
+            )
 
         # The changed cells are not echoed here: viewers fetch them from GET /staging/delta.
         return {
@@ -729,6 +774,7 @@ def _apply_strike_memory(
             "after": _public_state_from_memory(st, fingerprint=False),
             "durable": False,
             "idempotent_replay": False,
+            "display_marks": display_marks,
         }
 
 
@@ -755,13 +801,22 @@ def _apply_strike_durable(
         tool_class=_TOOL_CLASS[tool_k],
     )
     result = _RT.svc.process_strike(principal, req)
-    if result.outcome_kind == "accepted" and not result.idempotent_replay:
+    applied = result.outcome_kind == "accepted" and not result.idempotent_replay
+    if applied:
         _RT.strike_count += 1
 
     after = _public_state_from_db_row(_fetch_durable_stone_row())
+    display_marks = _RT.mark_log.snapshot(epoch=_epoch(_RT.density_gen))["marks"]
+    if applied:
+        hit = result.payload.get("hit_point_fix")
+        display_marks = _record_display_mark(
+            hit_point_fix=hit,
+            k_eff=result.k_eff,
+            state_version=int(after.get("state_version") or 0),
+        )
     body: dict[str, Any] = {
         "ok": bool(result.payload.get("ok", result.outcome_kind == "accepted")),
-        "applied": result.outcome_kind == "accepted" and not result.idempotent_replay,
+        "applied": applied,
         "outcome_kind": result.outcome_kind,
         "reason": result.reason,
         "detail": result.detail,
@@ -774,9 +829,11 @@ def _apply_strike_durable(
         "idempotent_replay": result.idempotent_replay,
         "removed_dfix": result.payload.get("removed_dfix"),
         "changed_cells": result.payload.get("changed_cells"),
+        "hit_point_fix": result.payload.get("hit_point_fix"),
         "after": after,
         "durable": True,
         "payload": result.payload,
+        "display_marks": display_marks,
     }
     return JSONResponse(status_code=result.http_status, content=body)
 
@@ -846,5 +903,6 @@ def root() -> dict[str, Any]:
         "strike": "POST /staging/strike",
         "strike_aim": "POST /staging/strike_aim",
         "density": "GET /staging/density",
+        "marks": "GET /staging/marks",
         "reset": "POST /staging/reset",
     }

@@ -618,6 +618,16 @@ def proxy_delta(request: Request):
     return _shared_response(entry, False)  # the middleware gzips the (small) body
 
 
+@app.get("/api/staging/marks")
+def proxy_marks(request: Request):
+    """Shared display scars (authoritative mark list every viewer paints)."""
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
+    entry = _READS.fetch(("marks",), lambda: _staging_request("GET", "/staging/marks"))
+    return _shared_response(entry, False)
+
+
 @app.post("/api/staging/strike_aim")
 async def proxy_strike_aim(request: Request):
     limited = _rate_limited(request, "strike")

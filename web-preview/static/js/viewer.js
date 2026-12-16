@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent6";
-import { DentField, DENT_MAX_MARKS } from "./dents.js?v=dent20";
+import { DentField, DENT_MAX_MARKS } from "./dents.js?v=dent22";
 import { StrikeFx } from "./strikefx.js?v=fx8";
 
 const canvas = document.getElementById("viewer");
@@ -54,8 +54,8 @@ let volumeMeta = null;
 let densityVersion = null;
 let densityEpoch = null;
 let densityTexture = null;
-// Display-only dents: the raymarched density is the physical density with a visible bowl carved
-// at every place the rock was struck (see dents.js). volumeData stays the real physics density.
+// Display scars: amplified holes every viewer paints from the server mark list (see dents.js).
+// volumeData stays the real physics density; scars are shared product state, not local-only paint.
 let dentField = null;
 let markListTexture = null; // RGBA32F list of strike holes (x,y,z,rd); not a 3D grid
 const dentsEnabled = params.get("dents") !== "0";
@@ -316,6 +316,8 @@ function startLivePolling() {
   async function check() {
     if (!document.hidden && !strikeBusy) {
       const changed = await syncDensity();
+      // Density advances with accepted strikes; pull the same shared scars other viewers see.
+      if (changed) await syncMarks();
       quiet = changed ? 0 : Math.min(quiet + 1, 6);
     }
     schedule();
@@ -372,8 +374,8 @@ function syncMarkUniforms() {
 }
 
 /**
- * Refresh the shown density from physics. Marks are NEVER cleared here — a full download mid-session
- * used to call rebuildAll and wipe every hole. Only Restore genesis / first load rebuilds marks.
+ * Refresh the shown density from physics. Marks are NEVER cleared here — scars come from the
+ * shared server list via syncMarks / applyDisplayMarks, not from density peaks mid-session.
  */
 function pushDensity(changedIdx) {
   if (dentField) {
@@ -384,6 +386,60 @@ function pushDensity(changedIdx) {
     densityTexture.image.data = volumeData;
   }
   densityTexture.needsUpdate = true;
+}
+
+/** Paint the authoritative scar list every viewer syncs from staging. */
+function applyDisplayMarks(marks) {
+  if (!dentField) return;
+  dentField.setAuthoritativeMarks(marks);
+  if (densityTexture) {
+    densityTexture.image.data = dentField.display;
+    densityTexture.needsUpdate = true;
+  }
+  syncMarkUniforms();
+}
+
+/**
+ * Pull shared scars from staging. If the server has none and allowPeakFallback is set (cold load
+ * after a process restart), fall back to density-peak detection so existing wear is still visible.
+ */
+function applyPeakFallbackMarks() {
+  if (!dentField || !volumeData) return;
+  dentField.rebuildAll(volumeData);
+  if (densityTexture) {
+    densityTexture.image.data = dentField.display;
+    densityTexture.needsUpdate = true;
+  }
+  syncMarkUniforms();
+}
+
+async function syncMarks({ allowPeakFallback = false } = {}) {
+  if (!dentField) return;
+  if (!strikesEnabled) {
+    if (allowPeakFallback) applyPeakFallbackMarks();
+    return;
+  }
+  try {
+    const res = await fetch("/api/staging/marks", { cache: "no-store" });
+    if (!res.ok) {
+      if (allowPeakFallback) applyPeakFallbackMarks();
+      return;
+    }
+    const body = await res.json();
+    const marks = Array.isArray(body?.marks) ? body.marks : [];
+    if (marks.length > 0) {
+      applyDisplayMarks(marks);
+      return;
+    }
+    if (allowPeakFallback) {
+      applyPeakFallbackMarks();
+      return;
+    }
+    applyDisplayMarks([]);
+  } catch (err) {
+    console.warn(err);
+    if (allowPeakFallback) applyPeakFallbackMarks();
+  }
 }
 
 /** Three-quarter elevated hero framing — broad base + off-centre peak visible. */
@@ -667,15 +723,12 @@ async function strikeAim(aim) {
     if (payload.after) updateMetaFromStone(payload.after);
     // Only a strike that landed changed the rock; a refusal costs no extra download at all.
     if (landed) await syncDensity();
-    // Stamp the visible hole at the exact aim/hit point so it cannot drift to a carve peak elsewhere,
-    // and so a later Hammer on the same face cannot erase earlier marks (dents.js keeps them).
-    if (landed && dentField && volumeMeta) {
-      const hp = Array.isArray(payload.hit_point_fix) && payload.hit_point_fix.length === 3
-        ? payload.hit_point_fix.map((v) => v / FIX_SCALE)
-        : aim.point;
-      if (hp) {
-        dentField.addMarkAtWorld(hp, volumeMeta.origin, volumeMeta.span, payload.k_eff || toolAtClick);
-        syncMarkUniforms();
+    // Shared scars: every viewer paints the server tip list (not a local-only stamp).
+    if (landed && dentField) {
+      if (Array.isArray(payload.display_marks)) {
+        applyDisplayMarks(payload.display_marks);
+      } else {
+        await syncMarks();
       }
     }
     window.__dentPreview.lastStrike = payload;
@@ -715,7 +768,8 @@ async function main() {
   const L = meta.grid_l;
   if (genesis && genesis.length === data.length) {
     dentField = new DentField(genesis, L);
-    dentField.rebuildAll(data);
+    // Prefer the shared server scar list; peak-detect only if staging has no marks yet.
+    await syncMarks({ allowPeakFallback: true });
   }
 
   const texture = new THREE.Data3DTexture(dentField ? dentField.display : data, L, L, L);
@@ -909,15 +963,8 @@ async function main() {
         if (strikeFx) strikeFx.clear();
         if (payload.state) updateMetaFromStone(payload.state);
         await syncDensity({ full: true });
-        // Full sync preserves marks by design; restore must explicitly clear and re-detect.
-        if (dentField) {
-          dentField.rebuildAll(volumeData);
-          if (densityTexture) {
-            densityTexture.image.data = dentField.display;
-            densityTexture.needsUpdate = true;
-          }
-          syncMarkUniforms();
-        }
+        // Reset clears the server mark log; sync the empty shared tip (no peak fallback).
+        await syncMarks({ allowPeakFallback: false });
       } catch (err) {
         strikeStatusEl.textContent = `Reset failed: ${err.message || err}`;
       }

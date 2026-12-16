@@ -1014,4 +1014,8 @@ class StrikeService:
             "event_seq": event_seq,
             "request_hash": req_hash,
             "changed_cells": prop.changed_cells,
+            # Shared display scars need the same hit every viewer paints.
+            "hit_point_fix": list(prop.hit_point_fix)
+            if getattr(prop, "hit_point_fix", None) is not None
+            else None,
         }

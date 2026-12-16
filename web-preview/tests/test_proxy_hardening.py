@@ -191,6 +191,17 @@ def test_viewers_share_one_upstream_delta_answer(srv, monkeypatch):
     assert len(calls) == 2
 
 
+def test_viewers_share_one_upstream_marks_answer(srv, monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    body = {"ok": True, "epoch": "ab", "version": 3, "marks": [{"x": 1.0, "y": 2.0, "z": 3.0, "rd": 0.4}]}
+    calls = _counting_upstream(srv, monkeypatch, lambda m, p: JSONResponse(body))
+    c = client(srv)
+    answers = [c.get("/api/staging/marks").json() for _ in range(8)]
+    assert len(calls) == 1
+    assert all(a["marks"] == body["marks"] for a in answers)
+
+
 def test_strike_and_reset_drop_the_shared_answers(srv, monkeypatch):
     from fastapi.responses import Response
 

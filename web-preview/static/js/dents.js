@@ -103,6 +103,31 @@ export class DentField {
     return added;
   }
 
+  /**
+   * Replace the live mark list with the server's shared scars (every viewer paints this tip).
+   * @param {Array<{x:number,y:number,z:number,rd:number,str?:number}>} marks
+   */
+  setAuthoritativeMarks(marks) {
+    const list = Array.isArray(marks) ? marks : [];
+    this.marks = [];
+    const n = Math.min(list.length, this.p.maxMarks);
+    for (let i = 0; i < n; i += 1) {
+      const m = list[i];
+      if (!m || !Number.isFinite(m.x) || !Number.isFinite(m.y) || !Number.isFinite(m.z) || !Number.isFinite(m.rd)) {
+        continue;
+      }
+      this.marks.push({
+        x: m.x,
+        y: m.y,
+        z: m.z,
+        rd: Math.min(this.p.rd1, Math.max(0, m.rd)),
+        str: Number.isFinite(m.str) ? m.str : 0,
+      });
+    }
+    this._packMarkList();
+    this._rasterizeMarksOnly();
+  }
+
   /** Find carve peaks in a region and add them (cold load only). Never moves existing marks. */
   _detectIntoMarks(cur, rx0, rx1, ry0, ry1, rz0, rz1) {
     const { L, g, p } = this;

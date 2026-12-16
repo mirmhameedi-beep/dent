@@ -229,6 +229,24 @@ test("cold-load: a Hammer on the flank of a Drill keeps its own mark", () => {
   assert.equal(mk.length, 2, JSON.stringify(mk));
 });
 
+test("setAuthoritativeMarks replaces the list with the shared server tip", () => {
+  const f = new DentField(genesis, L);
+  f.rebuildAll(new Float32Array(genesis));
+  hit(f, 40, 36, 50, 1);
+  hit(f, 45, 34, 48, 100);
+  assert.equal(f.marks.length, 2);
+  f.setAuthoritativeMarks([
+    { x: 10.5, y: 20.25, z: 30.0, rd: 0.4 },
+    { x: 12.0, y: 21.0, z: 31.0, rd: 0.55 },
+  ]);
+  assert.deepEqual(marks(f), [
+    { x: 10.5, y: 20.25, z: 30.0, rd: 0.4 },
+    { x: 12.0, y: 21.0, z: 31.0, rd: 0.55 },
+  ]);
+  f.setAuthoritativeMarks([]);
+  assert.equal(f.marks.length, 0);
+});
+
 test("restoring genesis removes every dent", () => {
   const field = new DentField(genesis, L);
   field.rebuildAll(new Float32Array(genesis));

@@ -94,3 +94,58 @@ def test_staging_health_and_strike_aim_roundtrip():
         assert reset.status_code == 200
         assert reset.json()["state"]["life_spent"] == 0
         assert reset.json()["state"]["state_version"] == 0
+
+
+def test_shared_display_marks_identical_for_every_viewer():
+    """Accepted strikes stamp server scars; GET /staging/marks is the tip every client paints."""
+    with _memory_client() as client:
+        empty = client.get("/staging/marks")
+        assert empty.status_code == 200
+        assert empty.json()["marks"] == []
+
+        hit = client.post(
+            "/staging/strike_aim",
+            json={
+                "u": 0.5,
+                "v": 0.45,
+                "w": 0.55,
+                "tool_k": 100,
+                "origin_world": [0.0, 2.4, 0.0],
+                "dir_world": [0.0, -1.0, 0.0],
+            },
+        )
+        assert hit.status_code == 200
+        payload = hit.json()
+        assert payload["applied"] is True
+        assert isinstance(payload.get("display_marks"), list)
+        assert len(payload["display_marks"]) >= 1
+        tip = payload["display_marks"]
+        m0 = tip[0]
+        assert {"x", "y", "z", "rd"} <= set(m0.keys())
+        assert m0["rd"] > 0.14  # hammer ladder, not chisel speck
+
+        a = client.get("/staging/marks").json()["marks"]
+        b = client.get("/staging/marks").json()["marks"]
+        assert a == b == tip
+
+        nearby = client.post(
+            "/staging/strike_aim",
+            json={
+                "u": 0.52,
+                "v": 0.45,
+                "w": 0.55,
+                "tool_k": 1,
+                "origin_world": [0.0, 2.4, 0.0],
+                "dir_world": [0.0, -1.0, 0.0],
+            },
+        )
+        assert nearby.status_code == 200
+        if nearby.json().get("applied"):
+            marks = client.get("/staging/marks").json()["marks"]
+            assert len(marks) >= 1
+            # Two independent viewers always see the same tip.
+            assert client.get("/staging/marks").json()["marks"] == marks
+
+        cleared = client.post("/staging/reset")
+        assert cleared.status_code == 200
+        assert client.get("/staging/marks").json()["marks"] == []
