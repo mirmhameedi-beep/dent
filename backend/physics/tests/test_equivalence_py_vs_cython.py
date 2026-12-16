@@ -179,14 +179,17 @@ def test_tier_a_and_tier_b_topology_rejection_equivalence(
     assert rejected
     _assert_states_identical(s_py, s_cy)
 
-    # Tier B: synthetic k=50,000 rollback stress test (frozen rock base + edits)
+    # Tier B: synthetic k=50,000 rollback on frozen Tripo rock 2 (same neck as
+    # test_topology_rejection.test_tier_b_synthetic_rollback_mechanism_stress_k50000).
     dens = array("I", loaded_asset.density)
     hard = array("H", loaded_asset.hardness_q8)
-    bridge = (43, 51, 41)
+    bridge = (35, 39, 47)
     for x in range(GRID_L):
         for z in range(GRID_L):
-            if (x, 51, z) != bridge:
-                dens[ijk_to_p(x, 51, z)] = 0
+            if (x, 39, z) != bridge:
+                dens[ijk_to_p(x, 39, z)] = 0
+    dens[ijk_to_p(37, 40, 49)] = max(dens[ijk_to_p(37, 40, 49)], ISO_THRESH_DFIX + 100_000)
+    dens[ijk_to_p(35, 38, 47)] = max(dens[ijk_to_p(35, 38, 47)], ISO_THRESH_DFIX + 100_000)
     dens[ijk_to_p(*bridge)] = ISO_THRESH_DFIX + 50_000
 
     b_py = StoneState(dens, hard, verify_invariants=True, use_fast_core=False)

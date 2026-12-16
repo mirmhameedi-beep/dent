@@ -112,8 +112,9 @@ jobs:
           httpx==0.28.1 pytest==8.3.4 numpy
       # Explicit node ids (also marked pr_correctness). Mid-snapshot[True] needs Cython and
       # is covered by physics-fast-core / local builds — not selected here to avoid a skip-green.
+      # Override default addopts ("not slow") — these node ids are also marked slow.
       - run: >-
-          pytest -v
+          pytest -v -o addopts=
           backend/persistence/tests/test_stage211_corrections.py::test_same_instance_post_commit_race
           "backend/physics/tests/test_dentsnp1_golden_equivalence.py::test_golden_history_misses_rejects_mid_snapshot[False]"
 
