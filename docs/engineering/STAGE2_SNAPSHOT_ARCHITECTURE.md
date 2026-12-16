@@ -36,7 +36,7 @@ This document freezes the Stage 2.2.0 architecture. Implementation proceeds only
 - Idempotency / permanent tombstones independent of snapshot retention.
 - No SQLite dual-write.
 - Immutable provider-independent object storage. An opt-in S3-compatible adapter exists (§15). Production provider choice, encryption, and cutover remain **unauthorised**.
-- Public committed-strike p95 **&lt; 15 ms** for chisel k=1, hammer k=100, and drill k=1000 is **hard-gated in CI** (`launch-slo`; met after remediation). **Concurrent** same-stone multi-worker contention is **not** met (~130 ms p95 in qualification reports) and is **documented only**, not hard-asserted. Snapshots do not claim to solve contention or authorise production cutover. Soft measurement must not be read as overall SLO pass (see §11).
+- Public committed-strike p95 **&lt; 15 ms** for chisel k=1, hammer k=100, and drill k=1000 is **hard-gated in CI** (`launch-slo`; met after remediation). **Concurrent** same-stone multi-worker contention is **not** met (full-sample 8-worker p95 **23.8 ms** after in-process commit coalescing, `397973c`; n=200, warm pool — still above 15 ms) and is **documented only**, not hard-asserted. Snapshots do not claim to solve contention or authorise production cutover. Soft measurement must not be read as overall SLO pass (see §11).
 
 ### Capture and recovery semantics
 - Immutable pinned-state capture (copy-under-lock or private reconstruct-to-P); never live export during concurrent apply.
@@ -404,7 +404,7 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 - Full-pipeline PostgreSQL verification coverage is strongest for genesis and ordinary carved states.
 - Object-storage provider selection for production remains unresolved. The default adapter is still in-memory. An opt-in S3-compatible adapter exists (§15) and is not a cutover.
 - Gates **2.2.6–2.2.8** are **conditionally complete** in this tree for in-process recovery, retention, class A/B fault injection, and Class C local process-kill recovery (§12–§14). They are **not** a claim that production cloud cutover or concurrent contention SLO is done. The S3 adapter in §15 is opt-in. Class C moto coverage is a localhost server shared by two processes (§14), not a cutover.
-- Hard launch gate: CI `launch-slo` asserts e2e committed-strike p95 &lt; 15 ms for **chisel k=1, hammer k=100, drill k=1000** (met after remediation; no chisel-only waiver). **Concurrent** 8-worker same-stone p95 remains **unmet** (~130 ms in qualification reports) and is **documented only**, not hard-asserted.
+- Hard launch gate: CI `launch-slo` asserts e2e committed-strike p95 &lt; 15 ms for **chisel k=1, hammer k=100, drill k=1000** (met after remediation; no chisel-only waiver). **Concurrent** 8-worker same-stone p95 remains **unmet** (23.8 ms p95 after in-process commit coalescing; documented only, not hard-asserted).
 - Physics genesis asset is **frozen** (Tripo rock 2, 2026-12-12;
   `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE` / `ASSET_FREEZE_RECORD.json`). Persistence tests load this preview file. Its SHA-256 currently matches the stage1 copy, so no provisional fingerprint constants were retargeted. **Stage 2 /
   production cutover** remains incomplete and **not authorised** (`production_cutover:
@@ -414,7 +414,7 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 
 ## 11. Launch SLO gate (Wave 3 integrity — per-tool hard gate; concurrent documented only)
 
-**Status:** Gate docs remain **CONDITIONALLY COMPLETE** on correctness/measurement. **Per-tool** launch p95 (chisel k=1, hammer k=100, drill k=1000) is **met** in required CI job `launch-slo` after hammer/drill remediation (commit `ea95158` and follow-ups). **Concurrent** same-stone 8-worker contention p95 **remains unmet** (~130 ms in qualification reports) and is **documented only** — not a hard assert. **Production cutover is not authorised.**
+**Status:** Gate docs remain **CONDITIONALLY COMPLETE** on correctness/measurement. **Per-tool** launch p95 (chisel k=1, hammer k=100, drill k=1000) is **met** in required CI job `launch-slo` after hammer/drill remediation (commit `ea95158` and follow-ups). **Concurrent** same-stone 8-worker contention p95 **remains unmet** (full-sample **23.8 ms** after in-process commit coalescing, `397973c`; n=200) and is **documented only** — not a hard assert. **Production cutover is not authorised.**
 
 | Piece | Role |
 |---|---|
@@ -422,7 +422,8 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 | `backend/persistence/tests/test_launch_slo_qualification.py` | Hard assert: chisel k=1, hammer k=100, drill k=1000 each e2e p95 &lt; 15 ms. |
 | CI job `launch-slo` | Runs the hard assert on PR / push to `main` / schedule / `workflow_dispatch`. Required; no `continue-on-error`. |
 
-- Concurrent multi-worker load is **documented separately** (noisy under CI; p95 well above 15 ms in reports). It is not a hard assert and does **not** block the per-tool gate — and **must not** be read as contention SLO met.
+- Concurrent multi-worker load is **documented separately** (8 workers, same stone; p95 still above 15 ms after coalescing). It is not a hard assert and does **not** block the per-tool gate — and **must not** be read as contention SLO met.
+- **In-process commit coalescing** (`strike_coalescer.py`, wired from `stone_service`, `397973c`): waiting same-stone strikers share one `FOR UPDATE`, one batch of durable event and idempotency rows, one fenced tip update, and one synchronous commit; fence loss rolls back the whole batch. Qualification trajectory (same workload, warm pool, n=200): baseline ~632 ms p95 → ~133 ms → ~38.1 ms → **23.8 ms** after coalescing. **15 ms was not met.**
 - Reduced sample counts on PR (`DENT_LAUNCH_SLO_N_*`) keep runtime bounded; the threshold stays **15 ms** (reduced N increases variance — never used to loosen the gate).
 - Do **not** weaken TX durability, idempotency, or accounting to chase latency.
 - `test_snapshot_perf.py` also interleaves in-process `recover_stone_state` once a published snapshot exists. That interleave is class A/B measurement only. It is not Class C OS-kill recovery and it is not an overall launch-SLO pass. Class C evidence is the subprocess drill in §14.
@@ -559,7 +560,7 @@ For `partial_open_tx` on moto, process A holds the same uncommitted `quarantined
 - Do **not** mark concurrent contention launch p95 complete or authorise production cutover.
 - Hard requirement (CI `launch-slo`): e2e committed-strike p95 &lt; 15 ms for every permitted tool (`PERMITTED_TOOLS = (1, 100, 1000)`). Met in CI after remediation.
 - There is no chisel-only waiver.
-- Concurrent same-stone load: reported in qualification output only; p95 ~130 ms in recent reports — **unmet**, not hard-gated.
+- Concurrent same-stone load: reported in qualification output only; full-sample p95 **23.8 ms** after in-process commit coalescing (`397973c`; prior reports ~130 ms / ~38.1 ms before pool warm-up and coalescing) — **unmet** vs 15 ms, not hard-gated.
 - Railway / production-like network performance is not qualified.
 - `test_snapshot_perf.py` is soft measurement only. `launch-slo` is the required hard per-tool assert.
 
