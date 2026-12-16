@@ -149,11 +149,9 @@ jobs:
       - run: node --test backend/tests/web/*.test.mjs
 
   app:
-    # Hosted macOS runners frequently never assign on PRs (queue ~15m → cancelled,
-    # 0 steps / 0 billable ms). Keep iOS simulator coverage on main pushes and
-    # manual workflow_dispatch instead of blocking every PR on runner scarcity.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    if: github.event_name != 'schedule'
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen
