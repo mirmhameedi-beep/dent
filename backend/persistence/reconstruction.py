@@ -42,6 +42,65 @@ def new_stone_state_from_asset(asset: LoadedStoneAsset) -> StoneState:
     return StoneState.from_asset(asset, verify_invariants=True)
 
 
+def state_with_opening_life(
+    state: StoneState,
+    asset: LoadedStoneAsset,
+    opening_life_spent: int,
+) -> StoneState:
+    """Genesis density with ``life_spent`` already at ``opening_life_spent``.
+
+    ``opening_life_spent == 0`` returns ``state`` unchanged. A positive opening
+    is the late-life baseline used by the completed-tip drill: seq, action
+    count, mass, and ``completed`` stay at genesis. It does not skip events
+    and it does not mark the stone completed.
+    """
+    opening = int(opening_life_spent)
+    if opening == 0:
+        return state
+    if state.state_version != 0 or state.life_spent != 0 or state.action_count != 0:
+        raise ReconstructionError(
+            "opening life applies only to a genesis state "
+            f"(version={state.state_version} life={state.life_spent} "
+            f"actions={state.action_count})"
+        )
+    if not (0 < opening < state.L0):
+        raise ReconstructionError(
+            f"opening_life_spent {opening} is outside 1..L0-1"
+        )
+    if state.completed:
+        raise ReconstructionError("opening life cannot start from a completed stone")
+    return StoneState(
+        density=state._density,
+        hardness_q8=asset.hardness_q8,
+        L0=state.L0,
+        M0_dfix=state.M0_dfix,
+        q_base=state.q_base,
+        remainder=state.remainder,
+        life_spent=opening,
+        action_count=0,
+        consumed_ordinary=state.consumed_ordinary,
+        terminal_disposal=state.terminal_disposal,
+        completed=False,
+        state_version=0,
+        verify_invariants=True,
+        use_fast_core=state.using_fast_core,
+    )
+
+
+def _read_opening_life_spent(conn: psycopg.Connection, stone_id: uuid.UUID) -> int:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT opening_life_spent FROM stones WHERE stone_id = %s",
+            (stone_id,),
+        )
+        row = cur.fetchone()
+    if row is None:
+        raise ReconstructionError(f"missing stone for opening life: {stone_id}")
+    if isinstance(row, dict):
+        return int(row["opening_life_spent"])
+    return int(row[0])
+
+
 def _row_get(row: Any, key: str, index: int):
     if isinstance(row, dict):
         return row[key]
@@ -118,8 +177,9 @@ _EVENT_SELECT = """
 
 # Histories at or below this stay client-side so mid_replay_hook still runs
 # after the full result is loaded and before any apply. Longer histories
-# (a completed drill is L0/1000 ≈ 1e6 strikes, ~24 KiB of deltas each) stream
-# from a server-side cursor. Buffering that result is tens of GiB.
+# (a full L0 drill carve is L0/1000 ≈ 1e6 strikes, ~24 KiB of deltas each)
+# stream from a server-side cursor. Buffering that result is tens of GiB.
+# The completed-tip test does not build that history.
 _STREAM_REPLAY_AFTER = 10_000
 
 
@@ -376,13 +436,21 @@ def reconstruct_to_seq(
     """Replay accepted commands through Stage 1 physics up to target_seq inclusive.
 
     target_seq == 0 → genesis state only.
+
+    ``stones.opening_life_spent`` (default 0) is applied to that genesis state
+    before any event. Non-zero is the late-life baseline for the completed-tip
+    drill. Events are still replayed; a baseline that disagrees with them fails
+    closed. Production stones stay at 0.
     """
     if target_seq < 0:
         raise ValueError("target_seq must be >= 0")
 
     asset_bin = asset_binary_sha256 or asset.binary_file_sha256
     hard_sha = hardness_sha256 or hardness_lut_sha256(asset)
-    state = new_stone_state_from_asset(asset)
+    opening = _read_opening_life_spent(conn, stone_id)
+    state = state_with_opening_life(
+        new_stone_state_from_asset(asset), asset, opening
+    )
     tip_digest = genesis_digest_hex(
         stone_id=stone_id,
         asset_binary_sha256=asset_bin,
