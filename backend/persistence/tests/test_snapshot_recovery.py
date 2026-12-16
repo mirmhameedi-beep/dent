@@ -11,6 +11,7 @@ from psycopg.rows import dict_row
 
 from persistence.contracts import StrikeRequest
 from persistence.object_storage import (
+    ObjectStorage,
     ObjectStorageFailureError,
     build_dentsnp1_metadata,
     snapshot_object_key,
@@ -58,7 +59,7 @@ def _reject_n(service, stone_id, principal, n: int) -> None:
         }, r
 
 
-def _store_capture(storage: InMemoryObjectStorage, cap) -> str:
+def _store_capture(storage: ObjectStorage, cap) -> str:
     payload = export_dentsnp1_from_capture(cap)
     key = snapshot_object_key(cap.stone_id, seq=cap.seq, state_version=cap.state_version)
     meta = build_dentsnp1_metadata(
