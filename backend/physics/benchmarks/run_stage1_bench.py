@@ -34,6 +34,17 @@ from physics.constants import FIX, GRID_L, ORIGIN_FIX, SPAN_FIX  # noqa: E402
 from physics.state import StoneState, decode_deltas, encode_deltas  # noqa: E402
 
 ASSET_PATH = Path(__file__).resolve().parents[1] / "assets" / "dent_stone_v1.bin"
+# Needle-tip Tier A (neck 19,42,36 / tip 19,44,36) stays on the archived Stage 1
+# provisional rock. Frozen Tripo rock 2 is chunky and does not split there.
+ARCHIVED_PROVISIONAL_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "assets"
+    / "archive"
+    / "dent_stone_v1_stage1_provisional.bin"
+)
+_ARCHIVED_PROVISIONAL_FP = (
+    "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20"
+)
 
 
 def _cell_center_fix(i: int, j: int, k: int) -> tuple[int, int, int]:
@@ -240,8 +251,20 @@ def run_benchmarks(n_strikes_per_tool: int = 500, use_fast_core: bool | None = N
 
     # ------------------------------------------------------------------
     # 4. Global Connectivity Fallback (Reachable Tier A split & forced BFS)
+    #    Tip-prone coordinates are researched on the archived provisional rock.
+    #    Frozen Tripo rock 2 accepts this neck ray as an ordinary carve, so the
+    #    topology_reject check below would be a geometry mismatch, not a physics bug.
     # ------------------------------------------------------------------
-    st_split = StoneState.from_asset(asset, verify_invariants=False, use_fast_core=use_fast)
+    provisional = load_stone_binary(
+        ARCHIVED_PROVISIONAL_PATH, verify_connectivity=True, use_fast_core=use_fast
+    )
+    assert provisional.physical_fingerprint == _ARCHIVED_PROVISIONAL_FP, (
+        "archived provisional asset fingerprint drifted; "
+        "neck/tip coordinates are pinned to this rock"
+    )
+    st_split = StoneState.from_asset(
+        provisional, verify_invariants=False, use_fast_core=use_fast
+    )
     neck_tgt = _cell_center_fix(19, 42, 36)
     neck_orig = (neck_tgt[0] - 80_000, neck_tgt[1] - 25_000, neck_tgt[2])
     neck_ray = _ray(neck_orig, neck_tgt)
@@ -260,7 +283,9 @@ def run_benchmarks(n_strikes_per_tool: int = 500, use_fast_core: bool | None = N
 
     tip_tgt = _cell_center_fix(19, 44, 36)
     tip_ray = _ray((tip_tgt[0] - 20_000, tip_tgt[1] + 80_000, tip_tgt[2]), tip_tgt)
-    st_iso = StoneState.from_asset(asset, verify_invariants=False, use_fast_core=use_fast)
+    st_iso = StoneState.from_asset(
+        provisional, verify_invariants=False, use_fast_core=use_fast
+    )
     local_iso_cross_ms: list[float] = []
     forced_global_iso_cross_ms: list[float] = []
     for _ in range(80):
@@ -281,7 +306,12 @@ def run_benchmarks(n_strikes_per_tool: int = 500, use_fast_core: bool | None = N
                 local_iso_cross_ms.append((t1 - t0) * 1000.0)
                 forced_global_iso_cross_ms.append((t2 - t1) * 1000.0)
             break
+        assert p_check.ok, f"archived tip strike failed before ISO cross: {p_check.reason}"
         st_iso.apply_proposal(p_check)
+
+    assert global_reject_ms, "expected reachable topology_reject samples on archived needle"
+    assert local_iso_cross_ms, "expected a reachable ISO crossing on the archived needle tip"
+    assert forced_global_iso_cross_ms, "expected forced global connectivity samples"
 
     report["connectivity_performance"] = {
         "reachable_split_global_fallback_reject": _summarize(global_reject_ms),
@@ -301,7 +331,7 @@ def run_benchmarks(n_strikes_per_tool: int = 500, use_fast_core: bool | None = N
         snap_bytes = st_split.export_snapshot()
         t1 = time.perf_counter()
         restored = StoneState.from_snapshot(
-            snap_bytes, asset.hardness_q8, verify_invariants=True, use_fast_core=use_fast
+            snap_bytes, provisional.hardness_q8, verify_invariants=True, use_fast_core=use_fast
         )
         t2 = time.perf_counter()
         assert restored.physical_fingerprint() == st_split.physical_fingerprint()
@@ -328,7 +358,7 @@ def run_benchmarks(n_strikes_per_tool: int = 500, use_fast_core: bool | None = N
     fp_replay_ref = None
     for _ in range(5):
         st_r = StoneState.from_snapshot(
-            snap_bytes, asset.hardness_q8, verify_invariants=False, use_fast_core=use_fast
+            snap_bytes, provisional.hardness_q8, verify_invariants=False, use_fast_core=use_fast
         )
         t0 = time.perf_counter()
         st_r.replay_strikes(replay_workload, compute_fingerprint=False)
