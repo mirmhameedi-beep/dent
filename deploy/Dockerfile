@@ -7,7 +7,8 @@
 # ---- stage 1: compile the optional Cython fast core (same recipe as the Stage 1 Linux CI) ----
 # The compiler stays in this stage; only the .so is copied forward. If the build fails, the image
 # build fails: we never silently ship the slow path.
-FROM python:3.12-slim AS fastcore
+# public.ecr.aws mirror of library/python — CI/container builds must not depend on docker.io rate limits
+FROM public.ecr.aws/docker/library/python:3.12-slim AS fastcore
 ARG FAST_CORE=1
 RUN if [ "$FAST_CORE" = "1" ]; then \
       apt-get update && apt-get install -y --no-install-recommends build-essential \
@@ -24,7 +25,7 @@ RUN mkdir /out \
        fi
 
 # ---- stage 2: runtime ----
-FROM python:3.12-slim
+FROM public.ecr.aws/docker/library/python:3.12-slim
 
 ARG FAST_CORE=1
 # When FAST_CORE=1, staging fails closed at boot if the .so did not load.
