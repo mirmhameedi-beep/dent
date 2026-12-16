@@ -1,4 +1,4 @@
-"""Separate-process entrypoints for snapshot verify/publish and retention.
+"""Separate-process entrypoints for snapshot verify/publish, recovery, and retention.
 
 These commands are worker-shaped: they read the environment, open their own
 object-storage client and PostgreSQL connection, do one pass (or a loop), and
@@ -8,6 +8,10 @@ cutover.
 ``verify-publish`` checks an object that is already stored and CAS-publishes
 it. It does not capture, serialize, upload, or advance ``snapshot_jobs``.
 
+``recover`` calls ``recover_stone_state`` for one stone or every stone. It
+does not capture, upload, or move ``last_snapshot_*``. The ``StoneCache`` it
+fills is process-local and does not outlive the process.
+
 ``retain-cleanup`` reconciles open cleanup intents, then deletes objects the
 retention plan has already declared unretained. It refuses to start on
 implicit in-memory storage, because a fresh empty store would look like every
@@ -16,6 +20,7 @@ object was already absent and PostgreSQL cleanup would still complete.
 Run from ``backend``::
 
     python -m persistence.snapshot_workers verify-publish --help
+    python -m persistence.snapshot_workers recover --help
     python -m persistence.snapshot_workers retain-cleanup --help
 """
 from __future__ import annotations
@@ -34,6 +39,8 @@ from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
 
+from physics.asset import AssetIntegrityError
+
 from .object_lifecycle import ObjectLifecycleDeleter
 from .object_storage import ObjectStorageError, snapshot_object_key
 from .object_storage_config import (
@@ -45,6 +52,7 @@ from .snapshot_publish import (
     SnapshotVerificationError,
     verify_and_publish_snapshot,
 )
+from .snapshot_recovery import RecoveryResult, recover_stone_state
 from .snapshot_retention import (
     CleanupProtectedError,
     CleanupResult,
@@ -53,6 +61,7 @@ from .snapshot_retention import (
     plan_snapshot_retention,
     reconcile_cleanup_intent,
 )
+from .stone_service import StoneCache
 
 EXIT_OK = 0
 EXIT_OPERATIONAL = 1
@@ -316,13 +325,96 @@ def run_retain_cleanup(args: argparse.Namespace, *, dsn: str, storage: object) -
             return EXIT_OK
 
 
+def _recovery_result_dict(result: RecoveryResult) -> dict[str, object]:
+    source = None if result.recovery_source is None else result.recovery_source.value
+    return {
+        "stone_id": str(result.stone_id),
+        "outcome": result.outcome.value,
+        "success": result.success,
+        "original_tip_seq": result.original_tip_seq,
+        "original_tip_state_version": result.original_tip_state_version,
+        "recovered_seq": result.recovered_seq,
+        "recovered_state_version": result.recovered_state_version,
+        "recovery_source": source,
+        "snapshot_seq": result.snapshot_seq,
+        "snapshot_id": None if result.snapshot_id is None else str(result.snapshot_id),
+        "events_replayed": result.events_replayed,
+        "watermark_advanced": result.watermark_advanced,
+        "cache_installed": result.cache_installed,
+        "fallback_required": result.fallback_required,
+        "detail": result.detail,
+    }
+
+
+def run_recover(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
+    """Recover one stone, or every stone, without publishing or cleaning.
+
+    ``last_snapshot_*`` is left to ``recover_stone_state``, which does not move
+    it. This command does not capture or upload. A failed stone is reported
+    and the pass continues so one stone cannot hide another; the process
+    exits non-zero if any stone did not install.
+    """
+    stone_id = None
+    if args.stone_id is not None:
+        stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
+    elif not args.all_stones:
+        raise WorkerConfigError("recover requires --stone-id or --all.")
+    asset_path = Path(args.asset)
+    if not asset_path.is_file():
+        raise WorkerConfigError(f"--asset is not a file: {asset_path}")
+    try:
+        asset = load_canonical_asset(asset_path)
+    except AssetIntegrityError as exc:
+        raise WorkerConfigError(f"--asset failed integrity checks: {exc}") from exc
+
+    if stone_id is not None:
+        stone_ids = [stone_id]
+    else:
+        try:
+            stone_ids = list_stone_ids(dsn)
+        except psycopg.OperationalError:
+            print(
+                "database connection failed "
+                f"({psycopg.OperationalError.__name__})",
+                file=sys.stderr,
+            )
+            return EXIT_OPERATIONAL
+
+    cache = StoneCache()
+    results: list[RecoveryResult] = []
+    for sid in stone_ids:
+        results.append(
+            recover_stone_state(
+                dsn=dsn,
+                storage=storage,  # type: ignore[arg-type]
+                asset=asset,
+                stone_id=sid,
+                cache=cache,
+            )
+        )
+    ok = all(item.success for item in results)
+    _emit(
+        {
+            "command": "recover",
+            "ok": ok,
+            "cache_scope": "process-local",
+            "count": len(results),
+            "results": [_recovery_result_dict(item) for item in results],
+        }
+    )
+    if not ok:
+        return EXIT_OPERATIONAL
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m persistence.snapshot_workers",
         description=(
-            "Verify/publish a stored snapshot or run retention cleanup as a "
-            "separate process. Does not capture or upload, does not deploy a "
-            "Railway worker, and does not switch the default store off memory."
+            "Verify/publish a stored snapshot, recover stone state from "
+            "published snapshots, or run retention cleanup as a separate "
+            "process. Does not capture or upload, does not deploy a Railway "
+            "worker, and does not switch the default store off memory."
         ),
     )
     parser.add_argument(
@@ -348,6 +440,30 @@ def _parser() -> argparse.ArgumentParser:
         "--asset",
         required=True,
         help="Path to the canonical stone asset used for verification.",
+    )
+
+    recover = sub.add_parser(
+        "recover",
+        help="Recover published stone state in this process.",
+        description=(
+            "Call recover_stone_state for one stone or every stone. "
+            "Does not capture, upload, or move last_snapshot_*. "
+            "The StoneCache is process-local and does not outlive this process. "
+            "This does not deploy Railway or authorise production cutover."
+        ),
+    )
+    recover_target = recover.add_mutually_exclusive_group(required=True)
+    recover_target.add_argument("--stone-id", default=None)
+    recover_target.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_stones",
+        help="Recover every stone. Required when --stone-id is omitted.",
+    )
+    recover.add_argument(
+        "--asset",
+        required=True,
+        help="Path to the canonical stone asset used for reconstruction.",
     )
 
     retain = sub.add_parser(
@@ -397,6 +513,8 @@ def main(
         dsn = _require_dsn(args.dsn, env)
         if args.command == "verify-publish":
             return run_verify_publish(args, dsn=dsn, storage=storage)
+        if args.command == "recover":
+            return run_recover(args, dsn=dsn, storage=storage)
         if args.command == "retain-cleanup":
             return run_retain_cleanup(args, dsn=dsn, storage=storage)
         raise WorkerConfigError(f"unknown command {args.command!r}")

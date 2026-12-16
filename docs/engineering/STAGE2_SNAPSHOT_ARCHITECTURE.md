@@ -127,7 +127,7 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 | **2.2.3** | Immutable pinned capture | **Complete** (`239be717`) including Gate 2.2.3.1 |
 | **2.2.4** | Object storage interface | **Complete** (interface). Opt-in S3-compatible adapter added later (§15); not a cutover. |
 | **2.2.5** | Verify + CAS publish | **Complete** (this commit) |
-| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** background recovery worker. Class A/B recovery tests still use in-memory storage. Class C uses a test-only directory store. The opt-in S3 adapter (§15) is not a cutover and is not the Class C byte store. |
+| **2.2.6** | Recovery + older-snapshot fallback | **Conditionally complete** — in-process published-snapshot recovery, older-snapshot fallback, fingerprint-watermark rules (§12), and Class C local OS process-kill / fresh-interpreter recovery (§14) are in this tree. **Still open:** deployed scheduler/Railway recovery worker and HTTP surface (a local one-shot `recover` CLI exists; §12). Class A/B recovery tests use in-memory storage, plus parallel moto coverage for published recovery, older-snapshot fallback, and bad-artifact skip (not a live bucket). Class C uses a test-only directory store. The opt-in S3 adapter (§15) is not a cutover and is not the Class C byte store. |
 | **2.2.7** | Retention + cleanup | **Conditionally complete** — planner, durable cleanup intents, in-memory exact-match delete, and an opt-in S3 lifecycle deleter plus a separate-process cleanup entrypoint are in this tree (§13, §15). **Still open:** production cutover, deployed Railway worker, unregistered orphan cleanup. |
 | **2.2.8** | Fault inject + perf | **Conditionally complete** — class A/B fault injection, in-process recovery drills, and Class C local OS process-kill / fresh-interpreter recovery are in this tree (§14). The hard `launch-slo` CI job (permitted tools, §11) **passes** after hammer/drill remediation; soft measurement stays separate. **Still open:** durable completed-tip recovery, **concurrent** same-stone contention p95 &lt; 15 ms (documented only today), production cutover. Class C snapshot bytes live in a test-only directory store, not the opt-in S3 adapter (§15). |
 
@@ -435,11 +435,15 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 
 In-process recovery from published snapshots, older-snapshot fallback, genesis replay, and monotonic `last_verified_*` watermark advancement are implemented. Class C local OS process termination followed by a fresh interpreter is demonstrated in §14. That drill is not a cloud object-storage cutover.
 
+`python -m persistence.snapshot_workers recover` runs the same `recover_stone_state` path in a separate process, for one `--stone-id` or for `--all`, after `build_worker_object_storage` opens the store. It does not capture, upload, or move `last_snapshot_*`. The `StoneCache` it fills is process-local and ends when the process exits. The command is not a Railway service, not an HTTP surface, and not a production cutover. Default object storage is unchanged. Cutover is not authorised.
+
 | Path | Role |
 |---|---|
 | `backend/persistence/snapshot_recovery.py` | Candidate selection, private reconstruct, cache install |
+| `backend/persistence/snapshot_workers.py` | Separate-process `recover` command. Not deployed. Not a cutover. |
 | `backend/persistence/reconstruction.py` | `replay_events_after` plus test-only `mid_replay_hook` (default no-op) |
-| `backend/persistence/tests/test_snapshot_recovery.py` | Disposable PostgreSQL recovery and fallback |
+| `backend/persistence/tests/test_snapshot_recovery.py` | Disposable PostgreSQL recovery and fallback (in-memory storage) |
+| `backend/persistence/tests/test_snapshot_recovery_s3.py` | Published-snapshot recovery, older-snapshot fallback, and bad-artifact skip against moto. Not the default factory. Not a live bucket. |
 
 ### What this gate does
 - Eligible bases are **published** `stone_snapshots` rows with a non-null `object_key`, newest `seq` first. Uploaded-but-unpublished objects are not candidates.
@@ -450,8 +454,8 @@ In-process recovery from published snapshots, older-snapshot fallback, genesis r
 - Storage I/O, parse, replay, and fingerprint work run privately. Install takes `stones … FOR UPDATE` before `transition_lock`.
 
 ### Still open (do not read the gate row as these)
-- Background recovery worker and HTTP surface. Not implemented.
-- Production cloud object storage is not the default. An opt-in S3-compatible adapter exists (§15). Class A/B recovery tests still use the in-memory adapter. Class C uses a test-only local directory store (§14), not S3. Cutover is not authorised.
+- A local one-shot `recover` CLI exists (above). No scheduler, Railway worker, or HTTP surface runs it. Invoking the CLI does not authorise cutover.
+- Production cloud object storage is not the default. An opt-in S3-compatible adapter exists (§15). Class A/B recovery tests still use the in-memory adapter, and `test_snapshot_recovery_s3.py` adds parallel moto coverage for published-snapshot recovery, older-snapshot fallback, and bad-artifact skip. That moto run is not a live bucket. Class C uses a test-only local directory store (§14), not S3. Cutover is not authorised.
 - Online carve-to-completion of a durable PostgreSQL completed tip. Not demonstrated. The completed DENTSNP1 fixture load is covered; the live tip flag is checked against PostgreSQL.
 - Process-local `transition_lock` / `StoneCache` are not multi-process coordination.
 
@@ -594,8 +598,9 @@ The four drills were `durable_hang`, `durable_os_exit`, `partial_open_tx`, and `
 |---|---|
 | `backend/persistence/object_storage_s3.py` | S3-compatible `ObjectStorage` and `ObjectLifecycleDeleter` (boto3). Single conditional `PutObject` (`If-None-Match: *`). Conditional `DeleteObject` (`If-Match`). No multipart, no overwrite, no unconditional delete. |
 | `backend/persistence/object_storage_config.py` | Env selection. Unset → new in-memory store. `s3` with missing or unsafe settings raises `ObjectStorageConfigError` and does not fall back. |
-| `backend/persistence/snapshot_workers.py` | Separate-process `verify-publish` and `retain-cleanup`. |
+| `backend/persistence/snapshot_workers.py` | Separate-process `verify-publish`, `recover`, and `retain-cleanup`. `recover` is not a cutover (§12). |
 | `backend/persistence/tests/test_object_storage_s3.py` | Adapter contract against moto. Runs in the default suite. Not a live bucket. |
+| `backend/persistence/tests/test_snapshot_recovery_s3.py` | Class A/B recovery against that adapter (published snapshot, older-snapshot fallback, bad-artifact skip). Direct `S3ObjectStorage` construction. Not the default factory. Not a live bucket. |
 | `backend/persistence/tests/test_object_storage_s3_live.py` | Opt-in live round-trip (`s3_live`). Fails if selected without a working endpoint. |
 | `backend/persistence/tests/test_snapshot_workers.py` | Worker refuses implicit memory and incomplete S3 settings before opening PostgreSQL. |
 
@@ -604,6 +609,8 @@ Startup refuses the process unless the endpoint honors conditional create. The p
 Worker processes refuse implicit memory. An empty in-memory store would report every object absent, and retention would still complete the PostgreSQL purge. `DENT_OBJECT_STORAGE=memory` is accepted only with `DENT_OBJECT_STORAGE_ALLOW_MEMORY=1`, and the process prints that this is not production.
 
 `verify-publish` verifies an object that is already stored and CAS-publishes it. It does not capture, serialize, upload, or advance `snapshot_jobs`.
+
+`recover` calls `recover_stone_state` for one `--stone-id` or for `--all`. It does not capture, upload, or move `last_snapshot_*`. It is not a Railway service and it does not authorise cutover.
 
 ### Environment
 | Variable | Required when | Meaning |
@@ -629,6 +636,12 @@ pytest persistence/tests/test_object_storage.py persistence/tests/test_object_st
 ```
 
 That moto run is the automated cloud-adapter coverage. It does not contact AWS, MinIO, or LocalStack.
+
+Class A/B recovery against the same moto adapter (PostgreSQL required; the tests skip if the database is down). This does not select the default factory and is not a live bucket:
+
+```
+pytest persistence/tests/test_snapshot_recovery_s3.py -q
+```
 
 Live bucket (disposable), fails closed if the endpoint is down or ignores conditional writes:
 
@@ -660,7 +673,7 @@ python -m persistence.snapshot_workers retain-cleanup --all --interval 60
 `--all` is required when `--stone-id` is omitted. Exit `0` success, `1` operational failure (including a blocked retention plan), `2` configuration. One-shot is the default. `--interval` repeats cleanup until a failure or interrupt. A blocked plan does not delete that stone.
 
 ### Still not production
-- No cutover. The default factory and the existing in-memory unit tests stay on in-memory storage. Class C (§14) uses its own test-only directory store and does not use this adapter.
+- No cutover. The default factory and the existing in-memory unit tests stay on in-memory storage. Class A/B moto recovery tests construct `S3ObjectStorage` directly and do not change that default. Class C (§14) uses its own test-only directory store and does not use this adapter.
 - No Railway service, cron, or process supervisor is deployed. Running the module locally is optional.
 - Capture, serialization, and upload are not performed. `snapshot_jobs` is not claimed or completed by these entrypoints.
 - Encryption / KMS / SSE is not configured.
