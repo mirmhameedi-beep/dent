@@ -8,6 +8,14 @@ on:
   schedule:
     - cron: "17 3 * * 0" # weekly: slow tier (long replays, concurrency races, perf, Tier A)
 
+# One active run per PR (or per push ref). A new synchronize cancels the older
+# in-progress run for that same PR so we do not stack Hub/ECR pulls on every
+# push. Cross-PR runs may still overlap; service images below use the AWS
+# public Docker Hub mirror so anonymous docker.io 429/401 does not red the suite.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     # Fast tier (default addopts in backend/pytest.ini): physics, persistence on a real
@@ -16,7 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -87,7 +96,8 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        image: postgres:16
+        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -126,7 +136,8 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16
+        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -164,7 +175,8 @@ jobs:
     timeout-minutes: 60
     services:
       postgres:
-        image: postgres:16
+        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -212,7 +224,8 @@ jobs:
     timeout-minutes: 90
     services:
       postgres:
-        image: postgres:16
+        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
+        image: public.ecr.aws/docker/library/postgres:16
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
