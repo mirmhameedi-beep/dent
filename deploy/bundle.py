@@ -33,7 +33,7 @@ def main(dest_arg: str) -> int:
     (dest / "web-preview").mkdir()
     (dest / "deploy").mkdir()
 
-    for name in ("staging_api.py", "staging_delta.py"):
+    for name in ("staging_api.py", "staging_delta.py", "staging_marks.py"):
         shutil.copy2(ROOT / "backend" / name, dest / "backend" / name)
     shutil.copytree(ROOT / "backend" / "physics", dest / "backend" / "physics", ignore=SKIP)
     shutil.copytree(ROOT / "backend" / "persistence", dest / "backend" / "persistence", ignore=SKIP)
