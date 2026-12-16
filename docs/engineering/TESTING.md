@@ -14,7 +14,7 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Launch SLO hard assert (chisel/hammer/drill p95 &lt; 15 ms) | `pytest -o addopts= -m launch_slo -s backend/persistence/tests/test_launch_slo_qualification.py` | Postgres. Required CI gate; passes after hammer/drill remediation. Optional reduced N via `DENT_LAUNCH_SLO_N_CHISEL` / `_HAMMER` / `_DRILL` (threshold stays 15 ms; smaller N ↑ variance). Concurrent 8-worker load in the report is **documented only** (full-sample p95 23.8 ms after in-process coalescing — still above 15 ms, not hard-asserted). |
 | S3 snapshot adapter (moto) | `pytest backend/persistence/tests/test_object_storage_s3.py backend/persistence/tests/test_snapshot_workers.py -q` | boto3 and moto from `backend/persistence/requirements.txt`. In-process moto. No cloud account. Included in the default suite. A green run is not a live bucket. |
 | Class A/B snapshot recovery on moto | `pytest backend/persistence/tests/test_snapshot_recovery_s3.py -q` | Postgres plus boto3 and moto. In-process moto, not `s3_live`. Constructs `S3ObjectStorage` directly; the default factory stays in-memory. Included in the default suite. A green run is not a live bucket or a cutover. |
-| S3 adapter against a real endpoint | `pytest -o addopts= -m s3_live backend/persistence/tests/test_object_storage_s3_live.py` | `DENT_S3_INTEGRATION=1` plus `DENT_S3_ENDPOINT_URL`, bucket, and keys. Fails if the endpoint is down or rejects conditional writes. Deselected by default; deselection is not live coverage. |
+| S3 adapter against a real endpoint | `pytest -o addopts= -m s3_live backend/persistence/tests/test_object_storage_s3_live.py` | `DENT_S3_INTEGRATION=1` plus `DENT_S3_ENDPOINT_URL`, bucket, and keys. Fails if the endpoint is down or rejects conditional writes. Deselected by default; deselection is not live coverage. Disposable MinIO steps are below. |
 | Class C process-kill recovery | `pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py` | Postgres. Marked `slow` and `class_c` (off the PR fast tier). Local process death and a fresh interpreter. Directory store plus a shared moto S3 server (not `s3_live`, not a live bucket). Not a launch-SLO result. |
 | Completed-tip recovery | `pytest -o addopts= -m "slow and completed_tip" backend/persistence/tests/test_snapshot_recovery.py::test_slow_drill_completed_tip_recovery` | `DENT_RUN_COMPLETED_TIP=1` and Postgres. Sets `stones.opening_life_spent` to L0−1500 (genesis density, `completed` false, seq 0), then two drill strikes through `stone_service` (ordinary k_eff 1000, then `terminal_disposal` k_eff 500) until `stones.completed`. Publish, clear cache, `recover_stone_state`, match `reconstruct_to_seq` including `completed=True` and fingerprints. Local green run: 14.5 s (test body 10.4 s). Not a 1_000_000-strike genesis carve. Marked `slow`, so default addopts deselect it. Without the env it skips, and the skip is not a pass. Weekly `backend-slow` sets the env and selects the test. That job has not been observed to run this commit. Not a cutover. |
 | Everything | `pytest backend -m "slow or not slow"` | still excludes `launch_slo` and `s3_live` unless you also select them |
@@ -22,6 +22,35 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Preview mesh generation | `pytest web-preview/tests -m slow` | numpy and scikit-image (skips if absent) |
 | Durable end-to-end (proxy to staging to Postgres, with restart) | `python web-preview/tools/durable_e2e.py` | local PostgreSQL; uses a throwaway stone id and removes it |
 | Cython `_fast_core` build + py↔Cython equivalence | `cd backend/physics && python setup.py build_ext --inplace`, then `PYTHONPATH=backend pytest backend/physics/tests/test_equivalence_py_vs_cython.py` | `build-essential`, `setuptools`, `Cython`. Params with `use_fast_core=True` skip (or fail when `DENT_REQUIRE_FAST_CORE=1`) if the extension is missing — they do not silently re-run pure Python. |
+
+### Opt-in `s3_live` with disposable MinIO
+
+Default object storage stays in-memory. These variables are for the live test process only. They do not switch the app factory and they do not authorise cutover. The bucket must already exist; the adapter does not create it. The MinIO release must honor `PutObject` `If-None-Match: *` and `DeleteObject` `If-Match`. If it does not, pytest fails, and that failure is the result.
+
+From `backend`, on a host where Docker can start a container:
+
+```powershell
+docker run -d --name dent-minio-s3-live --rm -p 9000:9000 `
+  -e MINIO_ROOT_USER=minio `
+  -e MINIO_ROOT_PASSWORD=minio-secret `
+  quay.io/minio/minio server /data
+
+docker run --rm --entrypoint sh quay.io/minio/mc -c `
+  "mc alias set local http://host.docker.internal:9000 minio minio-secret && mc mb --ignore-existing local/dent-snapshots"
+
+$env:DENT_S3_INTEGRATION = "1"
+$env:DENT_S3_ENDPOINT_URL = "http://127.0.0.1:9000"
+$env:DENT_S3_BUCKET = "dent-snapshots"
+$env:DENT_S3_ACCESS_KEY_ID = "minio"
+$env:DENT_S3_SECRET_ACCESS_KEY = "minio-secret"
+$env:DENT_S3_REGION = "us-east-1"
+$env:DENT_S3_ADDRESSING_STYLE = "path"
+pytest -o addopts= -m s3_live persistence/tests/test_object_storage_s3_live.py -q
+
+docker stop dent-minio-s3-live
+```
+
+`DENT_OBJECT_STORAGE` is not required for this module. The test builds `S3ObjectStorage` from `DENT_S3_*`. Stop the container when the run finishes. Use a bucket you can throw away.
 
 Markers (registered in `backend/pytest.ini`): `slow`, `postgres` (added automatically to any test that uses the
 database fixtures), `perf`, `pr_correctness` (small PR-gated slow subset), `launch_slo` (hard launch gate; excluded by default addopts), `s3_live` (real S3-compatible endpoint; excluded by default; selecting it without a working endpoint fails), `class_c` (OS process-kill recovery; also marked `slow`, so the default fast tier skips it; the weekly `backend-slow` job runs it with the other slow tests), `completed_tip` (late-life opening then two drill strikes to a completed tip; also marked `slow`; runs only with `DENT_RUN_COMPLETED_TIP=1`, which weekly `backend-slow` sets — skipping without the env is not a pass).
