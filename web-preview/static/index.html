@@ -1,0 +1,59 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dent — Physical Rock Preview</title>
+  <link rel="preload" href="/fonts/ibm-plex-sans-400-500-latin.woff2?v=1" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/cormorant-garamond-600-latin.woff2?v=1" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/css/preview.css?v=fonts1">
+</head>
+<body>
+  <div class="page">
+    <header class="brand-row">
+      <div class="brand">Dent</div>
+      <div class="badge">Physical Rock Preview</div>
+    </header>
+
+    <main class="stage">
+      <canvas id="viewer" aria-label="Physical rock 3D preview"></canvas>
+      <div class="overlay" id="loading">
+        <div class="status-card">Loading physical geometry…</div>
+      </div>
+      <div class="overlay" id="error" hidden>
+        <div class="status-card error" id="errorText">Failed to load rock.</div>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <div class="notice" id="notice">Connecting to staging…</div>
+      <div class="tool-row" id="toolRow" aria-label="Strike tools">
+        <button type="button" class="view-btn tool-btn active" data-tool="1">Chisel · 1</button>
+        <button type="button" class="view-btn tool-btn" data-tool="100">Hammer · 100</button>
+        <button type="button" class="view-btn tool-btn" data-tool="1000">Drill · 1000</button>
+        <button type="button" class="view-btn" id="resetBtn" hidden>Restore genesis</button>
+      </div>
+      <div class="view-row" id="viewRow" aria-label="Camera presets">
+        <button type="button" class="view-btn" data-view="three_quarter">Hero</button>
+        <button type="button" class="view-btn" data-view="front">Front</button>
+        <button type="button" class="view-btn" data-view="top">Top</button>
+        <button type="button" class="view-btn" data-view="bottom">Bottom</button>
+        <button type="button" class="view-btn" data-view="rear">Rear</button>
+      </div>
+      <div class="hint">Click the stone to strike · Drag to rotate · Scroll to zoom · Or tap <strong>Bottom</strong></div>
+      <div class="meta" id="meta">Life remaining: …</div>
+      <div class="meta" id="strikeStatus" aria-live="polite"></div>
+    </footer>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/vendor/three/three.module.min.js?v=0.170.0",
+      "three/addons/": "/vendor/three/addons/"
+    }
+  }
+  </script>
+  <script type="module" src="/js/viewer.js?v=dent23"></script>
+</body>
+</html>

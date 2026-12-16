@@ -1,0 +1,61 @@
+{
+  "direct_no_flip": {
+    "iou": 0.2348643364319281,
+    "intersection": 20541,
+    "union": 87459,
+    "ref_moments": {
+      "centroid_x": 0.48379965304610784,
+      "peak_x": 0.8622129436325678,
+      "base_width_frac": 0.13333333333333333,
+      "aspect_wh": 1.5,
+      "fill": 0.30425130208333334
+    },
+    "model_moments": {
+      "centroid_x": 0.5212094854470625,
+      "peak_x": 0.14822546972860126,
+      "base_width_frac": 0.17916666666666667,
+      "aspect_wh": 1.5,
+      "fill": 0.39887369791666666
+    },
+    "deltas": {
+      "centroid_x": 0.037409832400954635,
+      "peak_x": -0.7139874739039666,
+      "base_width_frac": 0.04583333333333334,
+      "aspect_wh": 0.0,
+      "fill": 0.09462239583333332
+    },
+    "baseline_v2_iou": 0.3084,
+    "improvement": -0.0735356635680719
+  },
+  "orient_search_diag": {
+    "best_blind": "lr",
+    "best_blind_iou": 0.7310743881132892,
+    "lr_iou": 0.7310743881132892,
+    "lr_peak": 0.8517745302713987,
+    "deltas_lr": {
+      "centroid_x": -0.005009138493170362,
+      "peak_x": -0.01043841336116913,
+      "base_width_frac": 0.04583333333333334,
+      "aspect_wh": 0.0,
+      "fill": 0.09462239583333332
+    },
+    "ref_moments": {
+      "centroid_x": 0.48379965304610784,
+      "peak_x": 0.8622129436325678,
+      "base_width_frac": 0.13333333333333333,
+      "aspect_wh": 1.5,
+      "fill": 0.30425130208333334
+    },
+    "model_moments_lr": {
+      "centroid_x": 0.4787905145529375,
+      "peak_x": 0.8517745302713987,
+      "base_width_frac": 0.17916666666666667,
+      "aspect_wh": 1.5,
+      "fill": 0.39887369791666666
+    }
+  },
+  "reported_iou": 0.7310743881132892,
+  "reported_peak": 0.8517745302713987,
+  "orientation_used_for_report": "lr",
+  "note": "Front renders from CAM_Front_Ortho on identity mesh (no object Rx90). Reported score uses lr because CAM Rz=180 mirrors X; reference image not flipped."
+}

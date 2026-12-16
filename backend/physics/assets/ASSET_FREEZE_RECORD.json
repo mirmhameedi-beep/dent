@@ -1,0 +1,53 @@
+{
+  "event": "canonical_asset_freeze",
+  "frozen_at": "2026-12-12",
+  "approved_by": "founder",
+  "asset_path": "backend/physics/assets/dent_stone_v1.bin",
+  "physical_fingerprint_sha256": "0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13",
+  "binary_file_sha256": "5a6d084d606176ca3bd1ba8a036785178e773f1923ad6542122786f167511465",
+  "verified_metrics": {
+    "resolution": "72^3",
+    "L": 72,
+    "dfix": 65536,
+    "occupied_cells": 81431,
+    "iso_visible_cells": 74222,
+    "sub_iso_shell_cells": 7209,
+    "initial_mass_dfix": 1088192643072,
+    "lifetime_L0": 1000000000,
+    "base_allowance_q_base": 1088,
+    "remainder_dfix": 192643072,
+    "c_iso_bodies": 1,
+    "c_nz_bodies": 1
+  },
+  "decisions": {
+    "tripo_visual": "approved_rock2_used_unedited",
+    "physics_bake_shape": "approved",
+    "underside": "accepted_rounded_resting_face_rock2",
+    "strike_economy": "accepted_absolute_material_per_strike_higher_than_v2",
+    "L0": 1000000000,
+    "production_cutover": "not_authorised",
+    "main_merge": "not_authorised"
+  },
+  "supersedes": {
+    "asset": "assets/archive/dent_stone_v1_tripo_v2_superseded.bin",
+    "fingerprint": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
+    "binary_file_sha256": "43dd631cfb580e5d323ea8d3cc18aa97a923ad08313c813541e624af84e5a5fc",
+    "earlier": {
+      "asset": "assets/archive/dent_stone_v1_stage1_provisional.bin",
+      "fingerprint": "aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20"
+    }
+  },
+  "display_only_not_frozen": [
+    "192^3 colour volume and detail map (web-preview/static/mesh)",
+    "look settings (ccon, csat, ulift, damp, dbump, dscale)"
+  ],
+  "test_policy": {
+    "asset_accounting_raycast_tier_b": "run against frozen rock 2 bake",
+    "tier_a_topology_needle": "retained on archived Stage 1 provisional (needle tip)"
+  },
+  "follow_ups": [
+    "colour for freshly exposed (carved) surfaces in the viewer",
+    "Tier A on frozen rock 2 is implemented as opt-in (DENT_RUN_SLOW_TIER_A=1, ~2.5 min); persistence topology-retry test uses an injected reject",
+    "Stage 2 / API / production cutover (separate authorisation)"
+  ]
+}

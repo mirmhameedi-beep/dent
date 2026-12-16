@@ -1,3 +1,7 @@
 fastapi==0.115.6
 uvicorn==0.34.0
 pydantic==2.10.4
+# Density packing and the strike delta log (staging_delta.py); the API degrades to full density without it
+numpy>=1.26,<3
+# Durable staging (optional): pip install -r persistence/requirements.txt
+# Test client: pip install httpx

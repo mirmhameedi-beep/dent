@@ -1,0 +1,80 @@
+{
+  "asset_status": "PROVISIONAL_TRIPO_V2_BAKE_NOT_FROZEN",
+  "asset_approval_boundary": "Provisional Tripo->72^3 bake for founder visual comparison only. Does NOT replace dent_stone_v1.bin and is NOT a canonical freeze.",
+  "format_version": 1,
+  "binary_filename": "dent_stone_tripo_v2_bake.bin",
+  "binary_size_bytes": 1116218,
+  "binary_file_sha256": "cba616ace20219ab5757e958282f591a753269a30eb2db94b24062d26974d84c",
+  "payload_sha256": "c0232c76eef2c6b938cd33645902a8f03d80f43bad4f23cd0de30d3aa4564a97",
+  "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
+  "provenance": {
+    "candidate_name": "tripo_studio_h35_v2_bake_72",
+    "source_artifact": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\candidates\\tripo\\raw_v2\\tripo_studio_h35_pbr_meshopt_v2.glb",
+    "hardness_seed": 7,
+    "hardness_q8_min": 193,
+    "hardness_q8_max": 437,
+    "replaces_dent_stone_v1": false
+  },
+  "verified_metrics": {
+    "resolution": "72^3",
+    "L": 72,
+    "dfix": 65536,
+    "occupied_cells": 46023,
+    "iso_visible_cells": 40676,
+    "sub_iso_shell_cells": 5347,
+    "initial_mass_dfix": 598041952256,
+    "lifetime_L0": 1000000000,
+    "base_allowance_q_base": 598,
+    "remainder_dfix": 41952256,
+    "c_iso_bodies": 1,
+    "c_nz_bodies": 1
+  },
+  "pack_summary": {
+    "format_version": 1,
+    "L": 72,
+    "dfix": 65536,
+    "L0": 1000000000,
+    "M0_dfix": 598041952256,
+    "q_base_dfix": 598,
+    "remainder_dfix": 41952256,
+    "occupied_count": 46023,
+    "iso_count": 40676,
+    "sub_iso_count": 5347,
+    "physical_fingerprint_sha256": "9efc8783d8367bf3fe08ab120333062e51fbebd705aa946523a5edbd8d54a21c",
+    "payload_sha256": "c0232c76eef2c6b938cd33645902a8f03d80f43bad4f23cd0de30d3aa4564a97",
+    "binary_file_sha256": "cba616ace20219ab5757e958282f591a753269a30eb2db94b24062d26974d84c",
+    "binary_size_bytes": 1116218
+  },
+  "bake_metrics": {
+    "source_glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\image_to_3d_pilot\\candidates\\tripo\\raw_v2\\tripo_studio_h35_pbr_meshopt_v2.glb",
+    "grid_L": 72,
+    "origin": -1.05,
+    "span": 2.1,
+    "cell_size": 0.029166666666666667,
+    "aa_band_voxels": 0.9,
+    "axis_map": "blender_(x,y,z)_z_up -> physics_(x,z,y)_y_up",
+    "remesh_voxel_size": 0.013125000000000001,
+    "occupied_cells": 46023,
+    "iso_visible_cells": 40676,
+    "sub_iso_shell_cells": 5347,
+    "occupied_bbox_ijk": [
+      8,
+      63,
+      4,
+      41,
+      5,
+      67
+    ],
+    "padding_cells_fit_margin": 5.0,
+    "padding_cells_min_required": 4.0,
+    "padding_ok": true,
+    "prune": {
+      "iso_components_before_prune": 1,
+      "pruned_island_components": 0,
+      "pruned_island_cells": 0,
+      "main_iso_cells": 40676
+    },
+    "elapsed_sec": 87.86,
+    "note": "Provisional Tripo->72^3 bake only. Does not freeze canonical asset. Raw Tripo GLB untouched. Sub-voxel Tripo detail intentionally lost at 72^3."
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "status": "planning_complete_awaiting_founder_approval",
+  "geometry_created": false,
+  "glb_created": false,
+  "files": [
+    "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v2_5_review\\reference_formation_map.png",
+    "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v2_5_review\\reference_landmarks.json",
+    "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v2_5_review\\formation_relationships.png",
+    "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v2_5_review\\V25_MODELLING_BLUEPRINT.md"
+  ],
+  "formation_ids": [
+    "F1_dominant_rear_right_peak",
+    "F2_central_foreground_slab",
+    "F3_secondary_left",
+    "F4_central_upper",
+    "F5_right_lower",
+    "F6_broad_base"
+  ],
+  "crevice_ids": [
+    "C1_left_to_center",
+    "C2_fore_to_peak",
+    "C3_mid_ridge_notch",
+    "C4_peak_outer_break",
+    "C5_fore_lower_break"
+  ],
+  "main_apex_uv": [
+    0.69,
+    0.021
+  ],
+  "main_apex_bbox_uv": [
+    0.862165206508135,
+    0.0
+  ],
+  "preserved_mtime_ok": true
+}

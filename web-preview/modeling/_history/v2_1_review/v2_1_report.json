@@ -1,0 +1,87 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "previous_v2_iou": 0.3084,
+  "geometry_intent_iou_build_mask": 0.9535510691280278,
+  "render_silhouette_iou": 0.8205442643054228,
+  "render_silhouette": {
+    "iou": 0.8205442643054228,
+    "intersection": 45500,
+    "union": 55451,
+    "ref_moments": {
+      "centroid_x": 0.48379965304610784,
+      "peak_x": 0.8622129436325678,
+      "base_width_frac": 0.13333333333333333,
+      "aspect_wh": 1.5,
+      "fill": 0.30425130208333334
+    },
+    "model_moments": {
+      "centroid_x": 0.46896600293980595,
+      "peak_x": 0.8632567849686847,
+      "base_width_frac": 0.13125,
+      "aspect_wh": 1.5047021943573669,
+      "fill": 0.3529817708333333
+    },
+    "deltas": {
+      "centroid_x": -0.014833650106301888,
+      "peak_x": 0.0010438413361169019,
+      "base_width_frac": -0.002083333333333326,
+      "aspect_wh": 0.004702194357366851,
+      "fill": 0.04873046874999998
+    },
+    "baseline_v2_iou": 0.3084,
+    "improvement": 0.5121442643054228
+  },
+  "build_mask_metrics": {
+    "iou": 0.9535510691280278,
+    "intersection": 46334,
+    "union": 48591,
+    "model_moments": {
+      "centroid_x": 0.48423516268953415,
+      "peak_x": 0.8538622129436325,
+      "base_width_frac": 0.1375,
+      "fill": 0.31375,
+      "aspect_wh": 1.5
+    },
+    "ref_moments": {
+      "centroid_x": 0.48379965304610784,
+      "peak_x": 0.8622129436325678,
+      "base_width_frac": 0.13333333333333333,
+      "fill": 0.30425130208333334,
+      "aspect_wh": 1.5
+    },
+    "deltas": {
+      "centroid_x": 0.0004355096434263128,
+      "peak_x": -0.008350730688935326,
+      "base_width_frac": 0.00416666666666668,
+      "fill": 0.009498697916666632,
+      "aspect_wh": 0.0
+    },
+    "baseline_v2_iou": 0.3084,
+    "note": "IoU of occupancy grid used to build mesh vs photo silhouette (geometry intent)"
+  },
+  "mesh": {
+    "verts": 38948,
+    "faces": 30662,
+    "nonmanifold_edges": 34203
+  },
+  "blend": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\Dent_Rock_V2_1_Development.blend",
+  "glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\exports\\Dent_Rock_V2_1_Visual.glb",
+  "glb_bytes": 3579888,
+  "v2_preserved": true,
+  "method": "silhouette occupancy columns (XZ locked to photo mask); depth-only interlocking formations; no voxel remesh; true-front render via object Rx(90) into default ortho",
+  "remaining_deviations": [
+    "Voxel stair-step outline vs photo micro-teeth (grid quantization ~160px)",
+    "Internal interlocking crevices still shallower than photo",
+    "Sides/rear authored geological character \u2014 not recovered from the single front photo",
+    "Mesh still has many non-manifold edges from occupancy construction (needs sculpt/weld cleanup)",
+    "Clay/voxel look not yet organic \u2014 further sculpt refinement recommended after founder silhouette approval"
+  ],
+  "physics": "untouched",
+  "new_render_silhouette_iou": 0.8205442643054228,
+  "improvement_vs_v2": 0.5121442643054228,
+  "dominant_peak": {
+    "ref": 0.8622129436325678,
+    "model": 0.8632567849686847,
+    "delta": 0.0010438413361169019
+  }
+}

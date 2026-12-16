@@ -1,0 +1,31 @@
+---
+description: Never take shortcuts that undermine code integrity, product quality, UX, or trust
+alwaysApply: true
+---
+
+# No integrity shortcuts
+
+Dent is enterprise-grade. Trust and credibility in everything we build — code, CI, product behavior, and user experience — are non-negotiable.
+
+## Never do this
+
+- Skip, weaken, or bypass tests, CI jobs, gates, or reviews to “get green” or move faster
+- Hide, mute, or redefine failures (e.g. skip a required job, `continue-on-error` on real gates, relax p95 targets, stub out coverage) instead of fixing the cause
+- Ship degraded physics, visuals, durability, security, or UX and call it done
+- Prefer convenience over correctness when the tradeoff hurts product integrity or user trust
+
+## Always do this
+
+- If a check fails or a runner/tool is flaky: **fix the underlying problem** (retry with a working runner, repair the test, fix the product) — do not delete or skip the check
+- If a past shortcut already landed: **rectify it** in the same effort when discovered (restore the gate, re-run honestly, fix the product debt)
+- Report unmet gates honestly; document conditionality — never present a skip as a pass
+- When unsure, choose the path that preserves long-term trust over short-term speed
+
+## Concrete example (do not repeat)
+
+- **Wrong:** Skip the macOS `app` CI job on PRs because runners were scarce, so the workflow looked green.
+- **Right:** Keep the job required; switch to an available runner (`macos-latest` if needed), re-run, and only claim green when `app` actually passed.
+
+## Decision test
+
+Before any workaround, ask: *Would this undermine trust in our code, our app, or our users’ experience if someone looked closely?* If yes — do not do it.

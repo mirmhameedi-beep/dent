@@ -1,0 +1,54 @@
+{
+  "ok": true,
+  "checks": {
+    "surface_non_empty": true,
+    "iso_count_matches_asset": true,
+    "density_c_iso": 1,
+    "density_c_iso_ok": true,
+    "mesh_components": 1,
+    "mesh_single_component": true,
+    "bounds_within_iso_aabb": true,
+    "bounds_span_plausible": true,
+    "no_detached_decorative_geometry": true
+  },
+  "source_iso_bounds": {
+    "iso_count": 40676,
+    "index_min": [
+      9,
+      5,
+      5
+    ],
+    "index_max": [
+      62,
+      40,
+      66
+    ],
+    "world_min": [
+      -0.7875022888183594,
+      -0.9041692945692275,
+      -0.9041692945692275
+    ],
+    "world_max": [
+      0.7875022888183594,
+      0.14583375718858504,
+      0.9041692945692275
+    ],
+    "occupied_volume_cells": 40676,
+    "occupied_volume_world": 1.0092585106328367
+  },
+  "mesh_bounds_min": [
+    -0.7966013550758362,
+    -0.9030809998512268,
+    -0.8957263231277466
+  ],
+  "mesh_bounds_max": [
+    0.7898049354553223,
+    0.14847266674041748,
+    0.900295615196228
+  ],
+  "triangle_count": 21719,
+  "vertex_count": 65157,
+  "method": "option_a_marching_cubes_iso120",
+  "method_note": "Option A Marching Cubes isosurface at density ISO=120 on the provisional canonical 72^3 density field (same field as the approved visual decision). No density mutation; charcoal/copper colors are visual-only.",
+  "display_method": "option_a_volume_raymarch_iso120"
+}

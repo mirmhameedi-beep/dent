@@ -1,0 +1,57 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "diagnosis_doc": "v2_2_review/V21_DIAGNOSIS.md",
+  "v21_root_cause": {
+    "method": "silhouette occupancy-column / 2.5D extrusion",
+    "evidence": {
+      "nonmanifold_edges": 34203,
+      "edges_with_1_face": 34172,
+      "wall_like_streak_faces": 2209,
+      "depth_span_y": 1.77
+    },
+    "why_front_iou_improved_but_3d_wrong": "Front IoU only scores the XZ footprint. Occupancy columns match that mask while side/3Q views expose long Y-axis wall faces that never exist in the photograph."
+  },
+  "v22_approach": {
+    "method": "overlapping metaball geological masses → mesh convert → voxel remesh (closed volume) → normal-space fracture displace → soft XZ silhouette constrain",
+    "rejected": [
+      "silhouette polygon extrude",
+      "occupancy columns through depth",
+      "shader/smoothing pass on V2.1"
+    ],
+    "blender_5_3_hardware": "Supported. Metaballs + remesh + Eevee clay run on installed Blender 5.3 / Iris Xe at moderate resolution."
+  },
+  "v22_mesh_validation": {
+    "verts": 11512,
+    "faces": 11575,
+    "nonmanifold_edges": 173,
+    "zero_area_faces": 0,
+    "wall_like_streak_faces": 0,
+    "parts_kept": 1,
+    "note": "Streak-wall heuristic eliminated vs V2.1 (2209→0). Topology largely manifold (most edges have 2 faces)."
+  },
+  "silhouette": {
+    "v2_iou": 0.3084,
+    "v21_iou": 0.8205,
+    "v22_iou": 0.4989,
+    "v22_peak_x_model": 0.501,
+    "v22_peak_x_ref": 0.862,
+    "honest_note": "Front IoU dropped vs V2.1 because volume was prioritized over mask-locked extrusion. Peak placement still wrong. High front score alone is not acceptance."
+  },
+  "remaining_failures": [
+    "Metaball masses still read as rounded blobs, not angular interlocking fractured rock",
+    "Front silhouette and dominant peak not yet photograph-faithful (IoU ~0.50)",
+    "Soft silhouette constrain can leave ragged base/edge artifacts",
+    "Sides/rear remain authored, not recovered from the single photo",
+    "Further controlled sculpt of major formations required — not a material pass"
+  ],
+  "artifacts": {
+    "blend": "web-preview/modeling/Dent_Rock_V2_2_Development.blend",
+    "glb": "web-preview/modeling/exports/Dent_Rock_V2_2_Visual.glb",
+    "review_dir": "web-preview/modeling/v2_2_review/",
+    "v2_preserved": true,
+    "v21_preserved": true
+  },
+  "materials": "neutral clay only",
+  "physics": "untouched",
+  "git": "no commit / push / merge / deploy"
+}

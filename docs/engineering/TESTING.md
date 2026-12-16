@@ -1,0 +1,60 @@
+# Running the tests
+
+Two pytest roots, each with its own `pytest.ini` (default = fast tier).
+
+| What | Command | Needs |
+| --- | --- | --- |
+| Backend fast tier (physics, persistence, staging API, legacy MVP) | `pytest backend` | `pip install -r backend/requirements.txt -r backend/persistence/requirements.txt httpx pytest` and a PostgreSQL at `DENT_STAGE21_DSN` (default `postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21`). Postgres tests skip themselves if it is unreachable. |
+| Same, without a database | `pytest backend -m "not postgres"` | no PostgreSQL |
+| Slow tier | `pytest backend -m slow` | long golden replays (about 55 s each), concurrency races, opt-in Tier A |
+| PR correctness subset | `pytest backend -m pr_correctness` | post-commit race + golden mid-snapshot (~1–2 min). Still marked `slow`, so excluded by default addopts. |
+| Tier A on the frozen rock | `DENT_RUN_SLOW_TIER_A=1 pytest backend -m slow` | about 2.5 min |
+| Capture benchmark, full gate sample | `DENT_PERF_SAMPLES=200 DENT_PERF_WARMUP=10 pytest backend -m perf -s` | about 5.5 min. The default run uses 20 samples as a smoke check. |
+| Soft committed-strike perf measurement (does **not** assert SLO) | `pytest backend -m "perf and slow" -s persistence/tests/test_snapshot_perf.py` (override addopts) or `pytest -o addopts= -m perf -s backend/persistence/tests/test_snapshot_perf.py` | Postgres; writes `research/gate_228_perf_report.json`. Green ≠ launch SLO met. |
+| Launch SLO hard assert (chisel/hammer/drill p95 &lt; 15 ms) | `pytest -o addopts= -m launch_slo -s backend/persistence/tests/test_launch_slo_qualification.py` | Postgres. Required CI gate; passes after hammer/drill remediation. Optional reduced N via `DENT_LAUNCH_SLO_N_CHISEL` / `_HAMMER` / `_DRILL` (threshold stays 15 ms; smaller N ↑ variance). Concurrent 8-worker load in the report is **documented only** (full-sample p95 23.8 ms after in-process coalescing — still above 15 ms, not hard-asserted). |
+| S3 snapshot adapter (moto) | `pytest backend/persistence/tests/test_object_storage_s3.py backend/persistence/tests/test_snapshot_workers.py -q` | boto3 and moto from `backend/persistence/requirements.txt`. In-process moto. No cloud account. Included in the default suite. A green run is not a live bucket. |
+| Class A/B snapshot recovery on moto | `pytest backend/persistence/tests/test_snapshot_recovery_s3.py -q` | Postgres plus boto3 and moto. In-process moto, not `s3_live`. Constructs `S3ObjectStorage` directly; the default factory stays in-memory. Included in the default suite. A green run is not a live bucket or a cutover. |
+| S3 adapter against a real endpoint | `pytest -o addopts= -m s3_live backend/persistence/tests/test_object_storage_s3_live.py` | `DENT_S3_INTEGRATION=1` plus `DENT_S3_ENDPOINT_URL`, bucket, and keys. Fails if the endpoint is down or rejects conditional writes. Deselected by default; deselection is not live coverage. |
+| Class C process-kill recovery | `pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py` | Postgres. Marked `slow` and `class_c` (off the PR fast tier). Local process death and a fresh interpreter. Directory store plus a shared moto S3 server (not `s3_live`, not a live bucket). Not a launch-SLO result. |
+| Completed-tip recovery | `pytest -o addopts= -m "slow and completed_tip" backend/persistence/tests/test_snapshot_recovery.py::test_slow_drill_completed_tip_recovery` | `DENT_RUN_COMPLETED_TIP=1` and Postgres. Sets `stones.opening_life_spent` to L0−1500 (genesis density, `completed` false, seq 0), then two drill strikes through `stone_service` (ordinary k_eff 1000, then `terminal_disposal` k_eff 500) until `stones.completed`. Publish, clear cache, `recover_stone_state`, match `reconstruct_to_seq` including `completed=True` and fingerprints. Local green run: 14.5 s (test body 10.4 s). Not a 1_000_000-strike genesis carve. Marked `slow`, so default addopts deselect it. Without the env it skips, and the skip is not a pass. Weekly `backend-slow` sets the env and selects the test. That job has not been observed to run this commit. Not a cutover. |
+| Everything | `pytest backend -m "slow or not slow"` | still excludes `launch_slo` and `s3_live` unless you also select them |
+| Preview proxy | `pytest web-preview/tests` | `pip install -r web-preview/requirements.txt httpx pytest` |
+| Preview mesh generation | `pytest web-preview/tests -m slow` | numpy and scikit-image (skips if absent) |
+| Durable end-to-end (proxy to staging to Postgres, with restart) | `python web-preview/tools/durable_e2e.py` | local PostgreSQL; uses a throwaway stone id and removes it |
+| Cython `_fast_core` build + py↔Cython equivalence | `cd backend/physics && python setup.py build_ext --inplace`, then `PYTHONPATH=backend pytest backend/physics/tests/test_equivalence_py_vs_cython.py` | `build-essential`, `setuptools`, `Cython`. Params with `use_fast_core=True` skip (or fail when `DENT_REQUIRE_FAST_CORE=1`) if the extension is missing — they do not silently re-run pure Python. |
+
+Markers (registered in `backend/pytest.ini`): `slow`, `postgres` (added automatically to any test that uses the
+database fixtures), `perf`, `pr_correctness` (small PR-gated slow subset), `launch_slo` (hard launch gate; excluded by default addopts), `s3_live` (real S3-compatible endpoint; excluded by default; selecting it without a working endpoint fails), `class_c` (OS process-kill recovery; also marked `slow`, so the default fast tier skips it; the weekly `backend-slow` job runs it with the other slow tests), `completed_tip` (late-life opening then two drill strikes to a completed tip; also marked `slow`; runs only with `DENT_RUN_COMPLETED_TIP=1`, which weekly `backend-slow` sets — skipping without the env is not a pass).
+
+## Fast core fail-closed
+
+- **Container / deploy image:** build asserts `HAS_FAST_CORE` when `FAST_CORE=1`, and sets `DENT_REQUIRE_FAST_CORE` from that build arg so staging refuses to boot if the `.so` did not load.
+- **Staging API:** when `DENT_REQUIRE_FAST_CORE=1` (CI `physics-fast-core`, container), boot raises if Cython is missing. Omit the env var locally to keep pure-Python staging workable.
+- **Physics tests:** an autouse gate on `use_fast_core=True` params skips without Cython, or fails under `DENT_REQUIRE_FAST_CORE=1`.
+
+Archived Stage 1 rock: tests that deliberately run on the old needle-tip rock (topology campaign, golden DENTSNP1
+vectors, terminal/replay) use the shared `archived_provisional_asset` fixture in `backend/physics/tests/conftest.py`.
+Everything else runs on the frozen canonical `dent_stone_v1.bin`.
+
+## CI (`.github/workflows/ci.yml`)
+
+Pull requests and pushes to `main` (not the weekly schedule) run:
+
+| Job | What |
+| --- | --- |
+| `backend` | Fast tier against a PostgreSQL service |
+| `physics-fast-core` | Compile `_fast_core`, assert `HAS_FAST_CORE`, run equivalence tests (`DENT_REQUIRE_FAST_CORE=1`) |
+| `backend-pr-correctness` | post-commit race + golden mid-snapshot`[False]` (marker `pr_correctness`; Cython `[True]` stays with `physics-fast-core` / local builds) |
+| `durable-e2e` | `web-preview/tools/durable_e2e.py` against disposable Postgres (starts proxy + staging) |
+| `launch-slo` | Hard assert: e2e committed-strike **p95 &lt; 15 ms** for chisel k=1, hammer k=100, drill k=1000 (required; passes after remediation). No `continue-on-error`. No chisel-only waiver. PR/push use reduced N (same threshold); schedule/`workflow_dispatch` use full N. Concurrent 8-worker same-stone load is in the report only (full-sample p95 23.8 ms after in-process coalescing — unmet, not hard-asserted). Does **not** authorise production cutover. |
+| `web-preview` / `web` / `app` / `container` | preview proxy, node web, iOS, deploy image smoke |
+
+Weekly schedule and `workflow_dispatch` run `backend-slow` (`-m "(slow or perf)"` with `DENT_RUN_SLOW_TIER_A=1`, `DENT_RUN_COMPLETED_TIP=1`, and 200-sample perf). Full Tier A / heavy perf stay off the PR path. `completed_tip` is the late-life drill (local run 14.5 s), not a 1_000_000-strike carve. The env is what makes that test run; without it the test skips, and the skip is not a pass. This commit does not claim the weekly job has already run the redesigned test.
+
+### Launch SLO integrity (do not soften)
+
+- **Product invariant** (Stage 2.2 architecture): One shared rock ⇒ one tip authority; in-process commit coalescing reduces queue wait under that invariant and does not promise N× single-strike latency.
+- Soft measurement (`test_snapshot_perf.py`, marker `perf`/`slow`) is not launch qualification. Its report field is `chisel_k1_local_p95_met` — **not** the hard gate.
+- Hard qualification is only `test_launch_slo_qualification.py` / CI job **`launch-slo`** (chisel k=1, hammer k=100, drill k=1000, each p95 &lt; 15 ms). A red `launch-slo` blocks merge until per-tool thresholds are met.
+- Concurrent same-stone contention is **documented only** in qualification output; it is **not** hard-asserted, **not** in progress as a CI gate, and remains **unmet** (full-sample 8-worker p95 23.8 ms after in-process coalescing). Concurrent p95 &lt; 15 ms is **parked** as documented residual until a separately founder-authorised architecture change. Do not claim concurrent SLO met or production cutover authorised.
+- Do not weaken `synchronous_commit`, TX durability, idempotency, or accounting to chase latency (including the parked concurrent residual).

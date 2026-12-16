@@ -1,0 +1,63 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "method": "V2.2 volumetric base preserved → densify → formation-guided angular sculpt (peak/center/left/base fracture planes + photo crevice carve) → silhouette constrain → peak refine → voxel remesh manifold cleanup",
+  "formations_attempted": [
+    "Dominant rear-right leaning peak (target peak_x≈0.86)",
+    "Central interlocking angular masses via fracture planes",
+    "Left secondary formations",
+    "Broad irregular lower base",
+    "Photo-luminance crevices carved into volume"
+  ],
+  "silhouette": {
+    "v2_iou": 0.3084,
+    "v21_iou": 0.8205,
+    "v22_iou": 0.4989,
+    "v23_iou": 0.6317,
+    "intersection": 42890,
+    "union": 67897,
+    "peak_x_ref": 0.8622,
+    "peak_x_model": 0.7422,
+    "peak_delta": -0.1200,
+    "base_width_frac_ref": 0.1333,
+    "base_width_frac_model": 0.1208
+  },
+  "mesh": {
+    "verts": 24758,
+    "faces": null,
+    "nonmanifold_edges": 0,
+    "zero_area_faces": 0,
+    "wall_like_streak_faces": 0,
+    "connected_components": 1,
+    "note": "Non-manifold resolved to 0 via remesh cleanup; no extrusion-wall heuristic hits"
+  },
+  "remaining_differences": [
+    "Dominant peak still short of photo position (0.74 vs 0.86) and not yet tall/leaning enough",
+    "Large faces still read too soft/rounded vs photograph's sharp interlocking fractures",
+    "Front IoU 0.63 recovers from V2.2 (0.50) but remains below V2.1 silhouette lock (0.82)",
+    "Fine geological edge teeth and deep photo crevices not fully matched",
+    "Sides/rear remain authored geological character from single front photo"
+  ],
+  "review_dir": "web-preview/modeling/v2_3_review/",
+  "files": {
+    "blend": "web-preview/modeling/Dent_Rock_V2_3_Development.blend",
+    "glb": "web-preview/modeling/exports/Dent_Rock_V2_3_Visual.glb",
+    "renders": [
+      "front_clay.png",
+      "rear_clay.png",
+      "left_clay.png",
+      "right_clay.png",
+      "three_quarter_a_clay.png",
+      "three_quarter_b_clay.png",
+      "top_clay.png",
+      "bottom_clay.png",
+      "turntable_00.png … turntable_11.png",
+      "silhouette_overlay.png",
+      "contour_difference.png",
+      "side_by_side_front.png"
+    ]
+  },
+  "preserved": ["V2", "V2.1", "V2.2"],
+  "materials": "neutral clay only — no mineral pass",
+  "physics": "untouched",
+  "git": "no commit / push / merge / deploy"
+}

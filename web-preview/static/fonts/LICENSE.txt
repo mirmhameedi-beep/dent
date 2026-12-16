@@ -1,0 +1,7 @@
+Fonts bundled here are served unchanged from Google Fonts (Latin subset, woff2):
+
+  cormorant-garamond-600-latin.woff2   Cormorant Garamond 600   (c) The Cormorant Project Authors
+  ibm-plex-sans-400-500-latin.woff2    IBM Plex Sans 400-500    (c) IBM Corp.
+
+Both are licensed under the SIL Open Font License 1.1, which permits bundling and redistribution:
+https://openfontlicense.org/ . Reserved font names: "Cormorant" and "Plex".

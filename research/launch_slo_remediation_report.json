@@ -1,0 +1,122 @@
+{
+  "launch_p95_target_ms": 15.0,
+  "threshold_changed": false,
+  "waiver": "none — no chisel-only waiver",
+  "durability": "unchanged synchronous_commit. A lone strike still takes FOR UPDATE through one synchronous commit. Strikes for one stone already waiting in-process share that commit: N events, N idempotency rows, one tip update, one event-chain digest chain. A missed version fence rolls the batch back.",
+  "production_cutover": "not started",
+  "baseline_source": "dent-stage1-physics-core/research/gate_228_perf_report.json",
+  "baseline": {
+    "chisel_k1_p95_ms": 9.225,
+    "chisel_n": 1000,
+    "hammer_k100_p95_ms": 79.825,
+    "hammer_n": 500,
+    "drill_k1000_p95_ms": 128.896,
+    "drill_n": 300,
+    "concurrent_8workers_p95_ms": 632.452,
+    "concurrent_n": 200,
+    "primary_cost": "hammer/drill e2e was dominated by a Python occupancy re-walk (~4ms), per-cell delta packing (~3ms), and three write round trips plus commit"
+  },
+  "previous_remediation": {
+    "concurrent_8workers": {
+      "n": 80,
+      "p50_ms": 55.067,
+      "p95_ms": 132.802,
+      "met": false,
+      "note": "Prior pass on this branch. Same-stone strikes still serialized on one stones row. A cold pool (min_size=2, max_size=16) was also queueing checkouts: psycopg grows one connection at a time, and a later profile on that shape showed getconn p50 ~22ms stacked on FOR UPDATE wait."
+    },
+    "single_tool_p95_ms": {
+      "chisel_k1": 7.057,
+      "chisel_n": 200,
+      "hammer_k100": 11.836,
+      "hammer_n": 500,
+      "drill_k1000": 11.418,
+      "drill_n": 300
+    }
+  },
+  "before_coalescing": {
+    "commit": "f443b19",
+    "chisel_k1": {"n": 1000, "p50_ms": 3.670, "p95_ms": 6.155, "met": true},
+    "hammer_k100": {"n": 500, "p50_ms": 6.678, "p95_ms": 9.223, "met": true},
+    "drill_k1000": {"n": 300, "p50_ms": 6.733, "p95_ms": 8.909, "met": true},
+    "concurrent_8workers": {
+      "n": 200,
+      "p50_ms": 34.676,
+      "p95_ms": 38.147,
+      "p99_ms": 38.647,
+      "max_ms": 39.519,
+      "met": false,
+      "note": "One synchronous commit per strike. row_lock p50 30.9 ms was queue time on SELECT … FOR UPDATE."
+    }
+  },
+  "after": {
+    "environment": "Windows-11-10.0.26300, Python 3.12.10, PostgreSQL 17.11, local 127.0.0.1, cython_available true, cpu_count 8",
+    "harness": "persistence/tests/test_launch_slo_qualification.py",
+    "evidence": "research/launch_slo_qualification_report.json",
+    "qualification_test": "passed (failures=[])",
+    "sample": "full counts, not the reduced PR sample",
+    "chisel_k1": {"n": 1000, "p50_ms": 5.567, "p95_ms": 7.359, "met": true},
+    "hammer_k100": {"n": 500, "p50_ms": 9.027, "p95_ms": 11.746, "met": true},
+    "drill_k1000": {"n": 300, "p50_ms": 8.479, "p95_ms": 10.881, "met": true},
+    "concurrent_8workers": {
+      "n": 200,
+      "workers": 8,
+      "pool_min_size": 8,
+      "pool_max_size": 8,
+      "p50_ms": 18.657,
+      "p95_ms": 23.834,
+      "p99_ms": 32.262,
+      "max_ms": 33.641,
+      "min_ms": 12.920,
+      "met": false,
+      "hard_assert": false,
+      "reconstructions": 0,
+      "batches": 26,
+      "multi_batches": 26,
+      "batch_size_p50": 8,
+      "batch_size_max": 8,
+      "note": "15 ms not met. Every sample was in a multi-strike batch (size p50 8), one synchronous commit per batch, warm pool. synchronous_commit stayed on."
+    }
+  },
+  "concurrent_profile_ms": {
+    "source": "same harness run, chisel strikes, 8 workers, n=200, after coalescing",
+    "critical_section_p50_ms": 17.566,
+    "critical_section_p95_ms": 21.620,
+    "phases_p50_ms": {
+      "pool_acquire": 0.033,
+      "row_lock": 2.700,
+      "idempotency_lookup": 1.199,
+      "physics_evaluate_per_strike": 0.293,
+      "pre_write_cpu_per_strike": 0.103,
+      "sql_writes": 6.344,
+      "commit": 0.686,
+      "coalesce_wait": 1.863,
+      "memory_apply_outside_lock": 0.112
+    },
+    "phases_p95_ms": {
+      "sql_writes": 9.961,
+      "coalesce_wait": 4.586,
+      "critical_section": 21.620
+    },
+    "where_it_goes": "The eight workers share one transaction per wave (26 batches, all multi, batch size p50 8, reconstructions 0). End-to-end p50 18.7 ms tracks the critical section p50 17.6 ms, not an eight-deep lock queue. Inside that section a batch still evaluates eight chisels in order, inserts eight events and eight idempotency rows, updates the tip once, and synchronous-commits. sql_writes p50 is 6.3 ms and the lock plus idempotency lookup is 3.9 ms. Commit itself is 0.7 ms. pool_acquire stays ~0.03 ms."
+  },
+  "fifteen_ms_under_coalesced_commit": {
+    "met": false,
+    "reason": "Coalescing removed the eight-deep commit queue (38.1 ms p95 to 23.8 ms p95) and did not turn synchronous_commit off. The remaining cost is one batch of eight: serial evaluate and encode, sixteen durable rows, one fenced tip update, one synchronous commit. Critical-section p50 is 17.6 ms and p95 is 21.6 ms, so the batch itself is above 15 ms before queueing. The fastest end-to-end sample was 12.9 ms, which shows a batch can land under 15 ms, but p95 does not. A profile of the batch puts the multi-row write near 6 ms and the private state copy plus eight evaluations in the same range. That is not a few milliseconds of leftover round trips.",
+    "what_would_not_be_enough": "Another pipeline of the same inserts, or moving evaluation outside the row lock, does not remove the serial physics or the sixteen-row write from the caller's latency. Turning synchronous_commit off is out of bounds. A hard assert on this concurrent sample would flake and is not added."
+  },
+  "smallest_architecture_change": {
+    "implemented": true,
+    "name": "per-stone commit coalescing",
+    "summary": "When several strikes for one stone are already waiting in the same process, evaluate them in order, then persist the batch under a single SELECT … FOR UPDATE: N strike_events rows, N idempotency rows, one stones tip update, one synchronous COMMIT. If the version fence loses, roll the batch back and retry the same strikes. A single waiting strike keeps the original one-row write. Callers still receive per-strike outcomes and client UUIDs.",
+    "result": "Implemented on this branch. Concurrent 8-worker p95 fell from 38.147 ms to 23.834 ms (n=200, warm pool). 15 ms was not met.",
+    "expected_shape": "Group latency ≈ (queued_strikes × evaluate_and_encode) + one FOR UPDATE + one multi-row write + one synchronous commit. Measured critical section p50 17.6 ms for batches of eight."
+  },
+  "changes": [
+    "Same-stone strikes already waiting in-process share one SELECT … FOR UPDATE and one synchronous commit. Each strike still gets its own event and idempotency row. A lone strike keeps the single-row write. synchronous_commit is not changed.",
+    "A missed stones version fence rolls the whole batch back and retries those strikes. Published cache is applied only after commit.",
+    "Launch SLO harness records coalesce batch size. Concurrent 8-worker p95 stays documented only — no hard assert.",
+    "get_pool still waits until min_size connections are open. The harness still warms min_size=max_size=max(8, workers) before the timed window."
+  ],
+  "overall_supported_tools_launch_slo_met": true,
+  "concurrent_8workers_15ms_met": false
+}

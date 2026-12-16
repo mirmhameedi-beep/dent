@@ -4,19 +4,328 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0" # weekly: slow tier (long replays, concurrency races, perf, Tier A)
 
 jobs:
   backend:
+    # Fast tier (default addopts in backend/pytest.ini): physics, persistence on a real
+    # PostgreSQL service, staging API, legacy MVP tests. Skipped on the weekly schedule.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # persistence deps are isolated on purpose (see backend/persistence/requirements.txt);
+      # numpy enables the fast density-packing path in the staging API.
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy
+      - run: pytest backend -v
+
+  physics-fast-core:
+    # Compile Cython _fast_core and fail closed if it does not load. Runs py↔Cython
+    # equivalence (and other use_fast_core=True physics params) so PR CI never silently
+    # accepts the pure-Python fallback as "fast core".
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DENT_REQUIRE_FAST_CORE: "1"
+      PYTHONPATH: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install build toolchain and Cython
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          pip install "setuptools>=68" "Cython>=3.0,<4.0" "pytest==8.3.4"
+      - name: Compile _fast_core
+        working-directory: backend/physics
+        run: CC=gcc python setup.py build_ext --inplace
+      - name: Assert HAS_FAST_CORE
+        run: |
+          python -c "
+          from physics.carving import HAS_FAST_CORE
+          from physics import _fast_core
+          print('HAS_FAST_CORE:', HAS_FAST_CORE)
+          print('Loaded extension:', _fast_core.__file__)
+          assert HAS_FAST_CORE is True, 'Expected HAS_FAST_CORE == True'
+          "
+      - name: Physics equivalence (requires fast core)
+        run: pytest backend/physics/tests/test_equivalence_py_vs_cython.py -v
+
+  backend-pr-correctness:
+    # Small correctness-critical slow subset on every PR. Not the weekly Tier A /
+    # 200-sample perf suite (that stays on backend-slow).
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy
+      # Explicit node ids (also marked pr_correctness). Mid-snapshot[True] needs Cython and
+      # is covered by physics-fast-core / local builds — not selected here to avoid a skip-green.
+      # Override default addopts ("not slow") — these node ids are also marked slow.
+      - run: >-
+          pytest -v -o addopts=
+          backend/persistence/tests/test_stage211_corrections.py::test_same_instance_post_commit_race
+          "backend/physics/tests/test_dentsnp1_golden_equivalence.py::test_golden_history_misses_rejects_mid_snapshot[False]"
+
+  durable-e2e:
+    # Proxy → staging API → disposable Postgres (throwaway stone, restart survival).
+    # Needs both processes; tool starts them on spare ports.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          -r web-preview/requirements.txt numpy
+      - name: Durable end-to-end (proxy + staging + Postgres)
+        run: python web-preview/tools/durable_e2e.py
+
+  backend-slow:
+    # Slow tier: `pytest -m slow` plus the opt-in Tier A topology test on the frozen rock and the
+    # full-sample capture benchmark. Weekly and on demand; never blocks pull requests.
+    # Does NOT include launch_slo (that is the separate honest-fail job below).
+    # completed_tip is included: DENT_RUN_COMPLETED_TIP=1 opts in the late-life drill
+    # (two committed drill strikes, not ~1e6). Without that env the test skips.
+    # That skip is not a pass and not a cutover.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_RUN_SLOW_TIER_A: "1"
+      DENT_RUN_COMPLETED_TIP: "1"
+      DENT_PERF_SAMPLES: "200"
+      DENT_PERF_WARMUP: "10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy
+      - run: pytest backend -v -m "(slow or perf)"
+
+  launch-slo:
+    # Hard public-launch gate: e2e committed-strike p95 < 15 ms for chisel k=1,
+    # hammer k=100, and drill k=1000 (required; met after remediation).
+    # Concurrent 8-worker same-stone load is documented in test output only — not
+    # hard-asserted (full-sample p95 23.8 ms after in-process coalescing; unmet).
+    # No continue-on-error. No
+    # chisel-only waiver. Does not authorise production cutover.
+    # PR uses reduced N (same 15 ms threshold; higher variance). Schedule / dispatch
+    # use full Gate 2.2.8 sample sizes.
+    name: "launch-slo (per-tool p95<15ms hard gate)"
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy "setuptools>=68" "Cython>=3.0,<4.0"
+      - name: Compile _fast_core
+        # Launch SLO is the shipping strike path. Measure it with the compiled
+        # core (same extension the physics job requires). This does not change
+        # the 15 ms threshold.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          cd backend/physics
+          CC=gcc python setup.py build_ext --inplace
+      - name: Choose sample sizes (reduced on PR; full on schedule/dispatch)
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "push" ]; then
+            # Reduced N for PR/push runtime. Threshold stays 15 ms — do not loosen.
+            # Smaller N increases variance (may fail more often); never used to greenwash.
+            echo "DENT_LAUNCH_SLO_WARMUP=20" >> "$GITHUB_ENV"
+            echo "DENT_LAUNCH_SLO_N_CHISEL=200" >> "$GITHUB_ENV"
+            echo "DENT_LAUNCH_SLO_N_HAMMER=100" >> "$GITHUB_ENV"
+            echo "DENT_LAUNCH_SLO_N_DRILL=80" >> "$GITHUB_ENV"
+            echo "DENT_LAUNCH_SLO_CONCURRENT_N=40" >> "$GITHUB_ENV"
+            echo "Using reduced launch-slo samples (PR/push); threshold remains 15 ms"
+          else
+            # Full Gate 2.2.8 methodology defaults (helpers).
+            echo "Using full launch-slo samples (schedule/workflow_dispatch)"
+          fi
+      - name: Assert launch SLO (all permitted tools)
+        # Intentionally no continue-on-error. Failure blocks merge.
+        run: >-
+          pytest -v -s -o addopts= -m launch_slo
+          backend/persistence/tests/test_launch_slo_qualification.py
+
+  web-preview:
+    # Preview proxy hardening tests (reset policy, rate limits, body caps, headers, CSP).
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r backend/requirements.txt httpx==0.28.1 pytest==8.3.4
-      - run: pytest backend -v
+          cache: pip
+      - run: pip install -r web-preview/requirements.txt httpx==0.28.1 pytest==8.3.4
+      - run: pytest web-preview/tests -v
+
+  container:
+    # The combined deploy image (deploy/Dockerfile): it must build, boot both processes, serve the
+    # page, accept a strike and keep staging off the public port. Nothing is pushed anywhere.
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/Dockerfile -t dent-rock .
+      - name: Image size
+        run: docker image ls dent-rock --format '{{.Size}}'
+      - name: Boot and smoke test
+        run: |
+          # strike rate limit off here only so the latency loop below is not throttled
+          docker run -d --name dent -p 8080:8080 -e DENT_PREVIEW_STRIKE_BURST=0 dent-rock
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8080/api/preview-meta >/dev/null && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8080/api/preview-meta | grep -q poll_ms
+          curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
+          curl -fsS -X POST http://127.0.0.1:8080/api/staging/strike_aim \
+            -H 'Content-Type: application/json' \
+            -d '{"u":0.5,"v":0.45,"w":0.55,"tool_k":100}' | grep -q ordinary_carve
+          # the compiled fast core must be the one in use (not the pure-Python fallback)
+          docker exec -w /app/backend dent python -c \
+            "from physics.carving import HAS_FAST_CORE; assert HAS_FAST_CORE; print('fast core active')"
+          # informational: server-side strike latency through the proxy (not a gate; the p95 launch
+          # gate must be measured on the real host with Postgres)
+          python3 - <<'PY'
+          import json, time, urllib.request
+          lat = []
+          for i in range(30):
+              body = json.dumps({"u": 0.2 + 0.02 * i, "v": 0.45, "w": 0.55, "tool_k": 1}).encode()
+              req = urllib.request.Request("http://127.0.0.1:8080/api/staging/strike_aim", body,
+                                           {"Content-Type": "application/json"})
+              t = time.perf_counter(); urllib.request.urlopen(req).read(); lat.append((time.perf_counter() - t) * 1000)
+          lat.sort()
+          print(f"strike latency ms: p50={lat[len(lat)//2]:.1f} p95={lat[int(len(lat)*0.95)-1]:.1f} max={lat[-1]:.1f}")
+          PY
+          # staging must not be reachable from outside the container
+          if curl -fsS --max-time 3 http://127.0.0.1:8090/staging/health; then
+            echo "staging is reachable from outside the container"; exit 1
+          fi
+      - if: failure()
+        run: docker logs dent
 
   web:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,7 +335,9 @@ jobs:
       - run: node --test backend/tests/web/*.test.mjs
 
   app:
-    runs-on: macos-15
+    if: github.event_name != 'schedule'
+    runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen

@@ -1,0 +1,29 @@
+# Railway config for the combined Dent container (proxy public, staging on localhost).
+# Do not use it for the production `dent` service or the read-only preview (root railway.toml).
+#
+# How the staging service is deployed (no git push involved; the repo root is never uploaded):
+#   python deploy/bundle.py <tempdir>
+#   railway up <tempdir> --path-as-root --service dent-rock --environment rock-preview --ci
+# The bundle puts the Dockerfile at its root and this file as its railway.toml.
+#
+# NOTE: Railway has deprecated config files (railway.toml / railway.json); existing ones keep working
+# until 2027-01-01. After that the settings below (Dockerfile builder, health check, restart policy,
+# one replica) must be set in the dashboard or migrated with `railway config migrate`.
+#
+# Variables on the service (config files cannot hold them):
+#   DENT_STAGING_DSN            = ${{Postgres.DATABASE_URL}}   (Postgres in the same project and environment)
+#   DENT_PREVIEW_ADMIN_TOKEN    = a long random secret         (required for POST /api/staging/reset)
+#   DENT_STAGING_TOKEN          = a long random secret
+#   DENT_TRUST_PROXY            = 1                             (already the image default)
+#   DENT_PREVIEW_POLL_MS        = 4000                          (optional, 1000-60000, 0 = off)
+# Keep exactly 1 replica (single writer).
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/Dockerfile"
+
+[deploy]
+healthcheckPath = "/api/preview-meta"
+healthcheckTimeout = 120
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 5
+numReplicas = 1

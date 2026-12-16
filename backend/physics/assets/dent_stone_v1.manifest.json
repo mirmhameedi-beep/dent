@@ -1,0 +1,52 @@
+{
+  "asset_status": "FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE",
+  "asset_approval_boundary": "Founder-frozen canonical genesis asset (2026-12-12). Tripo rock 2 (used unedited) -> 72^3 bake with padding refit. Rounded resting face accepted (presentation label only; no physics use). L0=1e9 unchanged. Replaces the Tripo H3.5 v2 canonical asset (archived under assets/archive/).",
+  "format_version": 1,
+  "binary_filename": "dent_stone_v1.bin",
+  "binary_size_bytes": 1398744,
+  "binary_file_sha256": "5a6d084d606176ca3bd1ba8a036785178e773f1923ad6542122786f167511465",
+  "payload_sha256": "a9a44e86fafa3d1600510feadba48db62b89ed2165bac755b6d23db4f2f13c06",
+  "physical_fingerprint_sha256": "0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13",
+  "provenance": {
+    "candidate_name": "tripo_studio_h35_rock2_bake_72_frozen",
+    "source_artifact": "web-preview/modeling/current_rock/dent_rock.glb",
+    "hardness_seed": 7,
+    "hardness_q8_min": 193,
+    "hardness_q8_max": 437,
+    "replaces_tripo_v2_canonical": true,
+    "archived_previous": "assets/archive/dent_stone_v1_tripo_v2_superseded.bin",
+    "archived_provisional": "assets/archive/dent_stone_v1_stage1_provisional.bin",
+    "freeze_date": "2026-12-12",
+    "underside_policy": "accepted_rounded_resting_face_rock2"
+  },
+  "verified_metrics": {
+    "resolution": "72^3",
+    "L": 72,
+    "dfix": 65536,
+    "occupied_cells": 81431,
+    "iso_visible_cells": 74222,
+    "sub_iso_shell_cells": 7209,
+    "initial_mass_dfix": 1088192643072,
+    "lifetime_L0": 1000000000,
+    "base_allowance_q_base": 1088,
+    "remainder_dfix": 192643072,
+    "c_iso_bodies": 1,
+    "c_nz_bodies": 1
+  },
+  "pack_summary": {
+    "format_version": 1,
+    "L": 72,
+    "dfix": 65536,
+    "L0": 1000000000,
+    "M0_dfix": 1088192643072,
+    "q_base_dfix": 1088,
+    "remainder_dfix": 192643072,
+    "occupied_count": 81431,
+    "iso_count": 74222,
+    "sub_iso_count": 7209,
+    "physical_fingerprint_sha256": "0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13",
+    "payload_sha256": "a9a44e86fafa3d1600510feadba48db62b89ed2165bac755b6d23db4f2f13c06",
+    "binary_file_sha256": "5a6d084d606176ca3bd1ba8a036785178e773f1923ad6542122786f167511465",
+    "binary_size_bytes": 1398744
+  }
+}

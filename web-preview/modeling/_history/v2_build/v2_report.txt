@@ -1,0 +1,13 @@
+﻿blend=C:\Users\DELL\Documents\dent\dent-preview-physical-rock-web\web-preview\modeling\Dent_Rock_V2_Development.blend
+glb=C:\Users\DELL\Documents\dent\dent-preview-physical-rock-web\web-preview\modeling\exports\Dent_Rock_V2_Visual.glb
+glb_size=10917644
+verts=92182
+faces=92156
+nonmanifold_edges=0
+parts=1 (joined after boolean cuts)
+silhouette_iou_bbox_normalized=0.3084
+method=photo_silhouette_polygon_extrude + voxel_remesh + planar_boolean_fractures + photo_guided_displace + procedural_PBR_basalt
+engines=Eevee (Iris Xe)
+status=ready_for_founder_review_NOT_approved
+limitations=Front silhouette IoU ~0.31 after bbox normalization — proportions/peak placement still imperfect vs photo; sides/rear are authored geological character not photogrammetry; materials are procedural PBR not photo-projected texture bake; boolean cuts required join of loose parts
+physics=V1 density untouched; visual model only

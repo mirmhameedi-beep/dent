@@ -1,0 +1,28 @@
+{
+  "vertices": 36881,
+  "polygons": 37524,
+  "edges": 74674,
+  "non_manifold_edges": 250,
+  "disconnected_components": 1,
+  "zero_area_faces": 0,
+  "dimensions_xyz": [
+    2.0375913977622986,
+    1.6138769388198853,
+    1.4136772155761719
+  ],
+  "location": [
+    0,
+    0,
+    0
+  ],
+  "rotation_euler": [
+    0,
+    0,
+    0
+  ],
+  "scale": [
+    1,
+    1,
+    1
+  ]
+}

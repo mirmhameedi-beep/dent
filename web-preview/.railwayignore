@@ -1,0 +1,15 @@
+modeling/
+references/
+review/
+blender_verify/
+tools/
+tests/
+*.blend
+*.blend1
+**/.venv/
+**/__pycache__/
+**/.pytest_cache/
+.git/
+# never served to browsers; keep the deploy image and upload small
+static/mesh_archive_tripo_v2/
+static/mesh/dent_rock_genesis.glb

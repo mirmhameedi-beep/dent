@@ -1,0 +1,28 @@
+{
+  "iou": 0.9535510691280278,
+  "intersection": 46334,
+  "union": 48591,
+  "model_moments": {
+    "centroid_x": 0.48423516268953415,
+    "peak_x": 0.8538622129436325,
+    "base_width_frac": 0.1375,
+    "fill": 0.31375,
+    "aspect_wh": 1.5
+  },
+  "ref_moments": {
+    "centroid_x": 0.48379965304610784,
+    "peak_x": 0.8622129436325678,
+    "base_width_frac": 0.13333333333333333,
+    "fill": 0.30425130208333334,
+    "aspect_wh": 1.5
+  },
+  "deltas": {
+    "centroid_x": 0.0004355096434263128,
+    "peak_x": -0.008350730688935326,
+    "base_width_frac": 0.00416666666666668,
+    "fill": 0.009498697916666632,
+    "aspect_wh": 0.0
+  },
+  "baseline_v2_iou": 0.3084,
+  "note": "IoU of occupancy grid used to build mesh vs photo silhouette (geometry intent)"
+}

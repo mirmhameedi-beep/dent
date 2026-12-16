@@ -1,0 +1,46 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dent — Latest Tripo Blender Edit</title>
+  <script type="module" src="https://unpkg.com/@google/model-viewer/dist/model-viewer.min.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; font-family: "Segoe UI", system-ui, sans-serif; background: #12141a; color: #e8eaef; }
+    header { padding: 14px 18px; border-bottom: 1px solid #2a2f3a; }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    p { margin: 6px 0 0; color: #9aa3b2; font-size: 13px; }
+    .tabs { display: flex; gap: 8px; padding: 12px 18px; }
+    .tabs a { color: #c9d1d9; text-decoration: none; padding: 6px 10px; border: 1px solid #333842; border-radius: 6px; font-size: 13px; }
+    .tabs a.active { background: #2a3140; border-color: #5b6b86; }
+    model-viewer { width: 100%; height: calc(100vh - 110px); background: radial-gradient(circle at 40% 30%, #2a3344, #0d0f14 70%); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Dent — most recent Tripo → Blender result</h1>
+    <p id="caption">Refined shape (scale + rock bottom remesh). Textures dropped by remesh — use Textured tab for original Tripo PBR.</p>
+  </header>
+  <div class="tabs">
+    <a id="tab-refined" class="active" href="?m=refined">Blender refined (latest)</a>
+    <a id="tab-textured" href="?m=textured">Tripo textured original</a>
+  </div>
+  <model-viewer id="mv" camera-controls touch-action="pan-y" auto-rotate shadow-intensity="0.7" exposure="1.05"></model-viewer>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const mode = params.get("m") === "textured" ? "textured" : "refined";
+    const mv = document.getElementById("mv");
+    const caption = document.getElementById("caption");
+    if (mode === "textured") {
+      mv.src = "tripo_textured_raw.glb";
+      caption.textContent = "Original Tripo Studio H3.5 PBR mesh (pre-Blender refine).";
+      document.getElementById("tab-textured").classList.add("active");
+      document.getElementById("tab-refined").classList.remove("active");
+    } else {
+      mv.src = "latest_refined.glb";
+      caption.textContent = "From Dent_TripoStudio_Refined_ScaleBottom.blend — scale 1.25 / XY 1.12 + bottom remesh (shape only).";
+    }
+  </script>
+</body>
+</html>

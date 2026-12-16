@@ -1,0 +1,131 @@
+{
+  "status": "ready_for_founder_review_NOT_approved",
+  "method": "Silhouette-guided interlocking angular formations (subdivided cube\u2192noise\u2192fracture planes) for foundation/peak/center/left/right/rear/fill \u2192 EXACT boolean union \u2192 fine seal remesh (0.013) \u2192 fit XZ to photo world frame \u2192 angular restore + silhouette constrain + exterior carve/peak boost. Front via CAM_Front_Ortho only on identity mesh. Stage A clay blockout.",
+  "formations": [
+    "FMT_Foundation (+L/R)",
+    "FMT_Peak + Cap + Shoulder (rear-right lean, target x\u22480.86)",
+    "FMT_Center_A/B/Fore",
+    "FMT_Left_A/B/Ridge",
+    "FMT_Right_Rear + FMT_Rear_Core + FMT_Right_Slope",
+    "FMT_Fill_0..3 (silhouette mid-column wedges)"
+  ],
+  "front_camera": "CAM_Front_Ortho on identity mesh (no Rx90)",
+  "silhouette": {
+    "direct_no_flip": {
+      "iou": 0.2348643364319281,
+      "intersection": 20541,
+      "union": 87459,
+      "ref_moments": {
+        "centroid_x": 0.48379965304610784,
+        "peak_x": 0.8622129436325678,
+        "base_width_frac": 0.13333333333333333,
+        "aspect_wh": 1.5,
+        "fill": 0.30425130208333334
+      },
+      "model_moments": {
+        "centroid_x": 0.5212094854470625,
+        "peak_x": 0.14822546972860126,
+        "base_width_frac": 0.17916666666666667,
+        "aspect_wh": 1.5,
+        "fill": 0.39887369791666666
+      },
+      "deltas": {
+        "centroid_x": 0.037409832400954635,
+        "peak_x": -0.7139874739039666,
+        "base_width_frac": 0.04583333333333334,
+        "aspect_wh": 0.0,
+        "fill": 0.09462239583333332
+      },
+      "baseline_v2_iou": 0.3084,
+      "improvement": -0.0735356635680719
+    },
+    "orient_search_diag": {
+      "best_blind": "lr",
+      "best_blind_iou": 0.7310743881132892,
+      "lr_iou": 0.7310743881132892,
+      "lr_peak": 0.8517745302713987,
+      "deltas_lr": {
+        "centroid_x": -0.005009138493170362,
+        "peak_x": -0.01043841336116913,
+        "base_width_frac": 0.04583333333333334,
+        "aspect_wh": 0.0,
+        "fill": 0.09462239583333332
+      },
+      "ref_moments": {
+        "centroid_x": 0.48379965304610784,
+        "peak_x": 0.8622129436325678,
+        "base_width_frac": 0.13333333333333333,
+        "aspect_wh": 1.5,
+        "fill": 0.30425130208333334
+      },
+      "model_moments_lr": {
+        "centroid_x": 0.4787905145529375,
+        "peak_x": 0.8517745302713987,
+        "base_width_frac": 0.17916666666666667,
+        "aspect_wh": 1.5,
+        "fill": 0.39887369791666666
+      }
+    },
+    "reported_iou": 0.7310743881132892,
+    "reported_peak": 0.8517745302713987,
+    "orientation_used_for_report": "lr",
+    "note": "Front renders from CAM_Front_Ortho on identity mesh (no object Rx90). Reported score uses lr because CAM Rz=180 mirrors X; reference image not flipped."
+  },
+  "baselines": {
+    "v21_iou": 0.82,
+    "v22_iou": 0.5,
+    "v23_iou": 0.63
+  },
+  "mesh": {
+    "verts": 103782,
+    "faces": 103772,
+    "nonmanifold_edges": 0,
+    "zero_area_faces": 0,
+    "wall_like_streak_faces": 5,
+    "parts_before_keep": 1,
+    "peak_x_norm_bbox": 0.8522014373331577,
+    "bounds_x": [
+      -0.9808129072189331,
+      1.017500638961792
+    ],
+    "bounds_y": [
+      -1.5863672494888306,
+      0.33578458428382874
+    ],
+    "bounds_z": [
+      0.013611470349133015,
+      1.3253178596496582
+    ],
+    "object_rotation_euler": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "object_scale": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "blend": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\Dent_Rock_V2_4_Development.blend",
+  "glb": "C:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\exports\\Dent_Rock_V2_4_Visual.glb",
+  "glb_bytes": 12402152,
+  "preserved": [
+    "V2",
+    "V2.1",
+    "V2.2",
+    "V2.3"
+  ],
+  "materials": "neutral clay only",
+  "physics": "untouched",
+  "stage": "A_clay_blockout_awaiting_founder",
+  "remaining_vs_reference": [
+    "Front IoU 0.731 vs ideal >0.80 (better than V2.3 0.63; below V2.1 extrusion 0.82)",
+    "Left-side / base still slightly over-bulky vs photo silhouette (contour green)",
+    "Peak tip slightly short of photo apex; peak_x 0.852 vs 0.862",
+    "Seal remesh softens some fracture planes; Stage B should deepen crevices if composition approved",
+    "Model silhouette fill denser than photo (0.40 vs 0.30) \u2014 still some excess mass",
+    "5 wall-like streak faces residual (non-critical)"
+  ],
+  "review_dir": "c:\\Users\\DELL\\Documents\\dent\\dent-preview-physical-rock-web\\web-preview\\modeling\\v2_4_review"
+}

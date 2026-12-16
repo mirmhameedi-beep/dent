@@ -1,0 +1,27 @@
+reopened=C:\Users\DELL\Documents\dent\dent-preview-physical-rock-web\web-preview\modeling\Dent_Rock_Sculpt.blend
+blender=5.3.0
+engine_default=BLENDER_EEVEE
+reference_present=True
+reference_size=(1024, 607)
+reference_packed=True
+reference_filepath=//..\references\approved-rock-reference.png
+reference_object=True
+reference_render_plate=True
+reference_hide_select=True
+reference_locks=(True, True, True)
+camera_CAM_Front_Ortho=True
+camera_CAM_Rear_Ortho=True
+camera_CAM_Left_Ortho=True
+camera_CAM_Right_Ortho=True
+camera_CAM_ThreeQuarter_A=True
+camera_CAM_ThreeQuarter_B=True
+geometry_collection_empty=True
+geometry_objects=[]
+rock_related_images=['approved-rock-reference']
+render_CAM_Front_Ortho=True size=369850
+render_CAM_Rear_Ortho=True size=387690
+render_CAM_Left_Ortho=True size=201526
+render_CAM_Right_Ortho=True size=201527
+render_CAM_ThreeQuarter_A=True size=323789
+render_CAM_ThreeQuarter_B=True size=333648
+renders_ok=True

@@ -1,0 +1,1082 @@
+{
+  "source": "C:/Users/DELL/Documents/dent/dent-preview-physical-rock-web/web-preview/references/approved-rock-reference.png",
+  "image_size": [
+    1024,
+    607
+  ],
+  "coordinate_system": {
+    "uv": "normalised image; u=0 left, u=1 right; v=0 top, v=1 bottom",
+    "bbox_uv": "normalised within rock silhouette bbox (matches prior peak_rel_x\u22480.86)",
+    "world_front": "Blender XZ front; +Y toward camera looking \u2212Y; CAM_Front_Ortho",
+    "world_from_bbox": {
+      "world_w": 2.018691588785047,
+      "world_h": 1.35,
+      "x": "(u_bb - 0.5) * world_w",
+      "z": "(1 - v_bb) * world_h"
+    }
+  },
+  "silhouette_bbox_px": [
+    17,
+    13,
+    816,
+    547
+  ],
+  "silhouette_extents_uv": {
+    "left": 0.016617790811339198,
+    "right": 0.7976539589442815,
+    "top": 0.02145214521452145,
+    "bottom": 0.9026402640264026
+  },
+  "key_points": {
+    "main_apex": {
+      "uv": [
+        0.69,
+        0.021
+      ],
+      "bbox_uv": [
+        0.862165206508135,
+        0.0
+      ],
+      "note": "Highest silhouette point; dominant peak tip"
+    },
+    "left_extent": {
+      "uv": [
+        0.017,
+        0.74
+      ],
+      "bbox_uv": [
+        0.0004893617021276618,
+        0.8154307116104869
+      ],
+      "note": "Far-left silhouette extent near base spur"
+    },
+    "right_extent": {
+      "uv": [
+        0.798,
+        0.4
+      ],
+      "bbox_uv": [
+        1.0,
+        0.4295880149812734
+      ],
+      "note": "Far-right silhouette extent (F5 region)"
+    },
+    "base_left": {
+      "uv": [
+        0.1,
+        0.86
+      ],
+      "bbox_uv": [
+        0.1067584480600751,
+        0.9516104868913857
+      ]
+    },
+    "base_center": {
+      "uv": [
+        0.35,
+        0.72
+      ],
+      "bbox_uv": [
+        0.4268460575719649,
+        0.7927340823970037
+      ]
+    },
+    "base_right": {
+      "uv": [
+        0.72,
+        0.48
+      ],
+      "bbox_uv": [
+        0.9005757196495618,
+        0.520374531835206
+      ]
+    },
+    "left_shoulder_high": {
+      "uv": [
+        0.22,
+        0.4
+      ],
+      "bbox_uv": [
+        0.26040050062578224,
+        0.4295880149812734
+      ],
+      "note": "High point of left secondary cluster"
+    },
+    "fore_slab_upper_left": {
+      "uv": [
+        0.36,
+        0.34
+      ],
+      "bbox_uv": [
+        0.43964956195244054,
+        0.361498127340824
+      ]
+    },
+    "fore_slab_upper_right": {
+      "uv": [
+        0.54,
+        0.34
+      ],
+      "bbox_uv": [
+        0.6701126408010013,
+        0.361498127340824
+      ]
+    },
+    "fore_slab_lower_tip": {
+      "uv": [
+        0.46,
+        0.62
+      ],
+      "bbox_uv": [
+        0.5676846057571966,
+        0.679250936329588
+      ]
+    },
+    "mid_ridge_high": {
+      "uv": [
+        0.5,
+        0.16
+      ],
+      "bbox_uv": [
+        0.6188986232790988,
+        0.15722846441947566
+      ]
+    },
+    "peak_inner_shoulder": {
+      "uv": [
+        0.62,
+        0.22
+      ],
+      "bbox_uv": [
+        0.772540675844806,
+        0.2253183520599251
+      ],
+      "note": "Transition F4/F1 inner face"
+    },
+    "peak_outer_break": {
+      "uv": [
+        0.74,
+        0.2
+      ],
+      "bbox_uv": [
+        0.9261827284105131,
+        0.20262172284644195
+      ]
+    },
+    "right_low_outer": {
+      "uv": [
+        0.78,
+        0.4
+      ],
+      "bbox_uv": [
+        0.9773967459324155,
+        0.4295880149812734
+      ]
+    }
+  },
+  "formations": {
+    "F1_dominant_rear_right_peak": {
+      "name": "Dominant rear-right peak",
+      "role": "Tallest fractured formation; leans; sits behind foreground slab",
+      "color": "#DC4637",
+      "contour_uv": [
+        [
+          0.58,
+          0.2
+        ],
+        [
+          0.63,
+          0.1
+        ],
+        [
+          0.67,
+          0.04
+        ],
+        [
+          0.69,
+          0.021
+        ],
+        [
+          0.71,
+          0.06
+        ],
+        [
+          0.73,
+          0.14
+        ],
+        [
+          0.745,
+          0.24
+        ],
+        [
+          0.74,
+          0.34
+        ],
+        [
+          0.7,
+          0.38
+        ],
+        [
+          0.64,
+          0.36
+        ],
+        [
+          0.6,
+          0.3
+        ]
+      ],
+      "apex_uv": [
+        0.69,
+        0.021
+      ],
+      "base_uv": [
+        0.68,
+        0.38
+      ],
+      "lean": "apex slightly right of mass centre; ridge falls steeply on outer right; inner face steps down toward mid-ridge",
+      "visible_planes": [
+        "Outer right steep fractured face (near-vertical)",
+        "Inner left stepped ridge descending toward central upper mass",
+        "Front-facing broken facets catching upper-left light"
+      ],
+      "depth_note": "Appears behind F2; absolute Y depth authored from occlusion, not measured",
+      "contour_bbox_uv": [
+        [
+          0.7213266583229035,
+          0.20262172284644195
+        ],
+        [
+          0.7853441802252816,
+          0.08913857677902622
+        ],
+        [
+          0.8365581977471841,
+          0.021048689138576784
+        ],
+        [
+          0.862165206508135,
+          0.0
+        ],
+        [
+          0.8877722152690862,
+          0.04374531835205992
+        ],
+        [
+          0.9133792240300375,
+          0.13453183520599252
+        ],
+        [
+          0.9325844806007509,
+          0.24801498127340824
+        ],
+        [
+          0.9261827284105131,
+          0.361498127340824
+        ],
+        [
+          0.8749687108886106,
+          0.40689138576779027
+        ],
+        [
+          0.7981476846057572,
+          0.3841947565543071
+        ],
+        [
+          0.7469336670838548,
+          0.31610486891385764
+        ]
+      ],
+      "apex_bbox_uv": [
+        0.862165206508135,
+        0.0
+      ]
+    },
+    "F2_central_foreground_slab": {
+      "name": "Central foreground slab",
+      "role": "Large prominent fractured block; forward-most major mass",
+      "color": "#2D8CD2",
+      "contour_uv": [
+        [
+          0.28,
+          0.46
+        ],
+        [
+          0.33,
+          0.36
+        ],
+        [
+          0.4,
+          0.3
+        ],
+        [
+          0.48,
+          0.29
+        ],
+        [
+          0.55,
+          0.34
+        ],
+        [
+          0.57,
+          0.44
+        ],
+        [
+          0.55,
+          0.54
+        ],
+        [
+          0.48,
+          0.6
+        ],
+        [
+          0.4,
+          0.61
+        ],
+        [
+          0.32,
+          0.56
+        ]
+      ],
+      "leading_edge_uv": [
+        [
+          0.32,
+          0.56
+        ],
+        [
+          0.48,
+          0.6
+        ],
+        [
+          0.55,
+          0.54
+        ]
+      ],
+      "major_plane": "Broad forward face, tilted slightly up / left; lit from upper-left",
+      "depth_note": "Closest major volume to camera; overlaps base of F1 and sits in front of F4",
+      "contour_bbox_uv": [
+        [
+          0.3372215269086359,
+          0.49767790262172285
+        ],
+        [
+          0.4012390488110138,
+          0.3841947565543071
+        ],
+        [
+          0.490863579474343,
+          0.31610486891385764
+        ],
+        [
+          0.5932916145181476,
+          0.30475655430711607
+        ],
+        [
+          0.6829161451814769,
+          0.361498127340824
+        ],
+        [
+          0.7085231539424279,
+          0.4749812734082397
+        ],
+        [
+          0.6829161451814769,
+          0.5884644194756554
+        ],
+        [
+          0.5932916145181476,
+          0.6565543071161049
+        ],
+        [
+          0.490863579474343,
+          0.6679026217228464
+        ],
+        [
+          0.3884355444305382,
+          0.6111610486891386
+        ]
+      ]
+    },
+    "F3_secondary_left": {
+      "name": "Secondary left formations",
+      "role": "Raised angular cluster on left; lower than peak; distinct from central slab",
+      "color": "#32AF5F",
+      "contour_uv": [
+        [
+          0.04,
+          0.7
+        ],
+        [
+          0.08,
+          0.58
+        ],
+        [
+          0.13,
+          0.48
+        ],
+        [
+          0.18,
+          0.42
+        ],
+        [
+          0.24,
+          0.4
+        ],
+        [
+          0.28,
+          0.44
+        ],
+        [
+          0.28,
+          0.54
+        ],
+        [
+          0.24,
+          0.64
+        ],
+        [
+          0.16,
+          0.74
+        ],
+        [
+          0.08,
+          0.8
+        ],
+        [
+          0.04,
+          0.76
+        ]
+      ],
+      "sub_masses": [
+        {
+          "id": "F3a_left_outer",
+          "note": "Outer left raised edge / spur",
+          "approx_center_uv": [
+            0.11,
+            0.62
+          ]
+        },
+        {
+          "id": "F3b_left_inner_shoulder",
+          "note": "Inner left shoulder abutting central structure",
+          "approx_center_uv": [
+            0.23,
+            0.48
+          ]
+        }
+      ],
+      "depth_note": "Steps in depth; some faces flush with F2, recesses suggest partial recession \u2014 authored",
+      "contour_bbox_uv": [
+        [
+          0.02993742177722153,
+          0.7700374531835206
+        ],
+        [
+          0.08115143929912391,
+          0.6338576779026216
+        ],
+        [
+          0.14516896120150188,
+          0.520374531835206
+        ],
+        [
+          0.20918648310387983,
+          0.4522846441947565
+        ],
+        [
+          0.2860075093867334,
+          0.4295880149812734
+        ],
+        [
+          0.3372215269086359,
+          0.4749812734082397
+        ],
+        [
+          0.3372215269086359,
+          0.5884644194756554
+        ],
+        [
+          0.2860075093867334,
+          0.7019475655430713
+        ],
+        [
+          0.18357947434292868,
+          0.8154307116104869
+        ],
+        [
+          0.08115143929912391,
+          0.8835205992509364
+        ],
+        [
+          0.02993742177722153,
+          0.83812734082397
+        ]
+      ]
+    },
+    "F4_central_upper": {
+      "name": "Central upper / mid-ridge",
+      "role": "Substantial fractured mass behind F2 and left of F1",
+      "color": "#C89628",
+      "contour_uv": [
+        [
+          0.3,
+          0.32
+        ],
+        [
+          0.36,
+          0.22
+        ],
+        [
+          0.44,
+          0.16
+        ],
+        [
+          0.52,
+          0.15
+        ],
+        [
+          0.58,
+          0.18
+        ],
+        [
+          0.6,
+          0.26
+        ],
+        [
+          0.54,
+          0.32
+        ],
+        [
+          0.44,
+          0.34
+        ],
+        [
+          0.34,
+          0.34
+        ]
+      ],
+      "depth_note": "Occluded by F2 at bottom; merges into F1 toward right \u2014 mid depth",
+      "contour_bbox_uv": [
+        [
+          0.36282853566958695,
+          0.33880149812734084
+        ],
+        [
+          0.43964956195244054,
+          0.2253183520599251
+        ],
+        [
+          0.5420775969962454,
+          0.15722846441947566
+        ],
+        [
+          0.6445056320400501,
+          0.14588014981273406
+        ],
+        [
+          0.7213266583229035,
+          0.1799250936329588
+        ],
+        [
+          0.7469336670838548,
+          0.2707116104868914
+        ],
+        [
+          0.6701126408010013,
+          0.33880149812734084
+        ],
+        [
+          0.5420775969962454,
+          0.361498127340824
+        ],
+        [
+          0.4140425531914894,
+          0.361498127340824
+        ]
+      ]
+    },
+    "F5_right_lower": {
+      "name": "Right lower formation",
+      "role": "Lower right mass extending outward under / beside peak base",
+      "color": "#AA5AC8",
+      "contour_uv": [
+        [
+          0.66,
+          0.36
+        ],
+        [
+          0.72,
+          0.33
+        ],
+        [
+          0.77,
+          0.35
+        ],
+        [
+          0.795,
+          0.4
+        ],
+        [
+          0.78,
+          0.46
+        ],
+        [
+          0.72,
+          0.48
+        ],
+        [
+          0.66,
+          0.44
+        ]
+      ],
+      "depth_note": "Reads as mid/rear buttress under F1; exact Y authored",
+      "contour_bbox_uv": [
+        [
+          0.8237546933667085,
+          0.3841947565543071
+        ],
+        [
+          0.9005757196495618,
+          0.3501498127340824
+        ],
+        [
+          0.9645932415519399,
+          0.37284644194756555
+        ],
+        [
+          0.996602002503129,
+          0.4295880149812734
+        ],
+        [
+          0.9773967459324155,
+          0.49767790262172285
+        ],
+        [
+          0.9005757196495618,
+          0.520374531835206
+        ],
+        [
+          0.8237546933667085,
+          0.4749812734082397
+        ]
+      ]
+    },
+    "F6_broad_base": {
+      "name": "Continuous underlying geological mass",
+      "role": "NOT a rectangular platform/slab. Continuous irregular underlying rock following the photo lower contour; organically connects F2\u2013F5.",
+      "color": "#B4B4B9",
+      "founder_correction": "F6 is the continuous underlying geological rock mass \u2014 never a box, cylinder, or flat supporting platform.",
+      "contour_uv": [
+        [
+          0.04,
+          0.7
+        ],
+        [
+          0.07,
+          0.78
+        ],
+        [
+          0.12,
+          0.86
+        ],
+        [
+          0.18,
+          0.9
+        ],
+        [
+          0.24,
+          0.84
+        ],
+        [
+          0.3,
+          0.76
+        ],
+        [
+          0.36,
+          0.68
+        ],
+        [
+          0.42,
+          0.62
+        ],
+        [
+          0.5,
+          0.56
+        ],
+        [
+          0.58,
+          0.5
+        ],
+        [
+          0.66,
+          0.46
+        ],
+        [
+          0.72,
+          0.44
+        ],
+        [
+          0.76,
+          0.42
+        ],
+        [
+          0.78,
+          0.46
+        ],
+        [
+          0.74,
+          0.5
+        ],
+        [
+          0.66,
+          0.54
+        ],
+        [
+          0.56,
+          0.6
+        ],
+        [
+          0.46,
+          0.68
+        ],
+        [
+          0.36,
+          0.76
+        ],
+        [
+          0.26,
+          0.84
+        ],
+        [
+          0.16,
+          0.88
+        ],
+        [
+          0.08,
+          0.82
+        ],
+        [
+          0.04,
+          0.74
+        ]
+      ],
+      "depth_note": "Spans footprint as irregular volume; underside authored continuation \u2014 no artificial flat platform in intended view",
+      "contour_bbox_uv": [
+        [
+          0.02993742177722153,
+          0.7700374531835206
+        ],
+        [
+          0.06834793491864832,
+          0.8608239700374531
+        ],
+        [
+          0.13236545682102627,
+          0.9516104868913857
+        ],
+        [
+          0.20918648310387983,
+          0.997003745318352
+        ],
+        [
+          0.2860075093867334,
+          0.9289138576779026
+        ],
+        [
+          0.36282853566958695,
+          0.83812734082397
+        ],
+        [
+          0.43964956195244054,
+          0.7473408239700375
+        ],
+        [
+          0.5164705882352941,
+          0.679250936329588
+        ],
+        [
+          0.6188986232790988,
+          0.6111610486891386
+        ],
+        [
+          0.7213266583229035,
+          0.5430711610486891
+        ],
+        [
+          0.8237546933667085,
+          0.49767790262172285
+        ],
+        [
+          0.9005757196495618,
+          0.4749812734082397
+        ],
+        [
+          0.9517897371714643,
+          0.4522846441947565
+        ],
+        [
+          0.9773967459324155,
+          0.49767790262172285
+        ],
+        [
+          0.9261827284105131,
+          0.5430711610486891
+        ],
+        [
+          0.8237546933667085,
+          0.5884644194756554
+        ],
+        [
+          0.6957196495619525,
+          0.6565543071161049
+        ],
+        [
+          0.5676846057571966,
+          0.7473408239700375
+        ],
+        [
+          0.43964956195244054,
+          0.83812734082397
+        ],
+        [
+          0.31161451814768465,
+          0.9289138576779026
+        ],
+        [
+          0.18357947434292868,
+          0.9743071161048689
+        ],
+        [
+          0.08115143929912391,
+          0.9062172284644194
+        ],
+        [
+          0.02993742177722153,
+          0.8154307116104869
+        ]
+      ]
+    }
+  },
+  "crevices": [
+    {
+      "id": "C1_left_to_center",
+      "name": "Left\u2013central formation boundary",
+      "uv_polyline": [
+        [
+          0.27,
+          0.4
+        ],
+        [
+          0.29,
+          0.5
+        ],
+        [
+          0.28,
+          0.58
+        ]
+      ],
+      "evidence": "Geometric notch between F3 and F2/F4; not ochre staining",
+      "bbox_uv_polyline": [
+        [
+          0.32441802252816027,
+          0.4295880149812734
+        ],
+        [
+          0.35002503128911133,
+          0.5430711610486891
+        ],
+        [
+          0.3372215269086359,
+          0.6338576779026216
+        ]
+      ]
+    },
+    {
+      "id": "C2_fore_to_peak",
+      "name": "Pocket between foreground slab and dominant peak",
+      "uv_polyline": [
+        [
+          0.54,
+          0.34
+        ],
+        [
+          0.58,
+          0.38
+        ],
+        [
+          0.62,
+          0.34
+        ],
+        [
+          0.64,
+          0.28
+        ]
+      ],
+      "evidence": "Deep geometric recess behind F2 / under F1 inner face",
+      "bbox_uv_polyline": [
+        [
+          0.6701126408010013,
+          0.361498127340824
+        ],
+        [
+          0.7213266583229035,
+          0.40689138576779027
+        ],
+        [
+          0.772540675844806,
+          0.361498127340824
+        ],
+        [
+          0.7981476846057572,
+          0.29340823970037455
+        ]
+      ]
+    },
+    {
+      "id": "C3_mid_ridge_notch",
+      "name": "Central upper / mid-ridge notch",
+      "uv_polyline": [
+        [
+          0.47,
+          0.17
+        ],
+        [
+          0.51,
+          0.19
+        ],
+        [
+          0.55,
+          0.17
+        ]
+      ],
+      "evidence": "V/U notch on upper silhouette on F4 toward F1",
+      "bbox_uv_polyline": [
+        [
+          0.580488110137672,
+          0.16857677902621726
+        ],
+        [
+          0.6317021276595745,
+          0.19127340823970038
+        ],
+        [
+          0.6829161451814769,
+          0.16857677902621726
+        ]
+      ]
+    },
+    {
+      "id": "C4_peak_outer_break",
+      "name": "Outer fractured break of F1",
+      "uv_polyline": [
+        [
+          0.695,
+          0.035
+        ],
+        [
+          0.715,
+          0.09
+        ],
+        [
+          0.735,
+          0.16
+        ],
+        [
+          0.745,
+          0.24
+        ]
+      ],
+      "label_uv": [
+        0.755,
+        0.12
+      ],
+      "evidence": "Sharp outer-right fractured drop from apex along F1 outer face \u2014 explicitly labelled",
+      "bbox_uv_polyline": [
+        [
+          0.8685669586983729,
+          0.015374531835205995
+        ],
+        [
+          0.8941739674593241,
+          0.07779026217228464
+        ],
+        [
+          0.9197809762202753,
+          0.15722846441947566
+        ],
+        [
+          0.9325844806007509,
+          0.24801498127340824
+        ]
+      ]
+    },
+    {
+      "id": "C5_fore_lower_break",
+      "name": "Lower edge of the foreground formation",
+      "uv_polyline": [
+        [
+          0.36,
+          0.56
+        ],
+        [
+          0.44,
+          0.61
+        ],
+        [
+          0.52,
+          0.56
+        ]
+      ],
+      "evidence": "Jagged leading/lower geometric edge of F2",
+      "bbox_uv_polyline": [
+        [
+          0.43964956195244054,
+          0.6111610486891386
+        ],
+        [
+          0.5420775969962454,
+          0.6679026217228464
+        ],
+        [
+          0.6445056320400501,
+          0.6111610486891386
+        ]
+      ]
+    }
+  ],
+  "silhouette_notes": {
+    "overall": "Asymmetric mass; wider than tall; broad irregular base rising diagonally toward a rear-right dominant apex (~bbox u=0.86).",
+    "upper_contour": "Left shoulder \u2192 mid-ridge plateau/notch \u2192 steep climb to apex \u2192 steep outer-right drop to F5.",
+    "major_recesses": [
+      "C1 left\u2013central",
+      "C2 fore\u2013peak pocket",
+      "C3 mid-ridge notch"
+    ],
+    "major_protrusions": [
+      "F2 forward slab",
+      "F1 apex",
+      "F3 left cluster",
+      "F5 right lower"
+    ]
+  },
+  "depth_authorship": {
+    "recovered_from_photo": [
+      "Relative front/back order from occlusion and lighting",
+      "Front silhouette XZ extents from mask",
+      "Visible fracture plane orientations on lit faces"
+    ],
+    "authored_3d_continuation": [
+      "Exact Y depth magnitudes for each formation",
+      "Rear faces not visible in photograph",
+      "Underside contact detail beyond silhouette base",
+      "Side returns beyond left/right silhouettes"
+    ]
+  },
+  "prior_failure_notes": {
+    "V2_1": "Matched outline via 2.5D occupancy extrusion \u2014 invalid volume",
+    "V2_2": "Volumetric but rounded metaball masses \u2014 not photographic blocks",
+    "V2_3": "Cleaner topology; silhouette ~0.63; peak ~0.74; soft planes",
+    "V2_4": "Custom angular chunks; IoU~0.73; arrangement still not photo composition"
+  },
+  "status": "awaiting_founder_approval_of_formation_map",
+  "geometry": "NOT_CREATED"
+}

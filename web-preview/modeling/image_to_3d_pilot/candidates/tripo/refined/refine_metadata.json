@@ -1,0 +1,22 @@
+{
+  "method": "mirror_through_base_plus_voxel_remesh",
+  "scale_all": 1.25,
+  "scale_xy_extra": 1.12,
+  "effective_scale_xyz": [
+    1.4000000000000001,
+    1.4000000000000001,
+    1.25
+  ],
+  "bottom": {
+    "z_plane": 0.01875765625852182,
+    "voxel_size": 0.011252262944564792,
+    "verts": 116372,
+    "faces": 116370
+  },
+  "size_xyz": [
+    2.234159231185913,
+    2.2345147132873535,
+    2.2942702770233154
+  ],
+  "note": "Remesh drops Tripo UVs; use for shape approval. Raw textured GLB preserved."
+}

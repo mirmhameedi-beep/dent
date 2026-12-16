@@ -1,0 +1,15 @@
+{
+  "provider": "Tripo Studio",
+  "status": "completed",
+  "note": "Second H3.5 generation per founder request to keep work in Tripo. Free Retry and Multi-view require paid Upgrade on Free plan.",
+  "credits_before": 130,
+  "credits_after": 60,
+  "credits_spent": 70,
+  "project_id": "a1c1a960-4ce6-43bc-a2f3-f0ccd224824a",
+  "operation_id": "d543ef06-fd66-4cbd-bad6-d85fe24ea35c",
+  "ai_model": "H3.5 Preview",
+  "reported_faces": 4986852,
+  "reported_vertices": 2531334,
+  "workspace_url": "https://studio.tripo3d.ai/workspace/generate/a1c1a960-4ce6-43bc-a2f3-f0ccd224824a",
+  "local_glb": "candidates/tripo/raw_v2/tripo_studio_h35_pbr_meshopt_v2.glb"
+}
