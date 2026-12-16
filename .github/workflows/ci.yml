@@ -156,6 +156,8 @@ jobs:
     # Slow tier: `pytest -m slow` plus the opt-in Tier A topology test on the frozen rock and the
     # full-sample capture benchmark. Weekly and on demand; never blocks pull requests.
     # Does NOT include launch_slo (that is the separate honest-fail job below).
+    # Does NOT include completed_tip: that drill is ~1e6 committed k=1000 strikes and
+    # does not fit in 60 minutes. Deselecting it here is not a pass and not a cutover.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -187,7 +189,7 @@ jobs:
       - run: >-
           pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
           httpx==0.28.1 pytest==8.3.4 numpy
-      - run: pytest backend -v -m "slow or perf"
+      - run: pytest backend -v -m "(slow or perf) and not completed_tip"
 
   launch-slo:
     # Hard public-launch gate: e2e committed-strike p95 < 15 ms for chisel k=1,

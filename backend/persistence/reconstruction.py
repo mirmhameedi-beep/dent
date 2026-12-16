@@ -116,6 +116,12 @@ _EVENT_SELECT = """
     ORDER BY seq ASC
 """
 
+# Histories at or below this stay client-side so mid_replay_hook still runs
+# after the full result is loaded and before any apply. Longer histories
+# (a completed drill is L0/1000 ≈ 1e6 strikes, ~24 KiB of deltas each) stream
+# from a server-side cursor. Buffering that result is tens of GiB.
+_STREAM_REPLAY_AFTER = 10_000
+
 
 def _apply_event_rows(
     *,
@@ -279,6 +285,8 @@ def replay_events_after(
 
     ``mid_replay_hook`` is test-only coordination after events are loaded and
     before they are applied. Default ``None`` is a no-op in production.
+    Histories longer than ``_STREAM_REPLAY_AFTER`` skip the hook path and
+    stream rows. The hook is not used for those histories.
     """
     baseline_seq = int(state.state_version)
     if target_seq < baseline_seq:
@@ -294,26 +302,54 @@ def replay_events_after(
         )
 
     expected_rows = target_seq - baseline_seq
-    with conn.cursor() as cur:
-        cur.execute(_EVENT_SELECT, (stone_id, baseline_seq, target_seq))
-        rows = cur.fetchall()
-
-    if len(rows) != expected_rows:
-        raise ReconstructionError(
-            f"missing events after seq={baseline_seq}: "
-            f"got {len(rows)} rows, want {expected_rows}"
+    params = (stone_id, baseline_seq, target_seq)
+    if mid_replay_hook is not None or expected_rows <= _STREAM_REPLAY_AFTER:
+        with conn.cursor() as cur:
+            cur.execute(_EVENT_SELECT, params)
+            rows = cur.fetchall()
+        if len(rows) != expected_rows:
+            raise ReconstructionError(
+                f"missing events after seq={baseline_seq}: "
+                f"got {len(rows)} rows, want {expected_rows}"
+            )
+        if mid_replay_hook is not None:
+            mid_replay_hook()
+        tip_digest = _apply_event_rows(
+            stone_id=stone_id,
+            state=state,
+            tip_digest=baseline_event_chain_digest,
+            rows=rows,
+            expected_engine_version=expected_engine_version,
         )
+    else:
+        if conn.autocommit:
+            raise ReconstructionError(
+                "long replay needs autocommit=False so strike_events can stream"
+            )
+        seen = 0
+        cname = f"dent_replay_{uuid.uuid4().hex[:12]}"
+        with conn.cursor(name=cname) as cur:
+            cur.itersize = 4
+            cur.execute(_EVENT_SELECT, params)
 
-    if mid_replay_hook is not None:
-        mid_replay_hook()
+            def _rows():
+                nonlocal seen
+                for row in cur:
+                    seen += 1
+                    yield row
 
-    tip_digest = _apply_event_rows(
-        stone_id=stone_id,
-        state=state,
-        tip_digest=baseline_event_chain_digest,
-        rows=rows,
-        expected_engine_version=expected_engine_version,
-    )
+            tip_digest = _apply_event_rows(
+                stone_id=stone_id,
+                state=state,
+                tip_digest=baseline_event_chain_digest,
+                rows=_rows(),
+                expected_engine_version=expected_engine_version,
+            )
+        if seen != expected_rows:
+            raise ReconstructionError(
+                f"missing events after seq={baseline_seq}: "
+                f"got {seen} rows, want {expected_rows}"
+            )
 
     if state.state_version != target_seq:
         raise ReconstructionError(

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
@@ -21,13 +22,14 @@ from persistence.pinned_capture import export_dentsnp1_from_capture
 from persistence.snapshot_publish import (
     verify_and_publish_snapshot,
 )
+from persistence.reconstruction import reconstruct_to_seq
 from persistence.snapshot_recovery import (
     RecoveryOutcome,
     RecoverySource,
     recover_stone_state,
 )
-from persistence.tests.conftest import face_ray, miss_ray
-from physics.constants import SNAPSHOT_FORMAT_VERSION
+from persistence.tests.conftest import cell_center_fix, face_ray, miss_ray
+from physics.constants import GRID_L, L0_LIFETIME, SNAPSHOT_FORMAT_VERSION
 from physics.state import SNAPSHOT_HEADER_STRUCT
 from physics.tests.test_dentsnp1_golden_equivalence import build_completed
 
@@ -96,7 +98,7 @@ def _pointer(dsn: str, stone_id: uuid.UUID) -> dict:
                    last_verified_at_seq, last_verified_at_state_version,
                    snapshot_schedule_baseline_seq,
                    event_chain_digest, seq, state_version,
-                   life_spent, mass_dfix, occupied_count, iso_count,
+                   life_spent, "L0", mass_dfix, occupied_count, iso_count,
                    consumed_ordinary_dfix, terminal_disposal_dfix, completed,
                    quarantined
             FROM stones WHERE stone_id=%s
@@ -241,13 +243,10 @@ def test_recovery_mixed_accepted_rejected(service, stone_id, principal, asset):
 
 
 def test_recovery_completed_stone(service, stone_id, asset, clean_db):
-    """Completed DENTSNP1 loads and a completed durable tip recovers completed=True.
+    """Fixture-only: completed DENTSNP1 bytes round-trip, and a live tip flag matches PostgreSQL.
 
-    Full online carve-to-completion is expensive; this test publishes a verified
-    snapshot of a physics-fixture completed state only after aligning the
-    durable tip accounting via a controlled SQL+event setup is out of scope.
-    Instead: prove completed snapshot bytes restore completed, then recover a
-    live tip and assert the completed flag matches PostgreSQL.
+    This does not carve. The online strike-path carve is
+    ``test_slow_drill_completed_tip_recovery`` (marked slow).
     """
     from physics.state import StoneState
 
@@ -267,6 +266,230 @@ def test_recovery_completed_stone(service, stone_id, asset, clean_db):
     assert result.success
     assert result.completed == bool(tip["completed"])
     assert service.cache.get(stone_id).completed == bool(tip["completed"])
+
+
+def test_streamed_replay_matches_short_tip(service, stone_id, principal, asset, monkeypatch):
+    """Server-side replay matches a short tip. The completed drill depends on this path."""
+    import persistence.reconstruction as reconstruction
+
+    monkeypatch.setattr(reconstruction, "_STREAM_REPLAY_AFTER", 0)
+    _accept_n(service, stone_id, principal, 3)
+    storage = InMemoryObjectStorage()
+    _publish_at(service, storage, asset, stone_id, 2)
+    _accept_n(service, stone_id, principal, 1)
+    tip = _pointer(service.dsn, stone_id)
+    assert int(tip["seq"]) == 4
+    _clear_cache(service)
+    result = _recover(service, storage, asset, stone_id)
+    assert result.success
+    assert result.recovered_seq == int(tip["seq"])
+    assert result.events_replayed == 2
+    with psycopg.connect(service.dsn, row_factory=dict_row) as conn:
+        recon = reconstruct_to_seq(
+            conn,
+            stone_id=stone_id,
+            asset=asset,
+            target_seq=int(tip["seq"]),
+            compute_tip_fingerprint=True,
+        )
+    assert result.event_chain_digest == tip["event_chain_digest"]
+    assert result.physical_fingerprint == recon.tip_physical_fingerprint
+    assert result.completed == bool(tip["completed"]) == recon.state.completed
+
+
+def _completion_rays():
+    """Rays that can keep hitting a shrinking stone. face_ray is first."""
+    rays = [face_ray()]
+    seen = {rays[0]}
+    offsets = (
+        (0, 0, 160_000),
+        (0, 0, -160_000),
+        (0, 160_000, 0),
+        (0, -160_000, 0),
+        (160_000, 0, 0),
+        (-160_000, 0, 0),
+    )
+    for i in range(8, GRID_L - 8, 10):
+        for j in range(8, GRID_L - 8, 10):
+            for k in range(8, GRID_L - 8, 10):
+                target = cell_center_fix(i, j, k)
+                for dx, dy, dz in offsets:
+                    origin = (target[0] + dx, target[1] + dy, target[2] + dz)
+                    direction = (
+                        target[0] - origin[0],
+                        target[1] - origin[1],
+                        target[2] - origin[2],
+                    )
+                    ray = (origin, direction)
+                    if ray not in seen:
+                        seen.add(ray)
+                        rays.append(ray)
+    return rays
+
+
+def _drill_req(stone_id, origin, direction) -> StrikeRequest:
+    return StrikeRequest(
+        stone_id=stone_id,
+        client_strike_uuid=uuid.uuid4(),
+        origin_fix=origin,
+        dir_fix=direction,
+        tool_class="drill",
+    )
+
+
+def _next_accepting_drill_ray(state, rays, start: int):
+    """Next ray evaluate_strike accepts. Does not persist a rejection."""
+    n = len(rays)
+    for step in range(1, n):
+        i = (start + step) % n
+        origin, direction = rays[i]
+        prop = state.evaluate_strike(origin, direction, 1000)
+        if prop.ok:
+            return i, origin, direction
+    return None
+
+
+def _carve_drill_until_completed(service, stone_id, principal) -> dict:
+    """Accepted drill strikes through stone_service until stones.completed.
+
+    L0 is 1_000_000_000 and drill k is 1000, so this is 1_000_000 commits when
+    every strike is accepted. Rejections do not spend life. The same ray is
+    reused until it misses or is rejected, then another ray is chosen in memory.
+    """
+    rays = _completion_rays()
+    cursor = 0
+    origin, direction = rays[0]
+    accepted = 0
+    retargets = 0
+    started = time.perf_counter()
+    strike_cap = L0_LIFETIME // 1000
+    last = None
+    while accepted < strike_cap:
+        state = service.cache.get(stone_id)
+        assert state is not None and state.completed is False
+        last = service.process_strike(
+            principal, _drill_req(stone_id, origin, direction)
+        )
+        if last.outcome_kind == "accepted":
+            assert last.k_req == 1000
+            assert last.k_eff > 0
+            accepted += 1
+            if last.reason == "terminal_disposal":
+                break
+            if accepted % 5000 == 0:
+                now = service.cache.get(stone_id)
+                print(
+                    "completed-tip carve "
+                    f"accepted={accepted} life={now.life_spent} "
+                    f"retargets={retargets} "
+                    f"elapsed_s={time.perf_counter() - started:.1f}",
+                    flush=True,
+                )
+            continue
+        retargets += 1
+        if retargets > 100_000:
+            tip = _pointer(service.dsn, stone_id)
+            raise AssertionError(
+                "drill retarget budget exhausted "
+                f"accepted={accepted} life={tip['life_spent']} "
+                f"mass={tip['mass_dfix']} last={last.outcome_kind}/{last.reason}"
+            )
+        state = service.cache.get(stone_id)
+        assert state is not None
+        found = _next_accepting_drill_ray(state, rays, cursor)
+        if found is None:
+            tip = _pointer(service.dsn, stone_id)
+            raise AssertionError(
+                "no accepting drill ray "
+                f"accepted={accepted} life={tip['life_spent']} "
+                f"mass={tip['mass_dfix']} occupied={tip['occupied_count']} "
+                f"iso={tip['iso_count']} last={last.outcome_kind}/{last.reason}"
+            )
+        cursor, origin, direction = found
+        if retargets <= 5 or retargets % 100 == 0:
+            print(
+                "completed-tip retarget "
+                f"n={retargets} accepted={accepted} "
+                f"from={last.outcome_kind}/{last.reason}",
+                flush=True,
+            )
+    tip = _pointer(service.dsn, stone_id)
+    assert tip["completed"] is True, (
+        f"stones.completed is false after {accepted} accepted drill strikes "
+        f"(life={tip['life_spent']} last={None if last is None else last.reason})"
+    )
+    assert int(tip["life_spent"]) == int(tip["L0"])
+    assert int(tip["seq"]) == accepted
+    print(
+        "completed-tip carve done "
+        f"accepted={accepted} retargets={retargets} seq={tip['seq']} "
+        f"elapsed_s={time.perf_counter() - started:.1f}",
+        flush=True,
+    )
+    return tip
+
+
+@pytest.mark.slow
+@pytest.mark.completed_tip
+def test_slow_drill_completed_tip_recovery(service, stone_id, principal, asset):
+    """Carve with the drill until stones.completed, publish, recover, match reconstruct.
+
+    Marked slow and completed_tip. Default addopts deselect slow tests.
+    The weekly 60-minute backend-slow job also deselects completed_tip: this
+    is 1_000_000 committed k=1000 strikes plus two full replays. That
+    exclusion is not a pass.
+
+    Not a production cutover. Not Railway. Not the concurrent 15 ms chase.
+    """
+    from persistence.contracts import PHYSICS_ENGINE_VERSION
+
+    _carve_drill_until_completed(service, stone_id, principal)
+    tip = _pointer(service.dsn, stone_id)
+    assert tip["completed"] is True
+    seq = int(tip["seq"])
+    storage = InMemoryObjectStorage()
+    _publish_at(service, storage, asset, stone_id, seq)
+    published = _pointer(service.dsn, stone_id)
+    assert published["completed"] is True
+    assert int(published["last_snapshot_seq"]) == seq
+    assert int(published["seq"]) == seq
+    _clear_cache(service)
+    assert service.cache.get(stone_id) is None
+    result = _recover(service, storage, asset, stone_id)
+    with psycopg.connect(service.dsn, row_factory=dict_row) as conn:
+        recon = reconstruct_to_seq(
+            conn,
+            stone_id=stone_id,
+            asset=asset,
+            target_seq=seq,
+            expected_engine_version=PHYSICS_ENGINE_VERSION,
+            compute_tip_fingerprint=True,
+        )
+    after = _pointer(service.dsn, stone_id)
+    cache_state = service.cache.get(stone_id)
+    assert result.success
+    assert result.outcome == RecoveryOutcome.SUCCESS_SNAPSHOT
+    assert result.snapshot_seq == seq
+    assert result.events_replayed == 0
+    assert result.recovered_seq == seq == int(after["seq"])
+    assert result.completed is True
+    assert after["completed"] is True
+    assert recon.state.completed is True
+    assert cache_state is not None and cache_state.completed is True
+    assert result.event_chain_digest == after["event_chain_digest"]
+    assert result.event_chain_digest == recon.tip_event_chain_digest
+    assert result.physical_fingerprint == recon.tip_physical_fingerprint
+    assert cache_state.physical_fingerprint() == recon.tip_physical_fingerprint
+    assert result.life_spent == int(after["life_spent"]) == recon.state.life_spent
+    assert int(after["life_spent"]) == int(after["L0"])
+    assert result.mass_dfix == int(after["mass_dfix"]) == recon.state.mass_dfix
+    assert result.occupied_count == int(after["occupied_count"]) == recon.state.occupied_count
+    assert result.iso_count == int(after["iso_count"]) == recon.state.iso_count
+    assert result.consumed_ordinary == int(after["consumed_ordinary_dfix"])
+    assert result.terminal_disposal == int(after["terminal_disposal_dfix"])
+    assert result.terminal_disposal == recon.state.terminal_disposal
+    assert after["quarantined"] is False
+    assert after["last_snapshot_seq"] == seq
 
 
 # ---------------------------------------------------------------------------

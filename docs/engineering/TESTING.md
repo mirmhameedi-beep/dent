@@ -16,6 +16,7 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Class A/B snapshot recovery on moto | `pytest backend/persistence/tests/test_snapshot_recovery_s3.py -q` | Postgres plus boto3 and moto. In-process moto, not `s3_live`. Constructs `S3ObjectStorage` directly; the default factory stays in-memory. Included in the default suite. A green run is not a live bucket or a cutover. |
 | S3 adapter against a real endpoint | `pytest -o addopts= -m s3_live backend/persistence/tests/test_object_storage_s3_live.py` | `DENT_S3_INTEGRATION=1` plus `DENT_S3_ENDPOINT_URL`, bucket, and keys. Fails if the endpoint is down or rejects conditional writes. Deselected by default; deselection is not live coverage. |
 | Class C process-kill recovery | `pytest -o addopts= -m class_c backend/persistence/tests/test_snapshot_class_c.py` | Postgres. Marked `slow` and `class_c` (off the PR fast tier). Local process death and a fresh interpreter. Directory store plus a shared moto S3 server (not `s3_live`, not a live bucket). Not a launch-SLO result. |
+| Completed-tip carve and recovery | `pytest -o addopts= -m "slow and completed_tip" backend/persistence/tests/test_snapshot_recovery.py::test_slow_drill_completed_tip_recovery` | Postgres. Drill through `stone_service` until `stones.completed`, then publish, clear cache, `recover_stone_state`, match `reconstruct_to_seq` including `completed=True`. About 1_000_000 committed k=1000 strikes. Marked `slow`, so default addopts deselect it. Also marked `completed_tip` so the 60-minute weekly job skips it. That skip is not a pass. Not a cutover. |
 | Everything | `pytest backend -m "slow or not slow"` | still excludes `launch_slo` and `s3_live` unless you also select them |
 | Preview proxy | `pytest web-preview/tests` | `pip install -r web-preview/requirements.txt httpx pytest` |
 | Preview mesh generation | `pytest web-preview/tests -m slow` | numpy and scikit-image (skips if absent) |
@@ -23,7 +24,7 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Cython `_fast_core` build + py↔Cython equivalence | `cd backend/physics && python setup.py build_ext --inplace`, then `PYTHONPATH=backend pytest backend/physics/tests/test_equivalence_py_vs_cython.py` | `build-essential`, `setuptools`, `Cython`. Params with `use_fast_core=True` skip (or fail when `DENT_REQUIRE_FAST_CORE=1`) if the extension is missing — they do not silently re-run pure Python. |
 
 Markers (registered in `backend/pytest.ini`): `slow`, `postgres` (added automatically to any test that uses the
-database fixtures), `perf`, `pr_correctness` (small PR-gated slow subset), `launch_slo` (hard launch gate; excluded by default addopts), `s3_live` (real S3-compatible endpoint; excluded by default; selecting it without a working endpoint fails), `class_c` (OS process-kill recovery; also marked `slow`, so the default fast tier skips it; the weekly `backend-slow` job runs it with the other slow tests).
+database fixtures), `perf`, `pr_correctness` (small PR-gated slow subset), `launch_slo` (hard launch gate; excluded by default addopts), `s3_live` (real S3-compatible endpoint; excluded by default; selecting it without a working endpoint fails), `class_c` (OS process-kill recovery; also marked `slow`, so the default fast tier skips it; the weekly `backend-slow` job runs it with the other slow tests), `completed_tip` (full drill carve to a completed tip; also marked `slow`; weekly job deselects it because it does not fit in 60 minutes — that deselect is not a pass).
 
 ## Fast core fail-closed
 
@@ -48,7 +49,7 @@ Pull requests and pushes to `main` (not the weekly schedule) run:
 | `launch-slo` | Hard assert: e2e committed-strike **p95 &lt; 15 ms** for chisel k=1, hammer k=100, drill k=1000 (required; passes after remediation). No `continue-on-error`. No chisel-only waiver. PR/push use reduced N (same threshold); schedule/`workflow_dispatch` use full N. Concurrent 8-worker same-stone load is in the report only (full-sample p95 23.8 ms after in-process coalescing — unmet, not hard-asserted). Does **not** authorise production cutover. |
 | `web-preview` / `web` / `app` / `container` | preview proxy, node web, iOS, deploy image smoke |
 
-Weekly schedule and `workflow_dispatch` run `backend-slow` (`-m "slow or perf"` with `DENT_RUN_SLOW_TIER_A=1` and 200-sample perf). Full Tier A / heavy perf stay off the PR path.
+Weekly schedule and `workflow_dispatch` run `backend-slow` (`-m "(slow or perf) and not completed_tip"` with `DENT_RUN_SLOW_TIER_A=1` and 200-sample perf). Full Tier A / heavy perf stay off the PR path. `completed_tip` stays off that job because the carve is about 1_000_000 committed drill strikes. Leaving it out of the 60-minute job is not a pass.
 
 ### Launch SLO integrity (do not soften)
 
