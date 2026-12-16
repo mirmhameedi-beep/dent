@@ -62,7 +62,7 @@ def test_dirty_versioned_fingerprint_lifecycle(loaded_asset):
 
 def test_snapshot_always_verifies_canonical_fingerprint_even_when_dirty(loaded_asset):
     st = StoneState.from_asset(loaded_asset, verify_invariants=False)
-    orig, direction = ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41))
+    orig, direction = ray_from_to_fix(world_to_fix(0.05, 1.45, 0.35), cell_center_fix(37, 40, 49))
     p1 = st.evaluate_strike(orig, direction, 100)
     st.apply_proposal(p1)
     assert st.fingerprint_dirty is True

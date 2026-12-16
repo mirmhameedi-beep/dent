@@ -105,11 +105,13 @@ def test_sub_iso_lifecycle_crosses_iso_and_reaches_zero_exact_conservation():
     )
 
 
-def test_canonical_rock_multi_strike_sub_iso_and_conservation(loaded_asset):
-    """Run multi-strike k=1000 sequence on an exposed ridge of dent_stone_v1.bin
+def test_canonical_rock_multi_strike_sub_iso_and_conservation(archived_provisional_asset):
+    """Run multi-strike k=1000 sequence on the archived Stage 1 provisional tip
     until at least one cell crosses ISO=120 downward; assert invariants every strike.
+
+    Needle tip (19, 44, 36) exists on the archived provisional rock, not on frozen rock 2.
     """
-    st = StoneState.from_asset(loaded_asset, verify_invariants=False)
+    st = StoneState.from_asset(archived_provisional_asset, verify_invariants=False)
     # Aim straight at the sharp tip (19, 44, 36) from above (+Y) so the tip itself
     # erodes cleanly downward from 125.0 across ISO=120 into the sub-ISO shell!
     target = cell_center_fix(19, 44, 36)

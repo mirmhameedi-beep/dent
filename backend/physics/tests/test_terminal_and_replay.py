@@ -116,11 +116,17 @@ def test_snapshot_and_delta_roundtrip_and_tamper_detection(loaded_asset):
         StoneState.from_snapshot(bytes(bad_snap), loaded_asset.hardness_q8)
 
 
-def test_deterministic_replay_100_mixed_strikes_and_simulated_commit_failure(loaded_asset):
+def test_deterministic_replay_100_mixed_strikes_and_simulated_commit_failure(
+    archived_provisional_asset,
+):
     """Section 5 Test 8: 100 mixed strikes (hits + misses + Tier A rejected split)
     with simulated mid-transaction DB failure (evaluate without apply) +
     mid-run snapshot replay -> bit-for-bit identical fingerprints across all runs.
     """
+    # Needle-tip Tier A mix remains on the archived Stage 1 provisional rock.
+    # (Frozen Tripo bake lacks that researched tip; see ASSET_FREEZE_RECORD.json.)
+    loaded_asset = archived_provisional_asset
+
     # Build deterministic 100-strike mixed workload including:
     #   - 42 neck strikes at (19,42,36) (guarantees hitting real Tier A split reject!)
     #   - hits on central peak, foreground face, deep crevice, side ridge across k=1,100,1000

@@ -97,7 +97,7 @@ def compute_physical_fingerprint(
     *,
     use_fast_core: bool = True,
 ) -> str:
-    """Canonical SHA-256 physical-state fingerprint (`aab34781...20` format).
+    """Canonical SHA-256 physical-state fingerprint (`0deede75...13` format).
 
     Uses _fast_core ASCII formatter when available; falls back seamlessly to
     pure-Python reference implementation with bit-for-bit identical output.

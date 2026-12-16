@@ -405,7 +405,10 @@ At Gate 2.2.4 completion, Gates **2.2.5–2.2.8** were still incomplete. Gate **
 - Object-storage provider selection remains unresolved.
 - Gate **2.2.6** recovery is documented in §11; Gates **2.2.7–2.2.8** remain incomplete (retention, fault-inject/perf, production provider, workers, Railway/API).
 - Public committed-strike p95 &lt; 15 ms remains unmet.
-- Canonical asset remains provisional (not production-frozen).
+- Physics genesis asset is **frozen** (Tripo rock 2, 2026-12-12;
+  `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE` / `ASSET_FREEZE_RECORD.json`). **Stage 2 /
+  production cutover** remains incomplete and **not authorised** (`production_cutover:
+  not_authorised`).
 
 ---
 
@@ -473,7 +476,7 @@ For candidate sequence P and authoritative tip T:
 - Production object-storage provider still unresolved.
 - Gate **2.2.7** retention/cleanup is documented in §12; Gate **2.2.8** remains incomplete.
 - Public committed-strike p95 &lt; 15 ms remains unmet.
-- Canonical asset remains provisional (not production-frozen).
+- Physics genesis frozen (Tripo rock 2 / `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`); production cutover not authorised.
 
 ---
 
@@ -573,7 +576,7 @@ PostgreSQL behaviour established: both paths serialise on `SELECT … FOR UPDATE
 - Unregistered orphan object cleanup out of scope.
 - Gate **2.2.8** is documented in §13 (conditionally complete: persistence correctness accepted by independent review; overall supported-tool launch p95 unmet).
 - Public committed-strike p95 &lt; 15 ms remains unmet for all currently supported tools (`PERMITTED_TOOLS = (1, 100, 1000)`).
-- Canonical asset provisional.
+- Physics genesis frozen; production cutover not authorised.
 
 ---
 
@@ -589,7 +592,7 @@ PostgreSQL behaviour established: both paths serialise on `SELECT … FOR UPDATE
 - Durable PostgreSQL completed-tip recovery: **not yet demonstrated**.
 - Production object storage and workers: **not implemented**.
 - Railway / production-like performance: **not qualified**.
-- Canonical asset: **still provisional**.
+- Canonical asset: **physics-genesis frozen** (production cutover not authorised).
 
 Do **not** mark the overall launch performance requirement complete. There is **no** founder-approved waiver restricting the SLO to Chisel k=1.
 
@@ -688,7 +691,7 @@ Chisel phase p95 (ms): pool_acquire 0.04, **row_lock ≈1.80**, idempotency 0.63
 | Durable completed-tip recovery | Not demonstrated |
 | Cloud object-storage adapter / deployed workers | Not implemented |
 | Railway / production-like network + pool sizing | Not qualified |
-| Canonical asset freeze | Still provisional |
+| Canonical asset freeze | Physics genesis frozen; production cutover not authorised |
 
 | Established locally (A/B interrupts, in-memory adapter) | Still outstanding |
 |---|---|
@@ -698,7 +701,7 @@ Chisel phase p95 (ms): pool_acquire 0.04, **row_lock ≈1.80**, idempotency 0.63
 | Local loopback latency (Chisel met; Hammer/Drill unmet) | Railway / production-like network qualification |
 
 ### Asset / physics
-Canonical asset remains **provisional**. Drills assert tip `asset_binary_sha256` / hardness / engine identity match the declared asset used for capture, verify, and recovery.
+Physics genesis is **frozen** (`FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`); production cutover remains **not authorised**. Drills assert tip `asset_binary_sha256` / hardness / engine identity match the declared asset used for capture, verify, and recovery.
 
 ### Test commands and outcomes (Gate 2.2.8)
 Correctness evidence is distinct from performance evidence and from production qualification. The independent Gate 2.2.8 acceptance audit reviewed available execution evidence and did **not** itself re-run these suites.
@@ -730,6 +733,6 @@ git diff --check
 - Durable completed-tip recovery: not yet demonstrated.
 - Production object storage and workers: not implemented.
 - Railway performance: not qualified.
-- Canonical asset: still provisional.
+- Canonical asset: physics-genesis frozen; production cutover not authorised.
 
 Do **not** treat the overall launch performance gate as complete merely because Chisel passes.

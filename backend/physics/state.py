@@ -471,7 +471,7 @@ class StoneState:
         return self._cached_fp, self.state_version
 
     def physical_fingerprint(self) -> str:
-        """Return exact canonical SHA-256 physical-state fingerprint (`aab34781...20` format)."""
+        """Return exact canonical SHA-256 physical-state fingerprint (`0deede75...13` format)."""
         fp, _ = self.physical_fingerprint_with_version()
         return fp
 

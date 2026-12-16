@@ -55,12 +55,13 @@ def _ref_trilerp_legacy(stone: StoneState, wx: float, wy: float, wz: float) -> f
 @pytest.mark.parametrize(
     "label,origin_w,target_ijk",
     [
-        ("central_peak", (0.25, 1.45, 0.25), (43, 53, 41)),
-        ("foreground_face", (0.05, 0.05, 1.45), (36, 36, 36)),
-        ("deep_crevice", (-0.10, 0.15, 1.45), (32, 40, 36)),
-        ("side_ridge", (1.45, 0.05, 0.05), (48, 36, 36)),
-        ("back_face", (0.0, 0.0, -1.45), (36, 36, 36)),
-        ("base_upward", (0.0, -1.45, 0.0), (36, 36, 36)),
+        # Retargeted to frozen Tripo→72³ bake (founder freeze 2026-12-09).
+        ("central_peak", (0.05, 1.45, 0.35), (37, 40, 49)),
+        ("foreground_face", (0.0, 0.0, 1.45), (34, 17, 56)),
+        ("mid_body", (-0.10, 0.10, 1.45), (34, 17, 36)),
+        ("side_ridge", (1.45, 0.05, 0.05), (54, 17, 36)),
+        ("back_face", (0.0, 0.0, -1.45), (34, 17, 16)),
+        ("base_upward", (0.0, -1.45, 0.0), (34, 6, 36)),
     ],
 )
 def test_raycast_matches_independent_trilinear_reference(

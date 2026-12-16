@@ -115,10 +115,10 @@ def test_normal_strikes_and_aa_shell_equivalence(loaded_asset, k_tool: int):
     assert s_cy.using_fast_core
 
     rays = [
-        ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41)),
+        ray_from_to_fix(world_to_fix(0.05, 1.45, 0.35), cell_center_fix(37, 40, 49)),
         ray_from_to_fix(world_to_fix(0.05, 0.05, 1.45), cell_center_fix(36, 36, 36)),
-        ray_from_to_fix(world_to_fix(-0.10, 0.15, 1.45), cell_center_fix(32, 40, 36)),
-        ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(48, 36, 36)),
+        ray_from_to_fix(world_to_fix(0.0, 0.10, 1.45), cell_center_fix(34, 17, 36)),
+        ray_from_to_fix(world_to_fix(1.45, 0.05, 0.05), cell_center_fix(54, 17, 36)),
     ]
     for orig, direction in rays:
         p_py = s_py.evaluate_strike(orig, direction, k_tool, compute_fingerprint=False)
@@ -148,10 +148,16 @@ def test_misses_equivalence(loaded_asset):
     _assert_states_identical(s_py, s_cy)
 
 
-def test_tier_a_and_tier_b_topology_rejection_equivalence(loaded_asset):
-    # Tier A: reachable permitted-tool split from canonical rock
-    s_py = StoneState.from_asset(loaded_asset, verify_invariants=False, use_fast_core=False)
-    s_cy = StoneState.from_asset(loaded_asset, verify_invariants=False, use_fast_core=True)
+def test_tier_a_and_tier_b_topology_rejection_equivalence(
+    archived_provisional_asset, loaded_asset
+):
+    # Tier A: needle-tip permitted-tool split on archived Stage 1 provisional
+    s_py = StoneState.from_asset(
+        archived_provisional_asset, verify_invariants=False, use_fast_core=False
+    )
+    s_cy = StoneState.from_asset(
+        archived_provisional_asset, verify_invariants=False, use_fast_core=True
+    )
 
     target = cell_center_fix(19, 42, 36)
     orig, d = ray_from_to_fix((target[0] - 80_000, target[1] - 25_000, target[2]), target)
@@ -171,14 +177,16 @@ def test_tier_a_and_tier_b_topology_rejection_equivalence(loaded_asset):
     assert rejected
     _assert_states_identical(s_py, s_cy)
 
-    # Tier B: synthetic k=50,000 rollback stress test
+    # Tier B: synthetic k=50,000 rollback stress on frozen rock 2 geometry
     dens = array("I", loaded_asset.density)
     hard = array("H", loaded_asset.hardness_q8)
-    bridge = (43, 51, 41)
+    bridge = (35, 39, 47)
     for x in range(GRID_L):
         for z in range(GRID_L):
-            if (x, 51, z) != bridge:
-                dens[ijk_to_p(x, 51, z)] = 0
+            if (x, 39, z) != bridge:
+                dens[ijk_to_p(x, 39, z)] = 0
+    dens[ijk_to_p(37, 40, 49)] = max(dens[ijk_to_p(37, 40, 49)], ISO_THRESH_DFIX + 100_000)
+    dens[ijk_to_p(35, 38, 47)] = max(dens[ijk_to_p(35, 38, 47)], ISO_THRESH_DFIX + 100_000)
     dens[ijk_to_p(*bridge)] = ISO_THRESH_DFIX + 50_000
 
     b_py = StoneState(dens, hard, verify_invariants=True, use_fast_core=False)
@@ -275,7 +283,8 @@ def test_terminal_disposal_equivalence(loaded_asset):
     _assert_states_identical(s_py, s_cy)
 
 
-def test_deterministic_100_strike_replay_equivalence(loaded_asset):
+def test_deterministic_100_strike_replay_equivalence(archived_provisional_asset):
+    # Neck / topology mix requires the archived Stage 1 provisional needle tip.
     neck_tgt = cell_center_fix(19, 42, 36)
     neck_ray = ray_from_to_fix((neck_tgt[0] - 80_000, neck_tgt[1] - 25_000, neck_tgt[2]), neck_tgt)
     peak_ray = ray_from_to_fix(world_to_fix(0.25, 1.45, 0.25), cell_center_fix(43, 53, 41))
@@ -298,8 +307,12 @@ def test_deterministic_100_strike_replay_equivalence(loaded_asset):
         strikes.append((r[0], r[1], k))
     assert len(strikes) == 100
 
-    s_py = StoneState.from_asset(loaded_asset, verify_invariants=False, use_fast_core=False)
-    s_cy = StoneState.from_asset(loaded_asset, verify_invariants=False, use_fast_core=True)
+    s_py = StoneState.from_asset(
+        archived_provisional_asset, verify_invariants=False, use_fast_core=False
+    )
+    s_cy = StoneState.from_asset(
+        archived_provisional_asset, verify_invariants=False, use_fast_core=True
+    )
 
     props_py = s_py.replay_strikes(strikes, compute_fingerprint=False)
     props_cy = s_cy.replay_strikes(strikes, compute_fingerprint=False)
@@ -313,6 +326,10 @@ def test_deterministic_100_strike_replay_equivalence(loaded_asset):
     snap_cy = s_cy.export_snapshot()
     snap_py = s_py.export_snapshot()
     assert snap_cy == snap_py
-    restored_py = StoneState.from_snapshot(snap_cy, loaded_asset.hardness_q8, use_fast_core=False)
-    restored_cy = StoneState.from_snapshot(snap_py, loaded_asset.hardness_q8, use_fast_core=True)
+    restored_py = StoneState.from_snapshot(
+        snap_cy, archived_provisional_asset.hardness_q8, use_fast_core=False
+    )
+    restored_cy = StoneState.from_snapshot(
+        snap_py, archived_provisional_asset.hardness_q8, use_fast_core=True
+    )
     _assert_states_identical(restored_py, restored_cy)

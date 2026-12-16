@@ -40,7 +40,7 @@ This document designs the durable shared-stone persistence layer that will make 
 | 2 | Snapshots | **Async** creation; trigger `min(25,000 strikes, 1,000,000 life units, 10 minutes)`; pinned-state protocol required |
 | 3 | Latency | E2E committed-strike **p95 &lt; 15 ms** is a **hard public-launch requirement**; unproven until staging Postgres measurement; internal work may continue; public launch needs pass or **separate explicit waiver** |
 | 4 | Stone model | **Exactly one** global shared stone for v1; keep `stone_id` for extensibility; **single globally monotonic `seq`**; no multi-stone product functionality |
-| 5 | Asset freeze | Remains **provisional** during isolated Stage 2/staging; **must be formally frozen before any production-durable physical state** |
+| 5 | Asset freeze | **Physics genesis frozen** 2026-12-12 (`FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`). That freeze does **not** authorise production-durable cutover; Stage 2 / Railway / `main` merge still need separate founder approval (`production_cutover: not_authorised`) |
 | 6 | Historical archive | **Immutable compressed object storage** for verified old event partitions; active recovery data stays in PostgreSQL; provider chosen at implementation |
 | 7 | Legacy shadow | **No SQLite dual-write**; isolated staging + feature-flagged rollout; only one authoritative writer |
 
@@ -774,18 +774,22 @@ Minimum signals before public launch:
 
 ---
 
-## Part C — Canonical asset (provisional)
+## Part C — Canonical asset (physics genesis frozen; production cutover incomplete)
 
 | Field | Value |
 |---|---|
 | Path | `backend/physics/assets/dent_stone_v1.bin` |
-| Status | `PROVISIONAL_STAGE1_TEST_ASSET_NOT_FROZEN` |
-| Binary SHA-256 | `215599b8db7e3557452ec96bdc31cc1963ba03a488b6f1312b8b75e41b7c4f07` |
-| Payload SHA-256 | `f9c4c90d568b80b072072eb2e4adaf3de2fba403c4f734df92f7ced14db03349` |
-| Physical FP | `aab34781c745876a69b47027ad1fd6778636ea7b54fb36fc753b6d516b023a20` |
-| Source pickle SHA-256 | `25cb8f6051b2c84bc7fae0a8d3d86ce461c2f58ee98449d9fd5d42a4931a5b2f` |
+| Status | `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE` (physics genesis freeze 2026-12-12) |
+| Freeze record | `backend/physics/assets/ASSET_FREEZE_RECORD.json` |
+| Binary SHA-256 | `5a6d084d606176ca3bd1ba8a036785178e773f1923ad6542122786f167511465` |
+| Payload SHA-256 | `a9a44e86fafa3d1600510feadba48db62b89ed2165bac755b6d23db4f2f13c06` |
+| Physical FP | `0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13` |
+| Archived Stage 1 provisional | `assets/archive/dent_stone_v1_stage1_provisional.bin` (status was `PROVISIONAL_STAGE1_TEST_ASSET_NOT_FROZEN`) |
 
-**Approved:** provisional during isolated Stage 2/staging; **formal freeze required before any production-durable physical state**. This documentation task does not freeze or modify the asset.
+**Current honesty:** physics genesis is founder-frozen (Tripo rock 2). Decisions still record
+`production_cutover: not_authorised` and `main_merge: not_authorised`. Stage 2 completion and
+production-durable cutover remain separate gates — do not treat the genesis freeze as production
+cutover.
 
 ---
 
@@ -800,7 +804,7 @@ Minimum signals before public launch:
 | **G4** | Multi-instance correctness proven (2–8 workers; stale cache reload) |
 | **G5** | Snapshots + replay verified; **cold start** computes and records tip physical FP (§6.8); event-chain digest verified; quarantine on divergence |
 | **G6** | PostgreSQL e2e committed-strike **p95 measured**; **&lt;15 ms is a hard public-launch gate and remains unproven** until staging measurement (separate waiver only if explicitly granted) |
-| **G7** | Canonical asset **frozen** before any production-durable physical state |
+| **G7** | Canonical asset **physics-genesis frozen** before any production-durable physical state (genesis freeze recorded 2026-12-12; **production cutover still a separate G9**) |
 | **G8** | Feature-flagged staging soak; single authoritative writer; **no** SQLite dual-write; configurable server-side rate limits exercised in abuse tests (numeric budgets founder-approved before public launch) |
 | **G9** | Separate explicit founder authorisation for production/Railway cutover **and** for starting Stage 2 implementation |
 
@@ -814,7 +818,7 @@ Minimum signals before public launch:
 | RTO/RPO targets for archive restore | **Require measurement on staging + founder approval** (restore drill numbers are estimates until then) |
 | Numeric rate-limit / abuse budgets | **Required before public launch**; configurable server-side limits + load/abuse test evidence; no invented production numbers in this doc |
 | End-to-end committed-strike p95 &lt; 15 ms | **Hard public-launch gate; unproven** until measured against actual PostgreSQL staging |
-| Canonical asset freeze | **Required before production-durable state**; provisional allowed only for isolated Stage 2/staging |
+| Canonical asset freeze | **Physics genesis frozen** 2026-12-12; **production cutover still required** before production-durable state |
 | Stage 2 implementation / coding start | **Requires separate founder authorisation** (this document does not grant it) |
 | Event canonical encoding golden vectors | **Required before event-chain implementation** (layout specified in §4.3.1; vectors must be frozen in S2.2) |
 | E2E latency waiver | **Not granted**; only a future separate explicit founder waiver could override the hard gate |
