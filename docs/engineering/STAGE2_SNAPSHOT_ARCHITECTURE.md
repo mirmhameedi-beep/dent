@@ -471,7 +471,7 @@ In-process recovery from published snapshots, older-snapshot fallback, genesis r
 
 **Status:** **Conditionally complete** in this preview tree.
 
-The founder retention policy and the durable cleanup protocol are implemented against a lifecycle deleter. The in-memory deleter remains the test default. `S3ObjectStorage` implements the same conditional delete, and `python -m persistence.snapshot_workers retain-cleanup` can run as a separate process. `sweep-orphans` lists snapshot keys that have no registry row and leftover startup probes; `--dry-run` does not delete, and `--apply` is required for an exact-match delete. None of this is deployed, and none of it is a production cutover.
+The founder retention policy and the durable cleanup protocol are implemented against a lifecycle deleter. The in-memory deleter remains the test default. `S3ObjectStorage` implements the same conditional delete, and `python -m persistence.snapshot_workers retain-cleanup` can run as a separate process. `sweep-orphans` lists snapshot keys that have no registry row and leftover startup probes; `--dry-run` does not delete, and `--apply` exact-match deletes only keys strictly older than the 15-minute apply grace. None of this is deployed, and none of it is a production cutover.
 
 | Path | Role |
 |---|---|
@@ -502,7 +502,7 @@ Recovery skips rows with a blocking cleanup intent, a purged object, or a null `
 ### Still open
 - Production cutover is not authorised. In-memory remains the default. The S3 deleter runs only when `DENT_OBJECT_STORAGE=s3` is set and the endpoint proves conditional writes (§15).
 - No Railway worker, cron, or scheduler is deployed. The process entrypoint is optional and local.
-- `sweep-orphans --dry-run` lists snapshot keys with no `stone_snapshots.object_key`, skipping cleanup intents retention still owns (including cancelled intents) and canonical keys of active snapshot jobs. `--apply` deletes an orphan only when a fresh check still leaves it unprotected and the stored metadata matches the object just read. Startup probe leftovers under `dent-internal/conditional-write-probe/<uuid>` are swept one exact key at a time by the same command. Completed-intent leftovers whose registry key was already cleared are eligible. This is opt-in, not scheduled, and not a cutover. An upload that has not yet inserted its registry row can still race `--apply` if no active job covers that key.
+- `sweep-orphans --dry-run` lists snapshot keys with no `stone_snapshots.object_key`, skipping cleanup intents retention still owns (including cancelled intents) and canonical keys of active snapshot jobs. `--apply` deletes an orphan only when a fresh check still leaves it unprotected, the object is strictly older than 15 minutes (`ORPHAN_APPLY_GRACE`, from S3 `LastModified` or the in-memory publish time), a second check after a 0.25s pause still leaves it unprotected, and the stored metadata matches the object just read. The pass freezes its clock before that pause. Objects inside the grace, or with no stored timestamp, are skipped; `--dry-run` still lists them and does not delete. Startup probe leftovers under `dent-internal/conditional-write-probe/<uuid>` are swept one exact key at a time and are not covered by the grace window. Completed-intent leftovers whose registry key was already cleared are eligible once they are older than the grace. This is opt-in, not scheduled, and not a cutover. Residual: an unregistered object already older than the grace, with no active job and no protected intent, can still be deleted if `stone_snapshots.object_key` is inserted after the post-pause re-read. The same hole remains when `LastModified` skew makes a new object look older than the grace.
 
 ---
 
@@ -702,7 +702,7 @@ python -m persistence.snapshot_workers sweep-orphans --apply
 - Capture, serialization, and upload are not performed. `snapshot_jobs` is not claimed or completed by these entrypoints.
 - Encryption / KMS / SSE is not configured.
 - Bucket versioning is not supported. Conditional deletes assume an unversioned bucket.
-- Unregistered snapshot keys and startup-probe leftovers are listed only when `sweep-orphans` is invoked. `--apply` is required before any delete. A crashed startup probe can leave a key under `dent-internal/conditional-write-probe/<uuid>`; that command can remove the exact key. This is not scheduled and not a cutover.
+- Unregistered snapshot keys and startup-probe leftovers are listed only when `sweep-orphans` is invoked. `--apply` is required before any delete, and it refuses snapshot keys that are not strictly older than the 15-minute apply grace. A crashed startup probe can leave a key under `dent-internal/conditional-write-probe/<uuid>`; that command can remove the exact key. This is not scheduled and not a cutover.
 - Corrupt objects (metadata or bytes) are not auto-deleted.
 - Per-tool launch p95 passes CI `launch-slo`; concurrent contention remains unmet (documented only). The Class C moto drills (§14) show process A and process B can share this adapter through a moto server. They are not live-bucket evidence and not launch-p95 evidence.
 - The endpoint must implement S3 conditional writes and conditional deletes (AWS conditional writes, or a compatible MinIO / LocalStack release). There is no fallback path.

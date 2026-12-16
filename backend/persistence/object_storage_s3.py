@@ -26,6 +26,7 @@ conditional on the ETag, and is not a snapshot delete.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 from .object_lifecycle import (
@@ -267,6 +268,34 @@ class S3ObjectStorage(ObjectStorage, ObjectLifecycleDeleter):
                 f"meta={metadata.size_bytes}"
             )
         return metadata
+
+    def stored_at(self, key: str) -> datetime | None:
+        """S3 ``LastModified`` for the orphan-sweep grace window.
+
+        Not part of exact-match identity. ``None`` when the head omits
+        ``LastModified``; ``--apply`` then refuses to delete that key.
+        """
+        validate_object_key(key)
+        _, _, boto_core_error, client_error = _require_boto3()
+        try:
+            response = self._client.head_object(Bucket=self._bucket, Key=key)
+        except client_error as exc:
+            self._raise_read_error(key, exc)
+        except boto_core_error as exc:
+            raise ObjectStorageFailureError(
+                f"S3 head failed for key={key!r} ({type(exc).__name__})."
+            ) from exc
+        raw = response.get("LastModified")
+        if raw is None:
+            return None
+        if not isinstance(raw, datetime):
+            raise ObjectIntegrityError(
+                f"S3 head for {key!r} returned LastModified of "
+                f"type {type(raw).__name__}"
+            )
+        if raw.tzinfo is None:
+            return raw.replace(tzinfo=timezone.utc)
+        return raw.astimezone(timezone.utc)
 
     def exists(self, key: str) -> bool:
         """True only when ``head`` accepts the object as a complete snapshot.

@@ -569,6 +569,7 @@ def test_sweep_orphans_help_states_it_is_not_a_cutover(capsys):
     assert code == 0
     assert "--dry-run" in out
     assert "--apply" in out
+    assert "grace" in out
     assert "cutover" in out
 
 
