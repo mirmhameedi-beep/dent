@@ -1,0 +1,43 @@
+{
+  "launch_p95_target_ms": 15.0,
+  "threshold_changed": false,
+  "waiver": "none — no chisel-only waiver",
+  "durability": "unchanged: FOR UPDATE, one synchronous commit, idempotency row, event-chain digest over the same little-endian cell_deltas",
+  "baseline_source": "dent-stage1-physics-core/research/gate_228_perf_report.json",
+  "baseline": {
+    "chisel_k1_p95_ms": 9.225,
+    "chisel_n": 1000,
+    "hammer_k100_p95_ms": 79.825,
+    "hammer_n": 500,
+    "drill_k1000_p95_ms": 128.896,
+    "drill_n": 300,
+    "concurrent_8workers_p95_ms": 632.452,
+    "concurrent_n": 200,
+    "primary_cost": "hammer/drill e2e was dominated by a Python occupancy re-walk (~4ms), per-cell delta packing (~3ms), and three write round trips plus commit"
+  },
+  "after": {
+    "environment": "Windows-11-10.0.26300, Python 3.12.10, PostgreSQL 17.11, local 127.0.0.1, cython_available true",
+    "qualification_test": "persistence/tests/test_launch_slo_qualification.py passed (failures=[])",
+    "chisel_k1": {"n": 200, "p50_ms": 5.307, "p95_ms": 7.057, "met": true, "note": "n reduced vs baseline 1000; an earlier n=400 run in this session was p95 8.103 ms"},
+    "hammer_k100": {"n": 500, "p50_ms": 9.383, "p95_ms": 11.836, "p99_ms": 14.118, "max_ms": 30.892, "met": true},
+    "drill_k1000": {"n": 300, "p50_ms": 9.087, "p95_ms": 11.418, "p99_ms": 15.525, "max_ms": 23.374, "met": true},
+    "concurrent_8workers": {
+      "n": 80,
+      "p50_ms": 55.067,
+      "p95_ms": 132.802,
+      "met": false,
+      "hard_assert": false,
+      "note": "Improved versus the baseline 632 ms p95 (n=200) but still above 15 ms. Not part of the hard launch assert. Serialized on one stone row lock."
+    },
+    "encode_path_measured": "NumPy <u4 little-endian pack. Installed _fast_core.pyd does not yet export encode_packed_deltas_fast (no local C compiler to rebuild). Bytes checked equal to the struct reference. launch-slo CI now compiles _fast_core, which includes that export."
+  },
+  "changes": [
+    "preview_occupancy uses signed occ/iso deltas classified during evaluate_strike with the same threshold rules as apply_proposal, instead of a second Python walk",
+    "accepted event insert, stones version-fenced update, and idempotency insert run as one statement; the caller still commits explicitly",
+    "removed a redundant BEGIN (psycopg already opens the transaction). Idempotency lookup stays a second statement after FOR UPDATE so a duplicate UUID that commits while waiting is replayed",
+    "encode_deltas prefers encode_packed_deltas_fast, then optional NumPy, then the struct loop",
+    "pool connections prepare statements from the first execution",
+    "CI job launch-slo compiles _fast_core before the gate"
+  ],
+  "overall_supported_tools_launch_slo_met": true
+}

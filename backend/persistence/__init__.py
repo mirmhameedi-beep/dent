@@ -27,6 +27,12 @@ from .object_storage import (
     build_dentsnp1_metadata,
     snapshot_object_key,
 )
+from .object_storage_config import (
+    ObjectStorageConfigError,
+    S3ObjectStorageSettings,
+    build_object_storage,
+    build_worker_object_storage,
+)
 from .object_storage_memory import InMemoryObjectStorage
 from .partitions import PartitionStatus, ensure_next_partition, get_partition_status
 from .pinned_capture import (
@@ -148,6 +154,7 @@ __all__ = [
     "ObjectLifecycleError",
     "ObjectNotFoundError",
     "ObjectStorage",
+    "ObjectStorageConfigError",
     "ObjectStorageError",
     "ObjectStorageFailureError",
     "PartitionStatus",
@@ -169,6 +176,7 @@ __all__ = [
     "RecoveryResult",
     "RecoverySource",
     "RetrievedObject",
+    "S3ObjectStorageSettings",
     "STRIKE_THRESHOLD",
     "TIME_THRESHOLD",
     "ThresholdEvaluation",
@@ -192,6 +200,8 @@ __all__ = [
     "assert_physical_fingerprint_matches",
     "authorize_snapshot_cleanup",
     "build_dentsnp1_metadata",
+    "build_object_storage",
+    "build_worker_object_storage",
     "canonical_event_v1_bytes",
     "canonical_genesis_v1_bytes",
     "capture_pinned_state",

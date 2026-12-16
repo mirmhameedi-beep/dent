@@ -53,8 +53,21 @@ def preview_occupancy_after_proposal(state: StoneState, prop) -> tuple[int, int]
 
     Occupancy is a derived cache of density; this preview is safe to persist in the
     same transaction as the accepted tip accounting update.
+
+    evaluate_strike already classified crossings with the same rules as
+    apply_proposal (`old>0 && new==0`, ISO threshold). Those signed deltas avoid
+    a second Python walk over every changed cell. Proposals that did not classify
+    (test injections) still walk and enforce the live-density precondition.
     """
     from physics.constants import ISO_THRESH_DFIX
+
+    delta_occ = getattr(prop, "_delta_occ", None)
+    delta_iso = getattr(prop, "_delta_iso", None)
+    if delta_occ is not None and delta_iso is not None:
+        return (
+            int(state.occupied_count) + int(delta_occ),
+            int(state.iso_count) + int(delta_iso),
+        )
 
     dens = state.density_view
     occ = int(state.occupied_count)

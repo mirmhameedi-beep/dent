@@ -3,6 +3,10 @@
 This is intentionally separate from ``ObjectStorage``. Create-only immutable
 storage remains create-only. Retention cleanup authorises exact-key deletion
 through this lifecycle capability after durable PostgreSQL intent.
+
+``InMemoryObjectStorage`` implements this for tests. ``S3ObjectStorage``
+implements it for the opt-in S3-compatible adapter. Neither is a production
+cutover.
 """
 from __future__ import annotations
 

@@ -16,12 +16,16 @@ Design guarantees:
       * Explicit physical_fingerprint() / physical_fingerprint_with_version(),
         snapshot export/load, and verification checkpoints compute the exact
         canonical SHA-256 against the consistent state_version.
-  - Zero runtime dependency on Python pickle, NumPy, or floating-point math.
+  - No runtime dependency on Python pickle or floating-point math.
+    Delta packing prefers the compiled core, then optional NumPy on
+    little-endian hosts when that export is absent, then the struct reference.
+    Strike evaluation does not require NumPy.
 """
 from __future__ import annotations
 
 import hashlib
 import struct
+import sys
 import zlib
 from array import array
 from dataclasses import dataclass, field
@@ -102,6 +106,10 @@ class StrikeProposal:
     _dp_arr: array = field(default_factory=lambda: _EMPTY_U32)
     _dold_arr: array = field(default_factory=lambda: _EMPTY_U32)
     _dnew_arr: array = field(default_factory=lambda: _EMPTY_U32)
+    # Signed occupancy deltas from the same threshold rules as apply_proposal.
+    # None forces a density walk (injected proposals that did not classify).
+    _delta_occ: int | None = None
+    _delta_iso: int | None = None
 
     @property
     def changed_cells(self) -> int:
@@ -120,21 +128,54 @@ class StrikeProposal:
         return tuple(cls(dp[i], dold[i], dnew[i]) for i in range(n))
 
 
+def _encode_packed_struct(dp: array, dold: array, dnew: array) -> bytes:
+    n = len(dp)
+    buf = bytearray(_DELTA_HEADER_STRUCT.size + n * _DELTA_ENTRY_STRUCT.size)
+    _DELTA_HEADER_STRUCT.pack_into(buf, 0, n)
+    off = _DELTA_HEADER_STRUCT.size
+    pack = _DELTA_ENTRY_STRUCT.pack_into
+    for i in range(n):
+        pack(buf, off, dp[i], dold[i], dnew[i])
+        off += _DELTA_ENTRY_STRUCT.size
+    return bytes(buf)
+
+
+def _encode_packed_little_endian(dp: array, dold: array, dnew: array) -> bytes | None:
+    """Pack `<I count><III p, old, new>*n` without a per-cell Python loop.
+
+    Prefers the compiled core. NumPy is only a fallback when that export is
+    absent (older extension) and only on little-endian hosts, where `<u4`
+    matches the canonical layout. Returns None to use the struct reference.
+    """
+    if _FAST_CORE is not None:
+        fast = getattr(_FAST_CORE, "encode_packed_deltas_fast", None)
+        if fast is not None:
+            return fast(dp, dold, dnew)
+    if sys.byteorder != "little":
+        return None
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    n = len(dp)
+    out = np.empty(1 + 3 * n, dtype="<u4")
+    out[0] = n
+    if n:
+        out[1::3] = np.frombuffer(memoryview(dp), dtype=np.uint32, count=n)
+        out[2::3] = np.frombuffer(memoryview(dold), dtype=np.uint32, count=n)
+        out[3::3] = np.frombuffer(memoryview(dnew), dtype=np.uint32, count=n)
+    return out.tobytes()
+
+
 def encode_deltas(deltas: tuple[CellDelta, ...] | StrikeProposal) -> bytes:
     """Serialize cell deltas into deterministic little-endian binary bytes."""
     if isinstance(deltas, StrikeProposal):
-        dp = deltas._dp_arr
-        dold = deltas._dold_arr
-        dnew = deltas._dnew_arr
-        n = len(dp)
-        buf = bytearray(_DELTA_HEADER_STRUCT.size + n * _DELTA_ENTRY_STRUCT.size)
-        _DELTA_HEADER_STRUCT.pack_into(buf, 0, n)
-        off = _DELTA_HEADER_STRUCT.size
-        pack = _DELTA_ENTRY_STRUCT.pack_into
-        for i in range(n):
-            pack(buf, off, dp[i], dold[i], dnew[i])
-            off += _DELTA_ENTRY_STRUCT.size
-        return bytes(buf)
+        packed = _encode_packed_little_endian(
+            deltas._dp_arr, deltas._dold_arr, deltas._dnew_arr
+        )
+        if packed is not None:
+            return packed
+        return _encode_packed_struct(deltas._dp_arr, deltas._dold_arr, deltas._dnew_arr)
 
     buf = bytearray(_DELTA_HEADER_STRUCT.size + len(deltas) * _DELTA_ENTRY_STRUCT.size)
     _DELTA_HEADER_STRUCT.pack_into(buf, 0, len(deltas))
@@ -676,6 +717,9 @@ class StoneState:
                 _dp_arr=dp,
                 _dold_arr=dold,
                 _dnew_arr=dnew,
+                # Every occupied cell is cleared, so counts fall to zero.
+                _delta_occ=(-occ if out_i == occ else None),
+                _delta_iso=(-self.iso_count if out_i == occ else None),
             )
 
         # Ordinary (non-finishing) strike
@@ -705,6 +749,9 @@ class StoneState:
             )
 
         dp, dold, dnew, removed_iso, removed_nz = wf_res
+        # Same comparisons as apply_proposal / preview_occupancy (not a second walk).
+        delta_occ = -len(removed_nz)
+        delta_iso = -len(removed_iso)
         used_global = False
 
         # Step 1: Authoritative C_iso connectivity gate (reject-on-split)
@@ -851,6 +898,8 @@ class StoneState:
                 )
 
             dp, dold, dnew = dp2, dold2, dnew2
+            delta_occ = -len(removed_nz_2)
+            delta_iso = -len(removed_iso_2)
             detached_swept = nz_res.detached_new_p
 
         fp_after: str | None = None
@@ -887,6 +936,8 @@ class StoneState:
             _dp_arr=dp,
             _dold_arr=dold,
             _dnew_arr=dnew,
+            _delta_occ=delta_occ,
+            _delta_iso=delta_iso,
         )
 
     def apply_proposal(self, proposal: StrikeProposal) -> None:

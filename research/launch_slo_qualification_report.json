@@ -1,0 +1,85 @@
+{
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "cpu_count": 8,
+    "postgresql": "17.11",
+    "cython_available": true,
+    "dsn_host": "127.0.0.1 (local disposable)",
+    "network_contribution": "none (local loopback)"
+  },
+  "launch_p95_target_ms": 15.0,
+  "sample_counts": {
+    "warmup": 40,
+    "n_chisel": 200,
+    "n_hammer": 500,
+    "n_drill": 300,
+    "concurrent_workers": 8,
+    "concurrent_n": 80
+  },
+  "sample_count_note": "Reduced DENT_LAUNCH_SLO_N_* increases variance; threshold stays 15.0 ms. Do not loosen the gate.",
+  "tools": {
+    "chisel_k1": {
+      "tool": "chisel",
+      "e2e": {
+        "n": 200,
+        "p50_ms": 5.307099956553429,
+        "p95_ms": 7.057200011331588,
+        "p99_ms": 8.154499984811991,
+        "mean_ms": 5.41642449767096,
+        "max_ms": 10.892399994190782,
+        "min_ms": 3.542899969033897
+      },
+      "target_ms": 15.0,
+      "met": true,
+      "sample_n_requested": 200
+    },
+    "hammer_k100": {
+      "tool": "hammer",
+      "e2e": {
+        "n": 500,
+        "p50_ms": 9.382900025229901,
+        "p95_ms": 11.836000019684434,
+        "p99_ms": 14.117800048552454,
+        "mean_ms": 9.567022401606664,
+        "max_ms": 30.89160000672564,
+        "min_ms": 6.65090000256896
+      },
+      "target_ms": 15.0,
+      "met": true,
+      "sample_n_requested": 500
+    },
+    "drill_k1000": {
+      "tool": "drill",
+      "e2e": {
+        "n": 300,
+        "p50_ms": 9.086799982469529,
+        "p95_ms": 11.417899979278445,
+        "p99_ms": 15.525099996011704,
+        "mean_ms": 9.207521667315936,
+        "max_ms": 23.37380003882572,
+        "min_ms": 6.521800009068102
+      },
+      "target_ms": 15.0,
+      "met": true,
+      "sample_n_requested": 300
+    }
+  },
+  "concurrent_strikes_documented_only": {
+    "n": 80,
+    "p50_ms": 55.06719998084009,
+    "p95_ms": 132.8015000326559,
+    "p99_ms": 143.35420000134036,
+    "mean_ms": 62.07416000397643,
+    "max_ms": 154.3326000100933,
+    "min_ms": 10.694800002966076,
+    "workers": 8,
+    "hard_assert": false,
+    "note": "Documented separately; too flaky for hard CI assert. Does not waive chisel/hammer/drill p95 < 15 ms."
+  },
+  "overall_supported_tools_launch_slo": {
+    "met": true,
+    "waiver": "none \u2014 no chisel-only waiver",
+    "failures": []
+  }
+}

@@ -324,8 +324,9 @@ class StrikeService:
         result: StrikeServiceResult
 
         with self.connection() as conn:
+            # psycopg opens the transaction on the first statement. An extra
+            # BEGIN would be a second round trip and a no-op on the server.
             t_lock = time.perf_counter()
-            conn.execute("BEGIN")
             try:
                 with conn.cursor() as cur:
                     cur.execute(
@@ -355,11 +356,16 @@ class StrikeService:
                             payload={"outcome_kind": "quarantined"},
                         )
 
+                    # Separate statement after FOR UPDATE. In READ COMMITTED the
+                    # lock wait re-reads the stone row; a same-statement EXISTS
+                    # can still observe the pre-wait snapshot and miss a
+                    # duplicate that committed while we waited.
                     t_idemp = time.perf_counter()
                     cur.execute(
                         """
                         SELECT * FROM strike_idempotency
-                        WHERE stone_id = %s AND principal_id = %s AND client_strike_uuid = %s
+                        WHERE stone_id = %s AND principal_id = %s
+                          AND client_strike_uuid = %s
                         """,
                         (
                             request.stone_id,
@@ -512,127 +518,25 @@ class StrikeService:
                     next_occ, next_iso = preview_occupancy_after_proposal(state, prop)
 
                     t_write = time.perf_counter()
-                    cur.execute(
-                        """
-                        INSERT INTO strike_events (
-                          stone_id, seq, client_strike_uuid, principal_id, engine_version,
-                          asset_binary_sha256, hardness_lut_sha256,
-                          base_state_version, next_state_version,
-                          origin_x_fix, origin_y_fix, origin_z_fix,
-                          dir_x_fix, dir_y_fix, dir_z_fix,
-                          k_req, k_eff, allowance_dfix, removed_dfix,
-                          ordinary_removed_dfix, terminal_disposal_dfix,
-                          life_spent_after, action_count_after, mass_after_dfix,
-                          completed_after, reason, cell_deltas, detached_swept_p,
-                          event_chain_digest, physical_fingerprint_after
-                        ) VALUES (
-                          %s,%s,%s,%s,%s,
-                          %s,%s,
-                          %s,%s,
-                          %s,%s,%s,
-                          %s,%s,%s,
-                          %s,%s,%s,%s,
-                          %s,%s,
-                          %s,%s,%s,
-                          %s,%s,%s,%s,
-                          %s,NULL
-                        )
-                        """,
-                        (
-                            request.stone_id,
-                            next_seq,
-                            request.client_strike_uuid,
-                            principal.principal_id,
-                            PHYSICS_ENGINE_VERSION,
-                            self.asset_binary_sha256,
-                            self.hardness_sha256,
-                            prop.base_state_version,
-                            prop.next_state_version,
-                            request.origin_fix[0],
-                            request.origin_fix[1],
-                            request.origin_fix[2],
-                            request.dir_fix[0],
-                            request.dir_fix[1],
-                            request.dir_fix[2],
-                            prop.k_req,
-                            prop.k_eff,
-                            prop.allowance_dfix,
-                            prop.removed_dfix,
-                            prop.ordinary_removed_dfix,
-                            prop.terminal_disposal_dfix,
-                            prop.next_life_spent,
-                            prop.next_action_count,
-                            state.mass_dfix - prop.removed_dfix,
-                            prop.next_completed,
-                            prop.reason,
-                            cell_blob,
-                            detached_blob,
-                            new_digest,
-                        ),
-                    )
-
                     completed_at = (
                         datetime.now(timezone.utc)
                         if prop.next_completed
                         else None
                     )
-                    cur.execute(
-                        """
-                        UPDATE stones SET
-                          seq = %s,
-                          state_version = %s,
-                          life_spent = %s,
-                          action_count = %s,
-                          mass_dfix = mass_dfix - %s,
-                          consumed_ordinary_dfix = consumed_ordinary_dfix + %s,
-                          terminal_disposal_dfix = terminal_disposal_dfix + %s,
-                          occupied_count = %s,
-                          iso_count = %s,
-                          completed = %s,
-                          completed_at = %s,
-                          event_chain_digest = %s,
-                          engine_version = %s,
-                          updated_at = now()
-                        WHERE stone_id = %s AND state_version = %s
-                        """,
-                        (
-                            next_seq,
-                            prop.next_state_version,
-                            prop.next_life_spent,
-                            prop.next_action_count,
-                            prop.removed_dfix,
-                            prop.ordinary_removed_dfix,
-                            prop.terminal_disposal_dfix,
-                            next_occ,
-                            next_iso,
-                            prop.next_completed,
-                            completed_at,
-                            new_digest,
-                            PHYSICS_ENGINE_VERSION,
-                            request.stone_id,
-                            stone["state_version"],
-                        ),
-                    )
-                    if cur.rowcount != 1:
-                        raise RuntimeError("stones version fence failed")
-
-                    result = self._write_idempotency(
+                    result = self._write_accepted_strike(
                         cur,
                         principal,
                         request,
                         req_hash,
                         stone,
-                        outcome_kind="accepted",
-                        http_status=200,
-                        reason=prop.reason,
-                        detail=prop.detail,
-                        k_req=prop.k_req,
-                        k_eff=prop.k_eff,
-                        event_seq=next_seq,
-                        response_payload=self._proposal_payload(
-                            prop, req_hash, next_seq
-                        ),
-                        completed_stone=bool(prop.next_completed),
+                        prop,
+                        next_seq=next_seq,
+                        cell_blob=cell_blob,
+                        detached_blob=detached_blob,
+                        new_digest=new_digest,
+                        mass_after=state.mass_dfix - prop.removed_dfix,
+                        next_occ=next_occ,
+                        next_iso=next_iso,
                         completed_at=completed_at,
                     )
                     if self.latency_probe is not None:
@@ -818,6 +722,187 @@ class StrikeService:
                 raise RuntimeError("accounting mismatch during reconstruction")
             self.cache.set(stone_id, state)
             return state
+
+    def _write_accepted_strike(
+        self,
+        cur,
+        principal: AuthenticatedPrincipal,
+        request: StrikeRequest,
+        req_hash: str,
+        stone: dict[str, Any],
+        prop,
+        *,
+        next_seq: int,
+        cell_blob: bytes,
+        detached_blob: bytes | None,
+        new_digest: str,
+        mass_after: int,
+        next_occ: int,
+        next_iso: int,
+        completed_at: datetime | None,
+    ) -> StrikeServiceResult:
+        """Insert the event, tip update, and idempotency row in one statement.
+
+        Same rows, same version fence, same transaction as three separate
+        writes. One round trip; the caller still commits explicitly.
+        """
+        payload = self._proposal_payload(prop, req_hash, next_seq)
+        raw, raw_sha = compact_response_dict(payload)
+        expires = None
+        if prop.next_completed and completed_at is not None:
+            expires = completed_at + timedelta(days=FULL_RESPONSE_GRACE_DAYS)
+        cur.execute(
+            """
+            WITH ins AS (
+              INSERT INTO strike_events (
+                stone_id, seq, client_strike_uuid, principal_id, engine_version,
+                asset_binary_sha256, hardness_lut_sha256,
+                base_state_version, next_state_version,
+                origin_x_fix, origin_y_fix, origin_z_fix,
+                dir_x_fix, dir_y_fix, dir_z_fix,
+                k_req, k_eff, allowance_dfix, removed_dfix,
+                ordinary_removed_dfix, terminal_disposal_dfix,
+                life_spent_after, action_count_after, mass_after_dfix,
+                completed_after, reason, cell_deltas, detached_swept_p,
+                event_chain_digest, physical_fingerprint_after
+              ) VALUES (
+                %s,%s,%s,%s,%s,
+                %s,%s,
+                %s,%s,
+                %s,%s,%s,
+                %s,%s,%s,
+                %s,%s,%s,%s,
+                %s,%s,
+                %s,%s,%s,
+                %s,%s,%s,%s,
+                %s,NULL
+              )
+              RETURNING 1
+            ),
+            upd AS (
+              UPDATE stones SET
+                seq = %s,
+                state_version = %s,
+                life_spent = %s,
+                action_count = %s,
+                mass_dfix = mass_dfix - %s,
+                consumed_ordinary_dfix = consumed_ordinary_dfix + %s,
+                terminal_disposal_dfix = terminal_disposal_dfix + %s,
+                occupied_count = %s,
+                iso_count = %s,
+                completed = %s,
+                completed_at = %s,
+                event_chain_digest = %s,
+                engine_version = %s,
+                updated_at = now()
+              WHERE stone_id = %s AND state_version = %s
+              RETURNING 1
+            ),
+            idemp AS (
+              INSERT INTO strike_idempotency (
+                stone_id, principal_id, client_strike_uuid, request_hash,
+                outcome_kind, http_status, evaluated_at_seq, evaluated_at_version,
+                k_req, k_eff, reason, detail, event_seq,
+                response_compact, response_sha256, is_tombstone,
+                full_response_expires_at
+              )
+              SELECT
+                %s,%s,%s,%s,
+                %s,%s,%s,%s,
+                %s,%s,%s,%s,%s,
+                %s,%s,false,
+                %s
+              FROM upd
+              RETURNING 1
+            )
+            SELECT
+              (SELECT count(*) FROM ins) AS inserted_events,
+              (SELECT count(*) FROM upd) AS updated_stones,
+              (SELECT count(*) FROM idemp) AS inserted_idem
+            """,
+            (
+                request.stone_id,
+                next_seq,
+                request.client_strike_uuid,
+                principal.principal_id,
+                PHYSICS_ENGINE_VERSION,
+                self.asset_binary_sha256,
+                self.hardness_sha256,
+                prop.base_state_version,
+                prop.next_state_version,
+                request.origin_fix[0],
+                request.origin_fix[1],
+                request.origin_fix[2],
+                request.dir_fix[0],
+                request.dir_fix[1],
+                request.dir_fix[2],
+                prop.k_req,
+                prop.k_eff,
+                prop.allowance_dfix,
+                prop.removed_dfix,
+                prop.ordinary_removed_dfix,
+                prop.terminal_disposal_dfix,
+                prop.next_life_spent,
+                prop.next_action_count,
+                mass_after,
+                prop.next_completed,
+                prop.reason,
+                cell_blob,
+                detached_blob,
+                new_digest,
+                next_seq,
+                prop.next_state_version,
+                prop.next_life_spent,
+                prop.next_action_count,
+                prop.removed_dfix,
+                prop.ordinary_removed_dfix,
+                prop.terminal_disposal_dfix,
+                next_occ,
+                next_iso,
+                prop.next_completed,
+                completed_at,
+                new_digest,
+                PHYSICS_ENGINE_VERSION,
+                request.stone_id,
+                stone["state_version"],
+                request.stone_id,
+                principal.principal_id,
+                request.client_strike_uuid,
+                req_hash,
+                "accepted",
+                200,
+                int(stone["seq"]),
+                int(stone["state_version"]),
+                prop.k_req,
+                prop.k_eff,
+                prop.reason,
+                prop.detail,
+                next_seq,
+                raw,
+                raw_sha,
+                expires,
+            ),
+        )
+        counts = cur.fetchone()
+        if (
+            counts is None
+            or int(counts["inserted_events"]) != 1
+            or int(counts["updated_stones"]) != 1
+            or int(counts["inserted_idem"]) != 1
+        ):
+            raise RuntimeError("stones version fence failed")
+        return StrikeServiceResult(
+            outcome_kind="accepted",
+            http_status=200,
+            reason=prop.reason,
+            detail=prop.detail,
+            k_req=prop.k_req,
+            k_eff=prop.k_eff,
+            event_seq=next_seq,
+            request_hash=req_hash,
+            idempotent_replay=False,
+            payload=payload,
+        )
 
     def _write_idempotency(
         self,

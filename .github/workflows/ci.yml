@@ -227,7 +227,16 @@ jobs:
           cache: pip
       - run: >-
           pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
-          httpx==0.28.1 pytest==8.3.4 numpy
+          httpx==0.28.1 pytest==8.3.4 numpy "setuptools>=68" "Cython>=3.0,<4.0"
+      - name: Compile _fast_core
+        # Launch SLO is the shipping strike path. Measure it with the compiled
+        # core (same extension the physics job requires). This does not change
+        # the 15 ms threshold.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          cd backend/physics
+          CC=gcc python setup.py build_ext --inplace
       - name: Choose sample sizes (reduced on PR; full on schedule/dispatch)
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ] || [ "${{ github.event_name }}" = "push" ]; then

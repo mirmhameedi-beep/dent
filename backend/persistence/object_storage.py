@@ -1,16 +1,22 @@
 """Gate 2.2.4 — provider-independent immutable object storage contract.
 
 This module defines create-only object semantics for DENTSNP1 snapshot
-artifacts. It does not select or integrate a cloud provider. Publication,
-CAS pointer updates, recovery and retention remain later gates.
+artifacts. It does not choose a provider. The opt-in S3-compatible adapter
+lives in ``object_storage_s3`` and is not the default (see
+``object_storage_config``). Publication, CAS, recovery, and retention stay
+in their own modules. Selecting the S3 adapter is not a production cutover.
 
-Atomicity contract for future adapters
---------------------------------------
+Atomicity contract for adapters
+-------------------------------
 A provider adapter MUST ensure that an object key is never observable via
 ``get`` / ``head`` until the full payload and immutable metadata are durable
 and consistent. Partial / multipart uploads must use a private staging name
 (or equivalent) and publish with an atomic rename / conditional create.
 Readers must never observe truncated bytes under the final key.
+
+The S3 adapter satisfies this with a single conditional ``PutObject``
+(``If-None-Match: *``). Snapshot payloads are capped below the single-PUT
+limit, so it does not use multipart upload.
 """
 from __future__ import annotations
 

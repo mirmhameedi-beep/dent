@@ -3,3 +3,8 @@
 psycopg[binary]>=3.2,<4
 psycopg_pool>=3.2,<4
 pytest>=8.3
+# Opt-in S3-compatible snapshot adapter. Unit tests keep using in-memory storage
+# and do not import boto3. The moto-backed adapter tests do. CI installs this
+# file, so those tests run for real rather than skipping when the library is absent.
+boto3>=1.36,<2
+moto[s3]>=5.1,<6

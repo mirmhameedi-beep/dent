@@ -24,7 +24,7 @@ def get_pool(
             conninfo=dsn,
             min_size=min_size,
             max_size=max_size,
-            kwargs={"row_factory": dict_row},
+            kwargs={"row_factory": dict_row, "prepare_threshold": 1},
             open=True,
             **kwargs,
         )

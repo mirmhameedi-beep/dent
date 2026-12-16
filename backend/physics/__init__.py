@@ -1,7 +1,8 @@
 """Dent Stage 1 isolated production-intended physics core.
 
-Zero runtime dependency on Python pickle, NumPy, floating-point carving/raycast
-math, FastAPI, SQLite, or application entry points.
+No runtime dependency on Python pickle, floating-point carving/raycast math,
+FastAPI, SQLite, or application entry points. Delta packing may use NumPy
+when the compiled packer is absent; evaluation does not require it.
 """
 from .asset import (
     AssetIntegrityError,

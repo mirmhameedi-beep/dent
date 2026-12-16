@@ -724,3 +724,33 @@ def format_canonical_fingerprint_bytes_fast(const uint32_t[:] density_mv) -> byt
         return buf[:pos]
     finally:
         free(buf)
+
+
+cdef inline void _put_u32_le(unsigned char *p, uint32_t v) noexcept nogil:
+    p[0] = <unsigned char>(v & 0xFF)
+    p[1] = <unsigned char>((v >> 8) & 0xFF)
+    p[2] = <unsigned char>((v >> 16) & 0xFF)
+    p[3] = <unsigned char>((v >> 24) & 0xFF)
+
+
+def encode_packed_deltas_fast(
+    const uint32_t[:] dp_mv,
+    const uint32_t[:] dold_mv,
+    const uint32_t[:] dnew_mv,
+) -> bytes:
+    """Little-endian cell-delta blob. Bit-identical to ``encode_deltas``."""
+    cdef Py_ssize_t n = dp_mv.shape[0]
+    if dold_mv.shape[0] != n or dnew_mv.shape[0] != n:
+        raise ValueError("packed delta length mismatch")
+    cdef bytearray buf = bytearray((1 + 3 * n) * 4)
+    cdef unsigned char[:] raw = buf
+    cdef unsigned char *base = &raw[0]
+    cdef Py_ssize_t i
+    cdef Py_ssize_t off = 4
+    _put_u32_le(base, <uint32_t>n)
+    for i in range(n):
+        _put_u32_le(base + off, dp_mv[i])
+        _put_u32_le(base + off + 4, dold_mv[i])
+        _put_u32_le(base + off + 8, dnew_mv[i])
+        off += 12
+    return bytes(buf)

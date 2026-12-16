@@ -1,0 +1,415 @@
+"""Separate-process entrypoints for snapshot verify/publish and retention.
+
+These commands are worker-shaped: they read the environment, open their own
+object-storage client and PostgreSQL connection, do one pass (or a loop), and
+exit. They are not a Railway service and they do not authorise production
+cutover.
+
+``verify-publish`` checks an object that is already stored and CAS-publishes
+it. It does not capture, serialize, upload, or advance ``snapshot_jobs``.
+
+``retain-cleanup`` reconciles open cleanup intents, then deletes objects the
+retention plan has already declared unretained. It refuses to start on
+implicit in-memory storage, because a fresh empty store would look like every
+object was already absent and PostgreSQL cleanup would still complete.
+
+Run from ``backend``::
+
+    python -m persistence.snapshot_workers verify-publish --help
+    python -m persistence.snapshot_workers retain-cleanup --help
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+import traceback
+import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import psycopg
+from psycopg.rows import dict_row
+
+from .object_lifecycle import ObjectLifecycleDeleter
+from .object_storage import ObjectStorageError, snapshot_object_key
+from .object_storage_config import (
+    ObjectStorageConfigError,
+    build_worker_object_storage,
+)
+from .reconstruction import load_canonical_asset
+from .snapshot_publish import (
+    SnapshotVerificationError,
+    verify_and_publish_snapshot,
+)
+from .snapshot_retention import (
+    CleanupProtectedError,
+    CleanupResult,
+    RetentionError,
+    cleanup_snapshot,
+    plan_snapshot_retention,
+    reconcile_cleanup_intent,
+)
+
+EXIT_OK = 0
+EXIT_OPERATIONAL = 1
+EXIT_CONFIG = 2
+
+_MEMORY_WARNING = (
+    "WARNING: snapshot worker is using process-local in-memory object storage. "
+    "Objects are not durable and are not shared with other processes. "
+    "Cleanup treats missing keys as already absent and will still update "
+    "PostgreSQL. This is not a production configuration."
+)
+
+
+class WorkerConfigError(Exception):
+    """Invocation or environment is not runnable. Exit 2. Does not touch storage."""
+
+
+@dataclass
+class RetentionPassReport:
+    reconciled: list[dict[str, object]] = field(default_factory=list)
+    cleaned: list[dict[str, object]] = field(default_factory=list)
+    skipped_protected: list[dict[str, object]] = field(default_factory=list)
+    blocked: list[dict[str, str]] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.blocked and not self.errors
+
+
+def _result_dict(result: CleanupResult) -> dict[str, object]:
+    return {
+        "snapshot_id": str(result.snapshot_id),
+        "stone_id": str(result.stone_id),
+        "seq": result.seq,
+        "status": result.status.value,
+        "object_key": result.object_key,
+        "detail": result.detail,
+        "object_deleted": result.object_deleted,
+        "registry_completed": result.registry_completed,
+    }
+
+
+def _require_dsn(explicit: str | None, environ: Mapping[str, str]) -> str:
+    dsn = (explicit or environ.get("DENT_STAGE21_DSN") or "").strip()
+    if not dsn:
+        raise WorkerConfigError(
+            "PostgreSQL DSN is required (--dsn or DENT_STAGE21_DSN). "
+            "The value is not printed."
+        )
+    return dsn
+
+
+def _parse_uuid(raw: str, *, flag: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(raw)
+    except ValueError as exc:
+        raise WorkerConfigError(f"{flag} is not a UUID.") from exc
+
+
+def list_open_cleanup_snapshot_ids(dsn: str) -> list[uuid.UUID]:
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT snapshot_id
+                FROM snapshot_cleanup_intents
+                WHERE status IN ('authorized', 'object_deleted')
+                ORDER BY authorized_at, snapshot_id
+                """
+            )
+            return [row["snapshot_id"] for row in cur.fetchall()]
+
+
+def list_stone_ids(dsn: str) -> list[uuid.UUID]:
+    with psycopg.connect(dsn, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT stone_id FROM stones ORDER BY stone_id")
+            return [row["stone_id"] for row in cur.fetchall()]
+
+
+def run_retention_pass(
+    *,
+    dsn: str,
+    lifecycle: ObjectLifecycleDeleter,
+    stone_id: uuid.UUID | None,
+) -> RetentionPassReport:
+    """Reconcile interrupted intents, then clean current candidates.
+
+    Stops before any further delete when an intent or candidate fails.
+    A blocked plan is recorded and that stone is not deleted; other stones
+    are still planned. The report is not ``ok`` while anything is blocked.
+    """
+    if not isinstance(lifecycle, ObjectLifecycleDeleter):
+        raise WorkerConfigError(
+            "object storage adapter does not implement exact-match lifecycle delete"
+        )
+    report = RetentionPassReport()
+    for snapshot_id in list_open_cleanup_snapshot_ids(dsn):
+        try:
+            result = reconcile_cleanup_intent(
+                dsn=dsn, lifecycle=lifecycle, snapshot_id=snapshot_id
+            )
+        except CleanupProtectedError as exc:
+            report.skipped_protected.append(
+                {"snapshot_id": str(snapshot_id), "detail": str(exc)}
+            )
+            continue
+        except RetentionError as exc:
+            report.errors.append(
+                f"reconcile snapshot_id={snapshot_id} failed: {exc}"
+            )
+            return report
+        report.reconciled.append(_result_dict(result))
+
+    stone_ids = [stone_id] if stone_id is not None else list_stone_ids(dsn)
+    for sid in stone_ids:
+        with psycopg.connect(dsn, row_factory=dict_row) as conn:
+            plan = plan_snapshot_retention(conn, stone_id=sid)
+        if plan.cleanup_blocked:
+            report.blocked.append(
+                {
+                    "stone_id": str(sid),
+                    "reason": plan.block_reason or "retention plan blocked cleanup",
+                }
+            )
+            continue
+        for candidate in plan.cleanup_candidates:
+            try:
+                result = cleanup_snapshot(
+                    dsn=dsn,
+                    lifecycle=lifecycle,
+                    stone_id=sid,
+                    snapshot_id=candidate.snapshot_id,
+                )
+            except CleanupProtectedError as exc:
+                report.skipped_protected.append(
+                    {
+                        "snapshot_id": str(candidate.snapshot_id),
+                        "detail": str(exc),
+                    }
+                )
+                continue
+            except RetentionError as exc:
+                report.errors.append(
+                    f"cleanup snapshot_id={candidate.snapshot_id} failed: {exc}"
+                )
+                return report
+            report.cleaned.append(_result_dict(result))
+    return report
+
+
+def _emit(payload: dict[str, object]) -> None:
+    json.dump(payload, sys.stdout, sort_keys=True)
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+
+
+def _retention_payload(report: RetentionPassReport) -> dict[str, object]:
+    return {
+        "command": "retain-cleanup",
+        "ok": report.ok,
+        "reconciled": report.reconciled,
+        "cleaned": report.cleaned,
+        "skipped_protected": report.skipped_protected,
+        "blocked": report.blocked,
+        "errors": report.errors,
+    }
+
+
+def run_verify_publish(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
+    stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
+    seq = int(args.seq)
+    if seq < 0:
+        raise WorkerConfigError("--seq must be >= 0.")
+    state_version = seq if args.state_version is None else int(args.state_version)
+    if state_version != seq:
+        raise WorkerConfigError("--seq and --state-version must be equal.")
+    asset_path = Path(args.asset)
+    if not asset_path.is_file():
+        raise WorkerConfigError(f"--asset is not a file: {asset_path}")
+    object_key = args.object_key or snapshot_object_key(
+        stone_id, seq=seq, state_version=state_version
+    )
+    asset = load_canonical_asset(asset_path)
+    try:
+        result = verify_and_publish_snapshot(
+            dsn=dsn,
+            storage=storage,  # type: ignore[arg-type]
+            object_key=object_key,
+            asset=asset,
+            expected_stone_id=stone_id,
+            expected_seq=seq,
+            expected_state_version=state_version,
+        )
+    except SnapshotVerificationError as exc:
+        print(f"verify-publish failed: {exc}", file=sys.stderr)
+        return EXIT_OPERATIONAL
+    except psycopg.OperationalError:
+        print(
+            f"database connection failed ({psycopg.OperationalError.__name__})",
+            file=sys.stderr,
+        )
+        return EXIT_OPERATIONAL
+    _emit(
+        {
+            "command": "verify-publish",
+            "status": result.status.value,
+            "snapshot_id": str(result.snapshot_id),
+            "stone_id": str(result.stone_id),
+            "seq": result.seq,
+            "state_version": result.state_version,
+            "object_key": result.object_key,
+            "last_snapshot_seq": result.last_snapshot_seq,
+            "last_verified_at_seq": result.last_verified_at_seq,
+            "superseded_by_seq": result.superseded_by_seq,
+        }
+    )
+    return EXIT_OK
+
+
+def run_retain_cleanup(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
+    if not isinstance(storage, ObjectLifecycleDeleter):
+        raise WorkerConfigError(
+            "object storage adapter does not implement exact-match lifecycle delete"
+        )
+    stone_id = None
+    if args.stone_id:
+        stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
+
+    def once() -> int:
+        try:
+            report = run_retention_pass(
+                dsn=dsn, lifecycle=storage, stone_id=stone_id
+            )
+        except psycopg.OperationalError:
+            print(
+                "database connection failed "
+                f"({psycopg.OperationalError.__name__})",
+                file=sys.stderr,
+            )
+            return EXIT_OPERATIONAL
+        except RetentionError as exc:
+            print(f"retain-cleanup failed: {exc}", file=sys.stderr)
+            return EXIT_OPERATIONAL
+        _emit(_retention_payload(report))
+        if not report.ok:
+            return EXIT_OPERATIONAL
+        return EXIT_OK
+
+    if args.interval is None:
+        return once()
+    while True:
+        code = once()
+        if code != EXIT_OK:
+            return code
+        try:
+            time.sleep(args.interval)
+        except KeyboardInterrupt:
+            print("retain-cleanup interrupted", file=sys.stderr)
+            return EXIT_OK
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python -m persistence.snapshot_workers",
+        description=(
+            "Verify/publish a stored snapshot or run retention cleanup as a "
+            "separate process. Does not capture or upload, does not deploy a "
+            "Railway worker, and does not switch the default store off memory."
+        ),
+    )
+    parser.add_argument(
+        "--dsn",
+        default=None,
+        help="PostgreSQL DSN. Defaults to DENT_STAGE21_DSN. Never echoed.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    publish = sub.add_parser(
+        "verify-publish",
+        help="Verify an already-stored object and CAS-publish it.",
+    )
+    publish.add_argument("--stone-id", required=True)
+    publish.add_argument("--seq", required=True, type=int)
+    publish.add_argument("--state-version", type=int, default=None)
+    publish.add_argument(
+        "--object-key",
+        default=None,
+        help="Defaults to the canonical snapshot key for this stone and seq.",
+    )
+    publish.add_argument(
+        "--asset",
+        required=True,
+        help="Path to the canonical stone asset used for verification.",
+    )
+
+    retain = sub.add_parser(
+        "retain-cleanup",
+        help="Reconcile cleanup intents and delete unretained snapshot objects.",
+    )
+    target = retain.add_mutually_exclusive_group(required=True)
+    target.add_argument("--stone-id", default=None)
+    target.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_stones",
+        help="Required when --stone-id is omitted, so a bare invocation cannot sweep every stone.",
+    )
+    retain.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="Repeat until interrupted. Minimum 1 second. Omit for one pass.",
+    )
+    return parser
+
+
+def main(
+    argv: list[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> int:
+    env = os.environ if environ is None else environ
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        code = exc.code
+        return EXIT_CONFIG if code is None else int(code)
+
+    try:
+        if args.command == "retain-cleanup" and args.interval is not None:
+            if args.interval < 1:
+                raise WorkerConfigError("--interval must be >= 1 second.")
+        storage = build_worker_object_storage(env)
+        if (env.get("DENT_OBJECT_STORAGE") or "").strip().lower() in {
+            "memory",
+            "in-memory",
+            "inmemory",
+        }:
+            print(_MEMORY_WARNING, file=sys.stderr)
+        dsn = _require_dsn(args.dsn, env)
+        if args.command == "verify-publish":
+            return run_verify_publish(args, dsn=dsn, storage=storage)
+        if args.command == "retain-cleanup":
+            return run_retain_cleanup(args, dsn=dsn, storage=storage)
+        raise WorkerConfigError(f"unknown command {args.command!r}")
+    except (WorkerConfigError, ObjectStorageConfigError) as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_CONFIG
+    except ObjectStorageError as exc:
+        print(f"object storage failed: {exc}", file=sys.stderr)
+        return EXIT_OPERATIONAL
+    except Exception:
+        traceback.print_exc(file=sys.stderr)
+        return EXIT_OPERATIONAL
+
+
+if __name__ == "__main__":
+    sys.exit(main())

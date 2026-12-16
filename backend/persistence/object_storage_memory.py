@@ -1,7 +1,9 @@
 """In-memory ObjectStorage adapter for Gate 2.2.4 contract tests.
 
 NOT production-grade durable object storage.
-NOT a substitute for a future cloud / durable provider adapter.
+The opt-in S3-compatible adapter is ``object_storage_s3``; this module stays
+the default for unit tests and for ``build_object_storage()`` when
+``DENT_OBJECT_STORAGE`` is unset.
 Data is process-local, volatile, and single-process only.
 """
 from __future__ import annotations

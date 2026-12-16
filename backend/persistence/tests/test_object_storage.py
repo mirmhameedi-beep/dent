@@ -1,4 +1,9 @@
-"""Gate 2.2.4 — immutable object storage contract (no cloud provider)."""
+"""Gate 2.2.4 — immutable object storage contract against the in-memory adapter.
+
+The opt-in S3 adapter is covered by ``test_object_storage_s3.py`` (moto) and,
+when explicitly selected, ``test_object_storage_s3_live.py``. This module stays
+on ``InMemoryObjectStorage`` and does not read cloud credentials.
+"""
 from __future__ import annotations
 
 import threading
