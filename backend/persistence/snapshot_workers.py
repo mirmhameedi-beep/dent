@@ -279,7 +279,7 @@ def _retention_payload(report: RetentionPassReport) -> dict[str, object]:
 def _publication_item_dict(item: PublicationRecoveryItem) -> dict[str, object]:
     return {
         "job_id": str(item.job_id),
-        "stone_id": str(item.stone_id),
+        "stone_id": None if item.stone_id is None else str(item.stone_id),
         "pin_seq": item.pin_seq,
         "outcome": item.outcome.value,
         "object_key": item.object_key,

@@ -697,11 +697,14 @@ $env:DENT_S3_ACCESS_KEY_ID = "minio"
 $env:DENT_S3_SECRET_ACCESS_KEY = "minio-secret"
 $env:DENT_STAGE21_DSN = "postgresql://..."
 python -m persistence.snapshot_workers verify-publish --stone-id <uuid> --seq <n> --asset <path-to-dent_stone_v1.bin>
+python -m persistence.snapshot_workers recover-publication --stone-id <uuid> --asset <path-to-dent_stone_v1.bin>
+python -m persistence.snapshot_workers reconcile-schedule --all
 python -m persistence.snapshot_workers retain-cleanup --stone-id <uuid>
 python -m persistence.snapshot_workers retain-cleanup --all --interval 60
 python -m persistence.snapshot_workers sweep-orphans --dry-run
 python -m persistence.snapshot_workers sweep-orphans --apply
 ```
+
 
 `--all` is required when `--stone-id` is omitted. Exit `0` success, `1` operational failure (including a blocked retention plan), `2` configuration. One-shot is the default. `--interval` repeats cleanup until a failure or interrupt. A blocked plan does not delete that stone.
 

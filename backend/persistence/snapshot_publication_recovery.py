@@ -68,7 +68,7 @@ class PublicationRecoveryCandidate:
 @dataclass(frozen=True, slots=True)
 class PublicationRecoveryItem:
     job_id: uuid.UUID
-    stone_id: uuid.UUID
+    stone_id: uuid.UUID | None
     pin_seq: int | None
     outcome: PublicationRecoveryOutcome
     object_key: str | None = None
@@ -230,7 +230,7 @@ def recover_publication_for_job(
             if exists is None:
                 return PublicationRecoveryItem(
                     job_id=job_id,
-                    stone_id=job_id,  # unknown stone; keep UUID-shaped field
+                    stone_id=None,
                     pin_seq=None,
                     outcome=PublicationRecoveryOutcome.ERROR,
                     detail="job not found",
