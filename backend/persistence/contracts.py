@@ -10,6 +10,16 @@ from typing import Any, Callable, Protocol
 
 from physics.product_locks import D3_PERMANENT_UUID_RETENTION
 
+from .durability import (
+    ALLOWED_WAL_LEVELS,
+    REQUIRED_FSYNC,
+    REQUIRED_SYNCHRONOUS_COMMIT,
+    DurabilityError,
+    assert_session_durability,
+    configure_durable_connection,
+    read_session_durability,
+)
+
 PHYSICS_ENGINE_VERSION = "stage1-physics@e415abb"
 ASSET_ID = "dent_stone_v1"
 FULL_RESPONSE_GRACE_DAYS = 90
@@ -18,6 +28,7 @@ FULL_RESPONSE_GRACE_DAYS = 90
 PERMANENT_UUID_RETENTION: bool = D3_PERMANENT_UUID_RETENTION
 if not PERMANENT_UUID_RETENTION:
     raise RuntimeError("D3 product lock violated: permanent UUID retention must be ON")
+
 
 
 @dataclass(frozen=True, slots=True)

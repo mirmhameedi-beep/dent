@@ -1,0 +1,46 @@
+# Durable completion / idempotency store (production path)
+
+**Status:** Production-path store **hardened** on Stage 2.1 PostgreSQL (`StrikeService` + `strike_idempotency` + `stones`).  
+**Not authorised:** Railway / production cutover, pointing live traffic at physical rock, claiming concurrent p95 &lt; 15 ms met.
+
+## What the store guarantees
+
+| Guarantee | Mechanism |
+|---|---|
+| PostgreSQL is authoritative | In-memory `StoneState` is a hot cache only |
+| Evaluate → persist → `COMMIT` → apply | Failed TX never advances memory |
+| Durable COMMIT | Session must keep `synchronous_commit=on`, `fsync=on`, `wal_level` ∈ {`replica`,`logical`} (`persistence/durability.py`; enforced on pool configure + direct sessions) |
+| Exactly-once scoped UUID | PK `(stone_id, principal_id, client_strike_uuid)`; retries replay; payload mismatch → 409 |
+| D3 permanent UUID retention | Compaction **tombstones** full responses after grace; product code never `DELETE`s `strike_idempotency` rows |
+| Terminal completion | `stones.completed` / `completed_at` durable; further strikes record `outcome_kind=completed` (no new event) |
+| Crash before COMMIT | Tip + idempotency unchanged |
+| Crash after COMMIT before apply | Tip durable; next strike reconstructs / UUID replay (H3) |
+| Same-stone concurrency | `SELECT … FOR UPDATE` on `stones`; duplicate UUID → one event + replays |
+
+## Tests (honest)
+
+Primary suite: `backend/persistence/tests/test_durable_store.py` (plus existing `test_strike_service.py`, `test_stage211_corrections.py`).
+
+Covers crash-before-commit, crash-after-commit, lost COMMIT ack, connection loss, concurrent duplicate UUID, cross-instance distinct strikes, unique-constraint replay, D3 tombstones, completed-stone outcomes, and durability-setting fail-closed checks.
+
+**Residual OPEN (unchanged):** concurrent same-stone committed-strike p95 &lt; 15 ms — documented only in `launch-slo`; not hard-asserted; must not be chased by weakening durability.
+
+## Cutover gaps (store side only)
+
+These remain **after** this store hardening; closing them is a separate founder-gated cutover wave:
+
+1. Production DSN / Railway service must run with the durability settings above (verify at boot; do not `SET synchronous_commit` off).
+2. `DENT_STAGING_ALLOW_RESET` must stay **off** in production (staging-only DELETE of `strike_idempotency` is allowlisted in flip-detection tests and is not the product path).
+3. Object-storage provider selection, encryption/KMS, and deployed snapshot workers remain outside this store module (workers own publication/recovery wiring).
+4. Public production traffic cutover to the physical rock / durable store is **not** authorised by this document.
+5. Concurrent contention SLO remains unmet; cutover must not pretend otherwise.
+
+## Module map
+
+| Piece | Path |
+|---|---|
+| Durability contract | `backend/persistence/durability.py` |
+| D3 + request contracts | `backend/persistence/contracts.py` |
+| Strike + idempotency TX | `backend/persistence/stone_service.py`, `strike_batch.py` |
+| Schema | `backend/persistence/migrations/001_stage21_foundation.sql` |
+| Store-focused tests | `backend/persistence/tests/test_durable_store.py` |
