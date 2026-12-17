@@ -6,7 +6,9 @@
 - Service: `dent-rock-preview`
 - URL: https://dent-rock-preview-rock-preview.up.railway.app
 - Production left on `dent` / `dent-production-eecd0f14.up.railway.app`
-  with start command `uvicorn main:app --host 0.0.0.0 --port $PORT` and `dent-volume`
+  with start command `/bin/sh -c "exec uvicorn main:app --host 0.0.0.0 --port $PORT"`
+  (shell wrap required — bare `$PORT` is passed literally and crashes uvicorn) and `dent-volume`.
+  Locked in `backend/railway.toml`.
 
 ## What this URL shows
 

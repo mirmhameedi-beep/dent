@@ -1,0 +1,6 @@
+# Production `dent` service (rootDirectory=/backend).
+# Railway may exec the start command without a shell; wrap so $PORT expands.
+# Do not point this at the physical-rock preview Dockerfile.
+[deploy]
+startCommand = "/bin/sh -c \"exec uvicorn main:app --host 0.0.0.0 --port $PORT\""
+restartPolicyType = "ON_FAILURE"
