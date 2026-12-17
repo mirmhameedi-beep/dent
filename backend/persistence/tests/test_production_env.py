@@ -1,0 +1,79 @@
+"""Fail-closed production / prep deployment env contracts."""
+from __future__ import annotations
+
+import pytest
+
+from persistence.object_storage_config import ObjectStorageConfigError
+from persistence.production_env import (
+    ProductionEnvError,
+    assert_deployment_ready,
+    assert_production_object_storage_contract,
+    production_env_contract_doc,
+    resolve_deployment_mode,
+)
+
+
+def test_resolve_deployment_mode_defaults_to_development():
+    assert resolve_deployment_mode({}) == "development"
+    assert resolve_deployment_mode({"DENT_DEPLOYMENT_MODE": "dev"}) == "development"
+    assert resolve_deployment_mode({"DENT_DEPLOYMENT_MODE": "prep"}) == "prep"
+    assert resolve_deployment_mode({"DENT_DEPLOYMENT_MODE": "workers-prep"}) == "prep"
+    assert resolve_deployment_mode({"DENT_DEPLOYMENT_MODE": "production"}) == "production"
+
+
+def test_unknown_deployment_mode_fails_closed():
+    with pytest.raises(ProductionEnvError, match="not supported"):
+        resolve_deployment_mode({"DENT_DEPLOYMENT_MODE": "staging-ish"})
+
+
+def test_production_refuses_unset_object_storage():
+    with pytest.raises(ObjectStorageConfigError, match="DENT_OBJECT_STORAGE=s3"):
+        assert_production_object_storage_contract(
+            {"DENT_DEPLOYMENT_MODE": "production"}
+        )
+
+
+def test_production_refuses_memory_even_with_allow():
+    with pytest.raises(ObjectStorageConfigError, match="refuses"):
+        assert_production_object_storage_contract(
+            {
+                "DENT_DEPLOYMENT_MODE": "production",
+                "DENT_OBJECT_STORAGE": "memory",
+                "DENT_OBJECT_STORAGE_ALLOW_MEMORY": "1",
+            }
+        )
+
+
+def test_production_accepts_s3_selection_shape():
+    # Does not construct the adapter (missing keys would fail later).
+    backend = assert_production_object_storage_contract(
+        {
+            "DENT_DEPLOYMENT_MODE": "production",
+            "DENT_OBJECT_STORAGE": "s3",
+        }
+    )
+    assert backend == "s3"
+
+
+def test_assert_deployment_ready_development_is_noop():
+    report = assert_deployment_ready({})
+    assert report["deployment_mode"] == "development"
+    assert report["cutover_authorised"] is False
+    assert report["object_storage"] == "memory"
+
+
+def test_assert_deployment_ready_production_requires_dsn():
+    with pytest.raises(ProductionEnvError, match="DSN"):
+        assert_deployment_ready(
+            {
+                "DENT_DEPLOYMENT_MODE": "production",
+                "DENT_OBJECT_STORAGE": "s3",
+            }
+        )
+
+
+def test_contract_doc_mentions_durability_knobs():
+    doc = production_env_contract_doc()
+    assert "synchronous_commit" in doc
+    assert "DENT_OBJECT_STORAGE=s3" in doc
+    assert "cutover" in doc.lower()

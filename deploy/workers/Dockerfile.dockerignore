@@ -1,0 +1,15 @@
+**/.git
+**/.github
+**/__pycache__
+**/*.pyc
+**/tests
+**/.pytest_cache
+app
+docs
+research
+stage-0.3
+web-preview
+deploy/Dockerfile
+deploy/bundle.py
+deploy/run.py
+.cursor

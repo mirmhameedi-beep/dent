@@ -1,0 +1,112 @@
+# Cutover prep — snapshot workers (infra only)
+
+**Status:** Prep wiring for Wave 4.  
+**Not authorised:** production traffic flip, pointing live `dent` at physical rock, declaring cutover complete.  
+**Not equivalent:** rock-preview ≠ cutover.
+
+## What this prep covers
+
+| Piece | Role |
+|---|---|
+| `claim-capture-upload` | Designed job loop: `pending → claimed → capturing → serializing → uploading` [(→ verify/publish → `completed`)] |
+| `recover-publication` | Crash-after-upload outbox recovery (`uploading`/`verifying`/`publishing`) |
+| `reconcile-schedule` | Gate 2.2.1 create/coalesce pending jobs |
+| `prep-pass` | One-shot: reconcile → claim-capture-upload → recover-publication (cron exit) |
+| Production env contract | `DENT_DEPLOYMENT_MODE=production` → S3 required + DSN durability lock-in |
+
+## Local / staged CLI (non-traffic)
+
+From `backend` with a disposable DSN and explicit storage:
+
+```bash
+# Dry-run: list claimable jobs; no DB/object mutations from claim path
+set DENT_OBJECT_STORAGE=memory
+set DENT_OBJECT_STORAGE_ALLOW_MEMORY=1
+set DENT_STAGE21_DSN=postgresql://...
+set DENT_DEPLOYMENT_MODE=prep
+
+python -m persistence.snapshot_workers claim-capture-upload --all --dry-run \
+  --asset physics/assets/dent_stone_v1.bin
+
+# Full designed loop against disposable store (still not production traffic)
+python -m persistence.snapshot_workers claim-capture-upload --all \
+  --asset physics/assets/dent_stone_v1.bin
+
+# Cron-shaped one-shot
+python -m persistence.snapshot_workers prep-pass \
+  --asset physics/assets/dent_stone_v1.bin
+```
+
+`--no-publish` stops after durable upload and leaves the job for `recover-publication`.
+
+## Railway prep service (rock-preview)
+
+**Service name:** `dent-snapshot-workers-prep`  
+**Service id:** `5dbd0fd8-2c6d-4ab5-a6c9-29e82e35fd9e`  
+**Environment:** `rock-preview` only (project Dent)  
+**Image:** `deploy/workers/Dockerfile` via `deploy/workers/bundle.py`  
+**Schedule:** `*/15 * * * *` (UTC), process must exit  
+**Config file:** `deploy/workers/railway.toml` (reference; **new** Railway services no longer apply `railway.toml` — set Cron Schedule in the service Settings UI)
+
+### Deploy (CLI)
+
+```bash
+railway login
+railway link -p Dent -e rock-preview
+railway add --service dent-snapshot-workers-prep --json
+railway service link dent-snapshot-workers-prep
+
+# Variables (service → Variables). Do NOT set these on production `dent`.
+#   DENT_DEPLOYMENT_MODE=prep
+#   DENT_STAGE21_DSN=${{Postgres.DATABASE_URL}}   # rock-preview Postgres
+#   DENT_OBJECT_STORAGE=s3   # or memory + ALLOW_MEMORY=1 for disposable drills only
+#   DENT_S3_* as required when s3
+# Optional: DENT_WORKERS_DRY_RUN=1 for claim dry-run listing only
+
+python deploy/workers/bundle.py /tmp/dent-workers-prep-bundle
+railway up /tmp/dent-workers-prep-bundle --path-as-root \
+  --service dent-snapshot-workers-prep --environment rock-preview --ci
+
+# Required once (dashboard): Settings → Cron Schedule = */15 * * * *
+# Then off-schedule:
+railway cron run --service dent-snapshot-workers-prep --environment rock-preview --yes
+railway cron list --service dent-snapshot-workers-prep --environment rock-preview
+```
+
+### Verified prep deploy (Wave 4)
+
+- Deployment id: `d49f85c8-ce6d-406f-b8db-86e048e555b9` (SUCCESS, exited)
+- Logs: `prep-pass` with `"cutover_authorised": false`, `"dry_run": true`
+- rock-preview DSN durability probe: `synchronous_commit=on`, `fsync=on`, `wal_level=replica`
+- Production `dent` service / public URL **unchanged**
+
+### Health / verification
+
+- Cron run exits 0; JSON on stdout includes `"cutover_authorised": false`.
+- Prep env must never share the production public domain.
+- rock-preview Postgres is isolated from production `dent` / `dent-volume`.
+
+## Production env contract (lock-in for a *future* flip)
+
+Code: `backend/persistence/production_env.py` + `durability.py`.
+
+When traffic flip is later authorised, production **must** set:
+
+| Variable | Required value |
+|---|---|
+| `DENT_DEPLOYMENT_MODE` | `production` |
+| `DENT_OBJECT_STORAGE` | `s3` (memory refused; `ALLOW_MEMORY` ignored) |
+| `DENT_S3_ENDPOINT_URL` / `BUCKET` / keys | valid S3-compatible |
+| `DENT_STAGE21_DSN` | Postgres with `synchronous_commit=on`, `fsync=on`, `wal_level` ∈ {`replica`,`logical`} |
+| `DENT_STAGING_ALLOW_RESET` | unset / off |
+
+`assert_deployment_ready` / `assert_production_dsn_durability` fail closed if not. This document does **not** flip traffic.
+
+## Still required before traffic flip
+
+1. Founder GO for production cutover.
+2. Production S3 bucket + credentials wired on `dent` (not only rock-preview).
+3. Production DSN durability verified at boot on the live service.
+4. Workers scheduled against production DSN/object store (or in-process equivalent) with monitoring.
+5. Concurrent same-stone p95 residual closed or explicitly accepted.
+6. DNS / public URL cutover procedure executed deliberately — not by merging this PR.

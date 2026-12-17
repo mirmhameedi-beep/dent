@@ -1,0 +1,18 @@
+# Railway config for dent-snapshot-workers-prep (rock-preview ONLY).
+# Do NOT apply this file to production `dent`. Does not flip traffic.
+#
+# Deploy (from repo root, after railway link -p Dent -e rock-preview):
+#   railway up . --path-as-root --service dent-snapshot-workers-prep \
+#     --environment rock-preview --ci
+#
+# Cron: every 15 minutes UTC (Railway minimum spacing is 5 minutes).
+# The start command must exit; see docs/engineering/CUTOVER_PREP_WORKERS.md.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/workers/Dockerfile"
+
+[deploy]
+startCommand = "deploy/workers/run_prep_pass.sh"
+cronSchedule = "*/15 * * * *"
+restartPolicyType = "NEVER"
+numReplicas = 1

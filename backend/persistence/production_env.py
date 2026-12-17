@@ -1,0 +1,210 @@
+"""Production / cutover-prep deployment contracts (fail-closed).
+
+Wave 4 cutover prep: codify the env contracts production *would* use at
+traffic flip — durable PostgreSQL settings and S3 object storage — without
+flipping traffic now.
+
+``DENT_DEPLOYMENT_MODE``:
+
+- unset / ``development`` / ``test`` — library defaults (in-memory object
+  storage allowed for unit tests).
+- ``prep`` / ``cutover-prep`` / ``workers-prep`` — non-production worker
+  services (rock-preview). Object storage must be explicit; memory only with
+  ``DENT_OBJECT_STORAGE_ALLOW_MEMORY=1``. DSN durability is verified when a
+  DSN is supplied.
+- ``production`` / ``prod`` — future cutover target. Object storage defaults
+  to requiring ``s3`` (unset is refused). Memory is never allowed. DSN must
+  pass ``durability.assert_session_durability`` (synchronous_commit=on,
+  fsync=on, wal_level replica|logical).
+
+This module does not authorise production cutover and does not change the
+live ``dent`` Railway service.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+import psycopg
+
+from .durability import (
+    ALLOWED_WAL_LEVELS,
+    REQUIRED_FSYNC,
+    REQUIRED_SYNCHRONOUS_COMMIT,
+    DurabilityError,
+    assert_session_durability,
+    configure_durable_connection,
+)
+from .object_storage import ObjectStorage
+from .object_storage_config import (
+    ObjectStorageConfigError,
+    build_object_storage,
+    build_worker_object_storage,
+    resolve_object_storage_backend,
+)
+
+ENV_DEPLOYMENT_MODE = "DENT_DEPLOYMENT_MODE"
+
+PRODUCTION_MODES = frozenset({"production", "prod"})
+PREP_MODES = frozenset({"prep", "cutover-prep", "workers-prep"})
+DEVELOPMENT_MODES = frozenset({"", "development", "dev", "test"})
+
+
+class ProductionEnvError(RuntimeError):
+    """Deployment mode or production contract is unsafe / incomplete."""
+
+
+def resolve_deployment_mode(environ: Mapping[str, str]) -> str:
+    """Return ``development``, ``prep``, or ``production``."""
+    raw = environ.get(ENV_DEPLOYMENT_MODE)
+    value = "" if raw is None else raw.strip().lower()
+    if value in DEVELOPMENT_MODES:
+        return "development"
+    if value in PREP_MODES:
+        return "prep"
+    if value in PRODUCTION_MODES:
+        return "production"
+    raise ProductionEnvError(
+        f"{ENV_DEPLOYMENT_MODE}={raw!r} is not supported. "
+        "Use unset/development, prep/cutover-prep/workers-prep, or production."
+    )
+
+
+def assert_production_object_storage_contract(
+    environ: Mapping[str, str],
+) -> str:
+    """Fail closed: production must use S3; memory is never allowed."""
+    mode = resolve_deployment_mode(environ)
+    if mode != "production":
+        raise ProductionEnvError(
+            "assert_production_object_storage_contract is only for "
+            f"DENT_DEPLOYMENT_MODE=production (got {mode!r})"
+        )
+    raw = environ.get("DENT_OBJECT_STORAGE")
+    if raw is None or raw.strip() == "":
+        raise ObjectStorageConfigError(
+            "production deployment requires DENT_OBJECT_STORAGE=s3. "
+            "Unset defaults to in-memory in development only; production "
+            "refuses the memory default so cutover cannot silently lose "
+            "snapshot bytes. Set the S3 endpoint/bucket/keys before traffic flip."
+        )
+    backend = resolve_object_storage_backend(environ, default_memory=False)
+    if backend != "s3":
+        raise ObjectStorageConfigError(
+            "production deployment refuses DENT_OBJECT_STORAGE="
+            f"{raw.strip()!r}. Only s3 is accepted; "
+            "DENT_OBJECT_STORAGE_ALLOW_MEMORY is ignored in production."
+        )
+    if (environ.get("DENT_OBJECT_STORAGE_ALLOW_MEMORY") or "").strip() == "1":
+        raise ObjectStorageConfigError(
+            "production deployment refuses DENT_OBJECT_STORAGE_ALLOW_MEMORY=1. "
+            "Memory storage is process-local and not durable."
+        )
+    return backend
+
+
+def build_deployment_object_storage(
+    environ: Mapping[str, str] | None = None,
+) -> ObjectStorage:
+    """Build object storage honouring deployment-mode fail-closed contracts.
+
+    - development: same as ``build_object_storage`` (memory default).
+    - prep: same as ``build_worker_object_storage`` (explicit backend required).
+    - production: S3 required; memory never allowed.
+    """
+    import os
+
+    env = os.environ if environ is None else environ
+    mode = resolve_deployment_mode(env)
+    if mode == "development":
+        return build_object_storage(env)
+    if mode == "prep":
+        return build_worker_object_storage(env)
+    assert_production_object_storage_contract(env)
+    return build_worker_object_storage(env)
+
+
+def assert_production_dsn_durability(dsn: str) -> dict[str, str]:
+    """Connect and fail closed unless Wave 3 durability settings hold.
+
+    Matches ``persistence/durability.py``:
+    ``synchronous_commit=on``, ``fsync=on``, ``wal_level`` ∈ {replica, logical}.
+    Never weakens settings.
+    """
+    if not (dsn or "").strip():
+        raise ProductionEnvError(
+            "production/prep DSN is empty. Set DENT_STAGE21_DSN (or the "
+            "service DSN) to a PostgreSQL URL with durable server settings."
+        )
+    try:
+        with psycopg.connect(dsn) as conn:
+            return configure_durable_connection(conn)
+    except DurabilityError:
+        raise
+    except psycopg.Error as exc:
+        raise ProductionEnvError(
+            f"failed to verify DSN durability: {exc}"
+        ) from exc
+
+
+def assert_deployment_ready(
+    environ: Mapping[str, str],
+    *,
+    dsn: str | None = None,
+) -> dict[str, Any]:
+    """Validate deployment-mode contracts for prep or production.
+
+    Development mode returns a no-op report. Prep verifies storage selection
+    and optional DSN durability. Production requires S3 + DSN durability.
+    Does not authorise traffic cutover.
+    """
+    mode = resolve_deployment_mode(environ)
+    report: dict[str, Any] = {
+        "deployment_mode": mode,
+        "object_storage": None,
+        "durability": None,
+        "cutover_authorised": False,
+    }
+    if mode == "development":
+        report["object_storage"] = resolve_object_storage_backend(
+            environ, default_memory=True
+        )
+        return report
+
+    if mode == "production":
+        report["object_storage"] = assert_production_object_storage_contract(
+            environ
+        )
+        if not dsn:
+            raise ProductionEnvError(
+                "production mode requires a DSN for durability lock-in"
+            )
+        report["durability"] = assert_production_dsn_durability(dsn)
+        return report
+
+    # prep
+    report["object_storage"] = resolve_object_storage_backend(
+        environ, default_memory=False
+    )
+    if dsn:
+        report["durability"] = assert_production_dsn_durability(dsn)
+    return report
+
+
+def production_env_contract_doc() -> str:
+    """Human-readable env contract for docs / CLI help."""
+    return (
+        "Production cutover env contract (not authorised until founder GO):\n"
+        f"  {ENV_DEPLOYMENT_MODE}=production\n"
+        "  DENT_OBJECT_STORAGE=s3\n"
+        "  DENT_S3_ENDPOINT_URL / DENT_S3_BUCKET / "
+        "DENT_S3_ACCESS_KEY_ID / DENT_S3_SECRET_ACCESS_KEY\n"
+        "  DENT_STAGE21_DSN=<postgres url with "
+        f"synchronous_commit={REQUIRED_SYNCHRONOUS_COMMIT}, "
+        f"fsync={REQUIRED_FSYNC}, "
+        f"wal_level in {sorted(ALLOWED_WAL_LEVELS)}>\n"
+        "  DENT_STAGING_ALLOW_RESET must stay unset/off\n"
+        "Prep workers (rock-preview): "
+        f"{ENV_DEPLOYMENT_MODE}=prep|cutover-prep|workers-prep; "
+        "explicit DENT_OBJECT_STORAGE; never treat as traffic cutover."
+    )

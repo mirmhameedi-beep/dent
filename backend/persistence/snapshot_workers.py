@@ -2,8 +2,8 @@
 
 These commands are worker-shaped: they read the environment, open their own
 object-storage client and PostgreSQL connection, do one pass (or a loop), and
-exit. They are not a Railway service and they do not authorise production
-cutover.
+exit. Prep Railway cron wiring lives under ``deploy/workers/``; that is not
+production traffic and does not authorise cutover.
 
 ``verify-publish`` checks an object that is already stored and CAS-publishes
 it. It does not capture, serialize, upload, or advance ``snapshot_jobs``.
@@ -16,6 +16,15 @@ capture or upload. It is not a Railway cutover.
 
 ``reconcile-schedule`` runs the Gate 2.2.1 durable reconciler (create/coalesce
 pending jobs). It does not claim jobs, capture, or publish.
+
+``claim-capture-upload`` advances pending jobs through
+``pending → claimed → capturing → serializing → uploading`` and optionally
+through verify/publish to ``completed``. ``--dry-run`` lists claimable work
+without mutating storage. Prefer this designed loop over a parallel system.
+
+``prep-pass`` runs reconcile → claim-capture-upload → recover-publication once
+(exit). Intended for non-production Railway cron (rock-preview prep). Not a
+traffic flip.
 
 ``recover`` calls ``recover_stone_state`` for one stone or every stone. It
 does not capture, upload, or move ``last_snapshot_*``. The ``StoneCache`` it
@@ -38,6 +47,8 @@ Run from ``backend``::
     python -m persistence.snapshot_workers verify-publish --help
     python -m persistence.snapshot_workers recover-publication --help
     python -m persistence.snapshot_workers reconcile-schedule --help
+    python -m persistence.snapshot_workers claim-capture-upload --help
+    python -m persistence.snapshot_workers prep-pass --help
     python -m persistence.snapshot_workers recover --help
     python -m persistence.snapshot_workers retain-cleanup --help
     python -m persistence.snapshot_workers sweep-orphans --help
@@ -71,12 +82,22 @@ from .snapshot_publish import (
     SnapshotVerificationError,
     verify_and_publish_snapshot,
 )
+from .snapshot_claim_capture import (
+    ClaimCaptureItem,
+    ClaimCaptureReport,
+    run_claim_capture_upload_pass,
+)
 from .snapshot_publication_recovery import (
     PublicationRecoveryItem,
     PublicationRecoveryReport,
     run_publication_recovery_pass,
 )
 from .snapshot_recovery import RecoveryResult, recover_stone_state
+from .production_env import (
+    ProductionEnvError,
+    assert_deployment_ready,
+    resolve_deployment_mode,
+)
 from .snapshot_retention import (
     ORPHAN_APPLY_GRACE,
     ORPHAN_APPLY_RECHECK_DELAY,
@@ -415,6 +436,170 @@ def run_reconcile_schedule(args: argparse.Namespace, *, dsn: str) -> int:
     return EXIT_OK
 
 
+def _claim_item_dict(item: ClaimCaptureItem) -> dict[str, object]:
+    return {
+        "job_id": str(item.job_id),
+        "stone_id": None if item.stone_id is None else str(item.stone_id),
+        "outcome": item.outcome.value,
+        "pin_seq": item.pin_seq,
+        "object_key": item.object_key,
+        "final_status": item.final_status,
+        "publish_status": item.publish_status,
+        "detail": item.detail,
+    }
+
+
+def _claim_payload(report: ClaimCaptureReport) -> dict[str, object]:
+    return {
+        "command": "claim-capture-upload",
+        "dry_run": report.dry_run,
+        "ok": report.ok,
+        "cutover_authorised": False,
+        "items": [_claim_item_dict(i) for i in report.items],
+    }
+
+
+def run_claim_capture_upload(
+    args: argparse.Namespace, *, dsn: str, storage: object
+) -> int:
+    """Advance pending jobs through claim → capture → serialize → upload.
+
+    ``--dry-run`` lists claimable work without mutating DB or object storage.
+    Does not authorise Railway cutover.
+    """
+    stone_id = None
+    if args.stone_id is not None:
+        stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
+    elif not args.all_stones:
+        raise WorkerConfigError(
+            "claim-capture-upload requires --stone-id or --all."
+        )
+    asset_path = Path(args.asset)
+    if not asset_path.is_file():
+        raise WorkerConfigError(f"--asset is not a file: {asset_path}")
+    try:
+        asset = load_canonical_asset(asset_path)
+    except AssetIntegrityError as exc:
+        raise WorkerConfigError(f"--asset failed integrity checks: {exc}") from exc
+
+    lease_owner = (args.lease_owner or "").strip() or f"worker-{uuid.uuid4()}"
+    publish = not bool(args.no_publish)
+
+    def once() -> int:
+        try:
+            report = run_claim_capture_upload_pass(
+                dsn=dsn,
+                storage=storage,  # type: ignore[arg-type]
+                asset=asset,
+                stone_id=stone_id,
+                lease_owner=lease_owner,
+                dry_run=bool(args.dry_run),
+                publish=publish,
+                use_fast_core=False,
+                limit=args.limit,
+            )
+        except psycopg.OperationalError:
+            print(
+                "database connection failed "
+                f"({psycopg.OperationalError.__name__})",
+                file=sys.stderr,
+            )
+            return EXIT_OPERATIONAL
+        _emit(_claim_payload(report))
+        if not report.ok:
+            return EXIT_OPERATIONAL
+        return EXIT_OK
+
+    if args.interval is None:
+        return once()
+    while True:
+        code = once()
+        if code != EXIT_OK:
+            return code
+        try:
+            time.sleep(args.interval)
+        except KeyboardInterrupt:
+            print("claim-capture-upload interrupted", file=sys.stderr)
+            return EXIT_OK
+
+
+def run_prep_pass(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
+    """One-shot prep cron: reconcile → claim-capture-upload → recover-publication.
+
+    For rock-preview / workers-prep only. Never authorises production cutover.
+    """
+    env = os.environ
+    mode = resolve_deployment_mode(env)
+    if mode == "production" and not bool(getattr(args, "allow_production", False)):
+        raise WorkerConfigError(
+            "prep-pass refuses DENT_DEPLOYMENT_MODE=production unless "
+            "--allow-production is set. Traffic cutover is a separate founder "
+            "step; do not run prep-pass as a silent production flip."
+        )
+    try:
+        ready = assert_deployment_ready(env, dsn=dsn)
+    except (ProductionEnvError, ObjectStorageConfigError) as exc:
+        raise WorkerConfigError(str(exc)) from exc
+
+    asset_path = Path(args.asset)
+    if not asset_path.is_file():
+        raise WorkerConfigError(f"--asset is not a file: {asset_path}")
+    try:
+        asset = load_canonical_asset(asset_path)
+    except AssetIntegrityError as exc:
+        raise WorkerConfigError(f"--asset failed integrity checks: {exc}") from exc
+
+    dry = bool(args.dry_run)
+    if not dry:
+        # 1) reconcile (creates/coalesces pending jobs)
+        reconcile_ns = argparse.Namespace(
+            stone_id=None, all_stones=True, dsn=args.dsn
+        )
+        code = run_reconcile_schedule(reconcile_ns, dsn=dsn)
+        if code != EXIT_OK:
+            return code
+
+    # 2) claim → capture → upload [(→ publish)] (or dry-run listing)
+    claim_ns = argparse.Namespace(
+        stone_id=None,
+        all_stones=True,
+        asset=args.asset,
+        dry_run=dry,
+        no_publish=bool(args.no_publish),
+        lease_owner=args.lease_owner,
+        limit=args.limit,
+        interval=None,
+        dsn=args.dsn,
+    )
+    code = run_claim_capture_upload(claim_ns, dsn=dsn, storage=storage)
+    if code != EXIT_OK:
+        return code
+
+    # 3) publication recovery (skipped on dry-run — no mutations)
+    if not dry:
+        recover_ns = argparse.Namespace(
+            stone_id=None,
+            all_stones=True,
+            asset=args.asset,
+            interval=None,
+            dsn=args.dsn,
+        )
+        code = run_recover_publication(recover_ns, dsn=dsn, storage=storage)
+        if code != EXIT_OK:
+            return code
+
+    _emit(
+        {
+            "command": "prep-pass",
+            "ok": True,
+            "dry_run": dry,
+            "deployment": ready,
+            "cutover_authorised": False,
+        }
+    )
+    return EXIT_OK
+
+
 def run_verify_publish(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
     stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
     seq = int(args.seq)
@@ -632,13 +817,11 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m persistence.snapshot_workers",
         description=(
-            "Verify/publish a stored snapshot, recover publication outbox "
-            "jobs stuck after upload, reconcile scheduling, recover stone "
-            "state from published snapshots, run retention cleanup, or sweep "
-            "unregistered object keys as a separate process. Does not capture "
-            "or upload (except verify of already-stored objects), does not "
-            "deploy a Railway worker, and does not switch the default store "
-            "off memory."
+            "Snapshot worker CLI: verify/publish, recover-publication, "
+            "reconcile-schedule, claim-capture-upload, prep-pass, recover, "
+            "retain-cleanup, sweep-orphans. Prep Railway wiring is under "
+            "deploy/workers/ (rock-preview). Does not authorise production "
+            "cutover."
         ),
     )
     parser.add_argument(
@@ -712,6 +895,102 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         dest="all_stones",
         help="Reconcile every stone.",
+    )
+
+    claim = sub.add_parser(
+        "claim-capture-upload",
+        help="Claim pending jobs and run capture → serialize → upload.",
+        description=(
+            "Advance snapshot_jobs through pending→claimed→capturing→"
+            "serializing→uploading and optionally verify/publish to completed. "
+            "--dry-run lists claimable work without mutating DB or storage. "
+            "Does not authorise production cutover."
+        ),
+    )
+    claim_target = claim.add_mutually_exclusive_group(required=True)
+    claim_target.add_argument("--stone-id", default=None)
+    claim_target.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_stones",
+        help="Process every claimable job.",
+    )
+    claim.add_argument(
+        "--asset",
+        required=True,
+        help="Path to the canonical stone asset used for capture/verify.",
+    )
+    claim.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List claimable jobs and planned pins. Does not mutate.",
+    )
+    claim.add_argument(
+        "--no-publish",
+        action="store_true",
+        help="Stop after durable upload; leave job for recover-publication.",
+    )
+    claim.add_argument(
+        "--lease-owner",
+        default=None,
+        help="Lease owner id (default: random worker-* UUID).",
+    )
+    claim.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Max jobs to process in this pass.",
+    )
+    claim.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="Repeat until interrupted. Minimum 1 second. Omit for one pass.",
+    )
+
+    prep = sub.add_parser(
+        "prep-pass",
+        help="One-shot prep: reconcile + claim-capture-upload + recover-publication.",
+        description=(
+            "Non-production Railway cron entrypoint. Runs reconcile-schedule, "
+            "claim-capture-upload, and recover-publication once then exits. "
+            "rock-preview / DENT_DEPLOYMENT_MODE=prep only by default. "
+            "Does not flip production traffic."
+        ),
+    )
+    prep.add_argument(
+        "--asset",
+        required=True,
+        help="Path to the canonical stone asset.",
+    )
+    prep.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Reconcile is skipped for mutations in claim; claim is dry-run.",
+    )
+    prep.add_argument(
+        "--no-publish",
+        action="store_true",
+        help="Claim path stops after upload.",
+    )
+    prep.add_argument(
+        "--lease-owner",
+        default=None,
+        help="Lease owner id for claim-capture-upload.",
+    )
+    prep.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Max jobs for claim-capture-upload.",
+    )
+    prep.add_argument(
+        "--allow-production",
+        action="store_true",
+        help=(
+            "Required to run when DENT_DEPLOYMENT_MODE=production. "
+            "Still does not authorise traffic cutover by itself."
+        ),
     )
 
     recover = sub.add_parser(
@@ -801,9 +1080,11 @@ def main(
         return EXIT_CONFIG if code is None else int(code)
 
     try:
-        if args.command in {"retain-cleanup", "recover-publication"} and (
-            args.interval is not None
-        ):
+        if args.command in {
+            "retain-cleanup",
+            "recover-publication",
+            "claim-capture-upload",
+        } and (args.interval is not None):
             if args.interval < 1:
                 raise WorkerConfigError("--interval must be >= 1 second.")
         # Schedule reconcile is DB-only: require DSN, never open object storage.
@@ -824,6 +1105,10 @@ def main(
             return run_verify_publish(args, dsn=dsn, storage=storage)
         if args.command == "recover-publication":
             return run_recover_publication(args, dsn=dsn, storage=storage)
+        if args.command == "claim-capture-upload":
+            return run_claim_capture_upload(args, dsn=dsn, storage=storage)
+        if args.command == "prep-pass":
+            return run_prep_pass(args, dsn=dsn, storage=storage)
         if args.command == "recover":
             return run_recover(args, dsn=dsn, storage=storage)
         if args.command == "retain-cleanup":
@@ -831,7 +1116,7 @@ def main(
         if args.command == "sweep-orphans":
             return run_sweep_orphans(args, dsn=dsn, storage=storage)
         raise WorkerConfigError(f"unknown command {args.command!r}")
-    except (WorkerConfigError, ObjectStorageConfigError) as exc:
+    except (WorkerConfigError, ObjectStorageConfigError, ProductionEnvError) as exc:
         print(str(exc), file=sys.stderr)
         return EXIT_CONFIG
     except ObjectStorageError as exc:
