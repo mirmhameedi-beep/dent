@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 
 from .constants import MAX_SCALE_Q16, MIN_SCALE_Q16
+from .product_locks import D6_CAP_SAFETY_MARGIN_PERCENT, apply_cap_safety_margin
 
 
 def isqrt(n: int) -> int:
@@ -76,6 +77,10 @@ def compute_allowance_dfix(
     Matches the exact Euclidean identity:
         q_base * L0 + remainder == M0
     with +1 dfix awarded to each of the first `remainder` life units.
+
+    D6 note: life-unit Euclidean allowance is exact (no early-death headroom
+    formula). Model-A-style mass-cap derivation must use
+    ``apply_cap_safety_margin`` (12% lock) instead of inventing a parallel margin.
     """
     if k_eff <= 0:
         return 0
@@ -83,3 +88,10 @@ def compute_allowance_dfix(
     if bonus < 0:
         bonus = 0
     return k_eff * q_base + bonus
+
+
+def production_mass_cap_dfix(nominal_cap_dfix: int) -> int:
+    """D6-locked production mass cap from a nominal per-tap / remaining-mass budget."""
+    return apply_cap_safety_margin(
+        nominal_cap_dfix, margin_percent=D6_CAP_SAFETY_MARGIN_PERCENT
+    )

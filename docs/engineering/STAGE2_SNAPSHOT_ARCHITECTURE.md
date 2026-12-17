@@ -136,6 +136,11 @@ At most one active job per stone (`pending`, `claimed`, `capturing`, `serializin
 
 ## 6. Unresolved founder decisions
 
+> **Resolved (Wave 2) — D3–D8 product locks:** permanent UUID retention ON, L=72,
+> grain lattice OFF, 12% cap margin, fragments hittable / vanish only at zero mass,
+> adaptive-targeting OFF. Source of truth: `docs/engineering/FOUNDER_PRODUCT_LOCKS_D3_D8.md`
+> and `backend/physics/product_locks.py`.
+
 - Object-storage provider for production. An S3-compatible adapter is implemented and opt-in (§15). Which bucket/provider to operate, encryption / KMS, and cutover are still unresolved.
 - Operational snapshot payload: PostgreSQL `bytea` vs external objects.
 - Encryption / KMS.

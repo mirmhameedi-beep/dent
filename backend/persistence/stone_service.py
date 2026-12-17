@@ -30,6 +30,7 @@ from physics.state import StoneState
 from .contracts import (
     ASSET_ID,
     FULL_RESPONSE_GRACE_DAYS,
+    PERMANENT_UUID_RETENTION,
     PHYSICS_ENGINE_VERSION,
     AuthenticatedPrincipal,
     RateLimiter,
@@ -428,6 +429,14 @@ class StrikeService:
                 raise
 
     def compact_expired_full_responses(self, *, now: datetime | None = None) -> int:
+        """Compact expired full responses to permanent UUID tombstones (D3).
+
+        Never DELETE ``strike_idempotency`` rows: Policy B + D3 require the
+        tombstone identity to remain indefinitely so a reused UUID can never
+        be treated as a new request.
+        """
+        if not PERMANENT_UUID_RETENTION:
+            raise RuntimeError("D3 product lock violated: permanent UUID retention must be ON")
         now = now or datetime.now(timezone.utc)
         with self.connection() as conn:
             with conn.cursor() as cur:
