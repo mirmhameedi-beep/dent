@@ -7,4 +7,5 @@ pytest>=8.3
 # The moto adapter tests and test_snapshot_recovery_s3.py do. CI installs this
 # file, so those tests run for real rather than skipping when the library is absent.
 boto3>=1.36,<2
-moto[s3]>=5.1,<6
+# server extra pulls flask for ThreadedMotoServer (Class C cross-process S3 drills).
+moto[s3,server]>=5.1,<6
