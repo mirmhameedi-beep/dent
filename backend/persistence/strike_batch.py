@@ -3,7 +3,9 @@
 A batch of one keeps the single-row write. A larger batch evaluates in queue
 order on the live cache tip (no density-grid fork), inserts one event and one
 idempotency row per strike that needs them, updates the stone tip once, and
-commits once. On rollback the cache is restored to the locked durable tip.
+commits once. Follower gather happens before ``FOR UPDATE`` so Sleep(0) yields
+are not held under the row lock. Compact idempotency payloads are prepared
+during planning. On rollback the cache is restored to the locked durable tip.
 ``synchronous_commit`` is never changed. A version-fence miss rolls the whole
 transaction back, reconstructs, and retries the same strikes. Nothing in the
 batch is visible unless the commit succeeds.
@@ -81,6 +83,8 @@ class _Plan:
     evaluated_at_seq: int = 0
     evaluated_at_version: int = 0
     response_payload: dict[str, Any] | None = None
+    compact_raw: bytes | None = None
+    compact_sha: str | None = None
     event_seq: int | None = None
     expires: datetime | None = None
     tip_completed_at: datetime | None = None
@@ -142,6 +146,16 @@ def _attempt(
 ) -> None:
     from .stone_service import VersionFenceError
 
+    # Gather while the lane is still open, before FOR UPDATE. Holding the row
+    # lock across Sleep(0) follower yields inflated critical-section time for
+    # every strike in the batch without buying durability.
+    overflow: list[StrikeWork] = []
+    if collect:
+        _cap(works, overflow)
+        _pull_more(works, ops, overflow)
+        if len(works) > 1:
+            _yield_for_followers(works, ops, overflow)
+
     t_lock = time.perf_counter()
     try:
         with conn.cursor() as cur:
@@ -157,8 +171,7 @@ def _attempt(
                 return
             existing = None
             if collect:
-                overflow: list[StrikeWork] = []
-                _cap(works, overflow)
+                # Catch strikers that arrived while this leader waited on FOR UPDATE.
                 _pull_more(works, ops, overflow)
                 if len(works) == 1:
                     t_idemp = time.perf_counter()
@@ -166,10 +179,8 @@ def _attempt(
                     service._mark_phase("idempotency_lookup", t_idemp)
                     _pull_more(works, ops, overflow)
                 elif len(works) > 1:
-                    # The row lock already let other same-stone strikes enqueue.
-                    # A few GIL yields catch the rest of that wave. Solo strikes
-                    # never sleep; Sleep(0) is not on the uncontended path.
-                    _yield_for_followers(works, ops, overflow)
+                    # One short yield under the lock for lock-wait stragglers only.
+                    _yield_for_followers(works, ops, overflow, rounds=2)
                 _seal(works, ops, overflow)
             elif len(works) == 1:
                 t_idemp = time.perf_counter()
@@ -213,9 +224,13 @@ def _pull_more(
 
 
 def _yield_for_followers(
-    works: list[StrikeWork], ops: CoalesceOps, overflow: list[StrikeWork]
+    works: list[StrikeWork],
+    ops: CoalesceOps,
+    overflow: list[StrikeWork],
+    *,
+    rounds: int = 12,
 ) -> None:
-    for _ in range(12):
+    for _ in range(rounds):
         if len(works) >= _MAX_BATCH:
             return
         before = len(works)
@@ -391,7 +406,6 @@ def _multi_rest(
     db_rows = _fetch_many(cur, works)
     _stamp(service, works, "idempotency_lookup", t_idemp)
     stone_id = works[0].request.stone_id
-    state = service._ensure_memory_matches(conn, stone_id, stone)
     # Plan on the live cache tip under the transition lock. Avoids a ~1.5MB
     # density fork per batch. On any failure before commit, restore to the
     # locked durable tip so the next attempt (or caller) sees a consistent tip.
@@ -412,8 +426,8 @@ def _multi_rest(
             writes = [p for p in plans if p.action in {"accept", "reject"}]
             t_write = time.perf_counter()
             if writes or accepts:
-                # One statement, one round trip. Not a commit: synchronous_commit
-                # stays on and COMMIT is still a separate synchronous flush.
+                # Accept path: one CTE statement (idemp + events + tip). Not a
+                # commit — synchronous_commit stays on; COMMIT flushes after.
                 _persist_multi(conn, cur, service, stone, writes, accepts)
             _stamp(service, works, "sql_writes", t_write)
             if service.fail_before_commit:
@@ -531,6 +545,8 @@ def _plan_batch(
         )
         running_digest = event_chain_digest_hex(running_digest, fields)
         next_occ, next_iso = preview_occupancy_after_proposal(state, prop)
+        payload = service._proposal_payload(prop, work.req_hash, next_seq)
+        compact_raw, compact_sha = compact_response_dict(payload)
         if work.probe is not None:
             work.probe.mark("pre_write_cpu", time.perf_counter() - t_cpu)
         completed_at = None
@@ -555,7 +571,9 @@ def _plan_batch(
             k_eff=prop.k_eff,
             evaluated_at_seq=int(prop.base_state_version),
             evaluated_at_version=int(prop.base_state_version),
-            response_payload=service._proposal_payload(prop, work.req_hash, next_seq),
+            response_payload=payload,
+            compact_raw=compact_raw,
+            compact_sha=compact_sha,
             event_seq=next_seq,
             expires=_grace(completed_at) if prop.next_completed else None,
             tip_completed_at=completed_at if prop.next_completed else None,
@@ -608,6 +626,7 @@ def _completed_plan(
     completed_at: datetime | None,
 ) -> _Plan:
     payload = {"outcome_kind": "completed", "reason": "completed"}
+    compact_raw, compact_sha = compact_response_dict(payload)
     expires = None
     if completed_at is not None:
         expires = completed_at + timedelta(days=FULL_RESPONSE_GRACE_DAYS)
@@ -624,6 +643,8 @@ def _completed_plan(
         evaluated_at_seq=int(state.state_version),
         evaluated_at_version=int(state.state_version),
         response_payload=payload,
+        compact_raw=compact_raw,
+        compact_sha=compact_sha,
         event_seq=None,
         expires=expires,
     )
@@ -640,6 +661,7 @@ def _reject_plan(
     completed_at: datetime | None,
 ) -> _Plan:
     payload = service._proposal_payload(prop, work.req_hash, None)
+    compact_raw, compact_sha = compact_response_dict(payload)
     expires = None
     if kind == "completed" and completed_at is not None:
         expires = completed_at + timedelta(days=FULL_RESPONSE_GRACE_DAYS)
@@ -655,6 +677,8 @@ def _reject_plan(
         evaluated_at_seq=evaluated_at_seq,
         evaluated_at_version=evaluated_at_version,
         response_payload=payload,
+        compact_raw=compact_raw,
+        compact_sha=compact_sha,
         event_seq=None,
         expires=expires,
     )
@@ -686,53 +710,99 @@ FROM unnest(
 )
 """
 
-_EVENT_UNNEST = """
-INSERT INTO strike_events (
-  stone_id, seq, client_strike_uuid, principal_id, engine_version,
-  asset_binary_sha256, hardness_lut_sha256,
-  base_state_version, next_state_version,
-  origin_x_fix, origin_y_fix, origin_z_fix,
-  dir_x_fix, dir_y_fix, dir_z_fix,
-  k_req, k_eff, allowance_dfix, removed_dfix,
-  ordinary_removed_dfix, terminal_disposal_dfix,
-  life_spent_after, action_count_after, mass_after_dfix,
-  completed_after, reason, cell_deltas, detached_swept_p,
-  event_chain_digest, physical_fingerprint_after
+# One statement: both inserts + fenced tip update. Avoids a multi-command
+# pipeline sync round trip on the hot multi-accept path.
+_MULTI_ACCEPT_CTE = """
+WITH idemp AS (
+  INSERT INTO strike_idempotency (
+    stone_id, principal_id, client_strike_uuid, request_hash,
+    outcome_kind, http_status, evaluated_at_seq, evaluated_at_version,
+    k_req, k_eff, reason, detail, event_seq,
+    response_compact, response_sha256, is_tombstone,
+    full_response_expires_at
+  )
+  SELECT
+    stone_id, principal_id, client_strike_uuid, request_hash,
+    outcome_kind, http_status, evaluated_at_seq, evaluated_at_version,
+    k_req, k_eff, reason, detail, event_seq,
+    response_compact, response_sha256, false, full_response_expires_at
+  FROM unnest(
+    %s::uuid[], %s::uuid[], %s::uuid[], %s::text[],
+    %s::text[], %s::int[], %s::bigint[], %s::bigint[],
+    %s::int[], %s::int[], %s::text[], %s::text[], %s::bigint[],
+    %s::bytea[], %s::text[], %s::timestamptz[]
+  ) AS u(
+    stone_id, principal_id, client_strike_uuid, request_hash,
+    outcome_kind, http_status, evaluated_at_seq, evaluated_at_version,
+    k_req, k_eff, reason, detail, event_seq,
+    response_compact, response_sha256, full_response_expires_at
+  )
+),
+ev AS (
+  INSERT INTO strike_events (
+    stone_id, seq, client_strike_uuid, principal_id, engine_version,
+    asset_binary_sha256, hardness_lut_sha256,
+    base_state_version, next_state_version,
+    origin_x_fix, origin_y_fix, origin_z_fix,
+    dir_x_fix, dir_y_fix, dir_z_fix,
+    k_req, k_eff, allowance_dfix, removed_dfix,
+    ordinary_removed_dfix, terminal_disposal_dfix,
+    life_spent_after, action_count_after, mass_after_dfix,
+    completed_after, reason, cell_deltas, detached_swept_p,
+    event_chain_digest, physical_fingerprint_after
+  )
+  SELECT
+    stone_id, seq, client_strike_uuid, principal_id, engine_version,
+    asset_binary_sha256, hardness_lut_sha256,
+    base_state_version, next_state_version,
+    origin_x_fix, origin_y_fix, origin_z_fix,
+    dir_x_fix, dir_y_fix, dir_z_fix,
+    k_req, k_eff, allowance_dfix, removed_dfix,
+    ordinary_removed_dfix, terminal_disposal_dfix,
+    life_spent_after, action_count_after, mass_after_dfix,
+    completed_after, reason, cell_deltas, detached_swept_p,
+    event_chain_digest, NULL
+  FROM unnest(
+    %s::uuid[], %s::bigint[], %s::uuid[], %s::uuid[], %s::text[],
+    %s::text[], %s::text[],
+    %s::bigint[], %s::bigint[],
+    %s::int[], %s::int[], %s::int[],
+    %s::int[], %s::int[], %s::int[],
+    %s::int[], %s::int[], %s::bigint[], %s::bigint[],
+    %s::bigint[], %s::bigint[],
+    %s::bigint[], %s::bigint[], %s::bigint[],
+    %s::boolean[], %s::text[], %s::bytea[], %s::bytea[],
+    %s::text[]
+  ) AS u(
+    stone_id, seq, client_strike_uuid, principal_id, engine_version,
+    asset_binary_sha256, hardness_lut_sha256,
+    base_state_version, next_state_version,
+    origin_x_fix, origin_y_fix, origin_z_fix,
+    dir_x_fix, dir_y_fix, dir_z_fix,
+    k_req, k_eff, allowance_dfix, removed_dfix,
+    ordinary_removed_dfix, terminal_disposal_dfix,
+    life_spent_after, action_count_after, mass_after_dfix,
+    completed_after, reason, cell_deltas, detached_swept_p,
+    event_chain_digest
+  )
 )
-SELECT
-  stone_id, seq, client_strike_uuid, principal_id, engine_version,
-  asset_binary_sha256, hardness_lut_sha256,
-  base_state_version, next_state_version,
-  origin_x_fix, origin_y_fix, origin_z_fix,
-  dir_x_fix, dir_y_fix, dir_z_fix,
-  k_req, k_eff, allowance_dfix, removed_dfix,
-  ordinary_removed_dfix, terminal_disposal_dfix,
-  life_spent_after, action_count_after, mass_after_dfix,
-  completed_after, reason, cell_deltas, detached_swept_p,
-  event_chain_digest, NULL
-FROM unnest(
-  %s::uuid[], %s::bigint[], %s::uuid[], %s::uuid[], %s::text[],
-  %s::text[], %s::text[],
-  %s::bigint[], %s::bigint[],
-  %s::int[], %s::int[], %s::int[],
-  %s::int[], %s::int[], %s::int[],
-  %s::int[], %s::int[], %s::bigint[], %s::bigint[],
-  %s::bigint[], %s::bigint[],
-  %s::bigint[], %s::bigint[], %s::bigint[],
-  %s::boolean[], %s::text[], %s::bytea[], %s::bytea[],
-  %s::text[]
-) AS u(
-  stone_id, seq, client_strike_uuid, principal_id, engine_version,
-  asset_binary_sha256, hardness_lut_sha256,
-  base_state_version, next_state_version,
-  origin_x_fix, origin_y_fix, origin_z_fix,
-  dir_x_fix, dir_y_fix, dir_z_fix,
-  k_req, k_eff, allowance_dfix, removed_dfix,
-  ordinary_removed_dfix, terminal_disposal_dfix,
-  life_spent_after, action_count_after, mass_after_dfix,
-  completed_after, reason, cell_deltas, detached_swept_p,
-  event_chain_digest
-)
+UPDATE stones SET
+  seq = %s,
+  state_version = %s,
+  life_spent = %s,
+  action_count = %s,
+  mass_dfix = mass_dfix - %s,
+  consumed_ordinary_dfix = consumed_ordinary_dfix + %s,
+  terminal_disposal_dfix = terminal_disposal_dfix + %s,
+  occupied_count = %s,
+  iso_count = %s,
+  completed = %s,
+  completed_at = CASE WHEN %s THEN %s ELSE completed_at END,
+  event_chain_digest = %s,
+  engine_version = %s,
+  updated_at = now()
+WHERE stone_id = %s AND state_version = %s
+RETURNING 1
 """
 
 
@@ -744,30 +814,28 @@ def _persist_multi(
     writes: list[_Plan],
     accepts: list[_Plan],
 ) -> None:
-    """Insert every row and move the tip in one pipeline sync.
+    """Insert every row and move the tip in one statement when accepting.
 
-    The sync is not a commit. ``synchronous_commit`` stays at its server
-    default and the caller commits afterwards. A missed version fence leaves
-    the inserts in the open transaction; the caller rolls that back, so no
-    tip or event becomes visible.
+    Still one open transaction; ``synchronous_commit`` is unchanged and the
+    caller commits afterwards. A missed version fence leaves the inserts in
+    the open transaction; the caller rolls that back, so no tip or event
+    becomes visible. Compact payloads are prepared during planning.
     """
     from .stone_service import VersionFenceError
 
     if writes:
-        rows = [_idemp_params(service, plan) for plan in writes]
+        rows = [_idemp_params(plan) for plan in writes]
         cur_idemp = tuple(_cols_from_rows(rows, i) for i in range(16))
     else:
         cur_idemp = None
 
     if accepts:
+        if cur_idemp is None:
+            raise RuntimeError("accept batch missing idempotency rows")
         events = [_event_params(service, plan) for plan in accepts]
         cur_events = tuple(_cols_from_rows(events, i) for i in range(29))
-        # One sync for idempotency, events, and the fenced tip update.
-        with conn.pipeline():
-            if cur_idemp is not None:
-                cur.execute(_IDEMP_UNNEST, cur_idemp)
-            cur.execute(_EVENT_UNNEST, cur_events)
-            cur.execute(_TIP_UPDATE, _tip_params(service, stone, accepts))
+        tip = _tip_params(service, stone, accepts)
+        cur.execute(_MULTI_ACCEPT_CTE, cur_idemp + cur_events + tip)
         if cur.fetchone() is None:
             raise VersionFenceError("stones version fence failed")
         return
@@ -819,9 +887,9 @@ def _event_params(service: Any, plan: _Plan) -> tuple[Any, ...]:
     )
 
 
-def _idemp_params(service: Any, plan: _Plan) -> tuple[Any, ...]:
-    assert plan.response_payload is not None
-    raw, raw_sha = compact_response_dict(plan.response_payload)
+def _idemp_params(plan: _Plan) -> tuple[Any, ...]:
+    assert plan.compact_raw is not None
+    assert plan.compact_sha is not None
     return (
         plan.work.request.stone_id,
         plan.work.principal.principal_id,
@@ -836,8 +904,8 @@ def _idemp_params(service: Any, plan: _Plan) -> tuple[Any, ...]:
         plan.reason or "",
         "" if plan.detail is None else plan.detail,
         plan.event_seq,
-        raw,
-        raw_sha,
+        plan.compact_raw,
+        plan.compact_sha,
         plan.expires,
     )
 
@@ -870,6 +938,15 @@ def _tip_params(service: Any, stone: dict[str, Any], accepts: list[_Plan]) -> tu
     )
 
 
+_IDEMP_LOOKUP_COLS = """
+  stone_id, principal_id, client_strike_uuid, request_hash,
+  outcome_kind, http_status, evaluated_at_seq, evaluated_at_version,
+  k_req, k_eff, reason, detail, event_seq,
+  response_compact, response_sha256, is_tombstone,
+  full_response_expires_at, created_at, tombstoned_at
+"""
+
+
 def _fetch_many(cur: Any, works: list[StrikeWork]) -> dict[tuple[Any, Any], dict[str, Any]]:
     stone_id = works[0].request.stone_id
     principals = [w.principal.principal_id for w in works]
@@ -877,8 +954,9 @@ def _fetch_many(cur: Any, works: list[StrikeWork]) -> dict[tuple[Any, Any], dict
     if len(set(principals)) == 1:
         # Same shape as the solo primary-key lookup, for the whole batch.
         cur.execute(
-            """
-            SELECT * FROM strike_idempotency
+            f"""
+            SELECT {_IDEMP_LOOKUP_COLS}
+            FROM strike_idempotency
             WHERE stone_id = %s AND principal_id = %s
               AND client_strike_uuid = ANY(%s)
             """,
@@ -886,8 +964,9 @@ def _fetch_many(cur: Any, works: list[StrikeWork]) -> dict[tuple[Any, Any], dict
         )
     else:
         cur.execute(
-            """
-            SELECT * FROM strike_idempotency
+            f"""
+            SELECT {_IDEMP_LOOKUP_COLS}
+            FROM strike_idempotency
             WHERE stone_id = %s
               AND (principal_id, client_strike_uuid) IN (
                     SELECT * FROM unnest(%s::uuid[], %s::uuid[])
