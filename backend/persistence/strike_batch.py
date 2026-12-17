@@ -1,17 +1,16 @@
 """One synchronous commit for a sealed same-stone strike batch.
 
 A batch of one keeps the single-row write. A larger batch evaluates in queue
-order, inserts one event and one idempotency row per strike that needs them,
-updates the stone tip once, and commits once. ``synchronous_commit`` is never
-changed. A version-fence miss rolls the whole transaction back, reconstructs
-on the next attempt, and retries the same strikes. Nothing in the batch is
-visible unless the commit succeeds.
+order on the live cache tip (no density-grid fork), inserts one event and one
+idempotency row per strike that needs them, updates the stone tip once, and
+commits once. On rollback the cache is restored to the locked durable tip.
+``synchronous_commit`` is never changed. A version-fence miss rolls the whole
+transaction back, reconstructs, and retries the same strikes. Nothing in the
+batch is visible unless the commit succeeds.
 """
 from __future__ import annotations
 
-import copy
 import time
-from array import array
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -35,6 +34,13 @@ _REJECT_KINDS = frozenset(
     }
 )
 
+_STONE_LOCK = """
+SELECT stone_id, seq, state_version, life_spent, action_count, mass_dfix,
+       occupied_count, iso_count, completed, completed_at, event_chain_digest,
+       quarantined, consumed_ordinary_dfix, terminal_disposal_dfix
+FROM stones WHERE stone_id = %s FOR UPDATE
+"""
+
 _TIP_UPDATE = """
 UPDATE stones SET
   seq = %s,
@@ -54,7 +60,6 @@ UPDATE stones SET
 WHERE stone_id = %s AND state_version = %s
 RETURNING 1
 """
-
 
 @dataclass
 class _Plan:
@@ -140,10 +145,7 @@ def _attempt(
     t_lock = time.perf_counter()
     try:
         with conn.cursor() as cur:
-            cur.execute(
-                "SELECT * FROM stones WHERE stone_id = %s FOR UPDATE",
-                (works[0].request.stone_id,),
-            )
+            cur.execute(_STONE_LOCK, (works[0].request.stone_id,))
             stone = cur.fetchone()
             service._mark_phase("row_lock", t_lock)
             if stone is None:
@@ -385,36 +387,77 @@ def _multi_rest(
     stone: dict[str, Any],
     t_lock: float,
 ) -> None:
-    from .stone_service import VersionFenceError
-
     t_idemp = time.perf_counter()
     db_rows = _fetch_many(cur, works)
     _stamp(service, works, "idempotency_lookup", t_idemp)
-    state = service._ensure_memory_matches(conn, works[0].request.stone_id, stone)
-    plans = _plan_batch(service, works, stone, state, db_rows)
-    _resolve_dups(service, plans)
-    accepts = [p for p in plans if p.action == "accept"]
-    writes = [p for p in plans if p.action in {"accept", "reject"}]
-    t_write = time.perf_counter()
-    if writes or accepts:
-        # One statement, one round trip. Not a commit: synchronous_commit stays
-        # on and COMMIT is still a separate synchronous flush.
-        _persist_multi(conn, cur, service, stone, writes, accepts)
-    _stamp(service, works, "sql_writes", t_write)
-    if service.fail_before_commit:
-        raise RuntimeError("injected_fail_before_commit")
-    t_commit = time.perf_counter()
-    conn.commit()
-    _stamp(service, works, "commit", t_commit)
-    _stamp(service, works, "critical_section", t_lock)
-    for plan in accepts:
-        plan.work.apply_prop = plan.prop
-        plan.work.result = _accept_result(service, plan)
+    stone_id = works[0].request.stone_id
+    state = service._ensure_memory_matches(conn, stone_id, stone)
+    # Plan on the live cache tip under the transition lock. Avoids a ~1.5MB
+    # density fork per batch. On any failure before commit, restore to the
+    # locked durable tip so the next attempt (or caller) sees a consistent tip.
+    tip_before = int(stone["seq"])
+    plans: list[_Plan] = []
+    with service.cache.transition_lock(stone_id):
+        mem = service.cache.get(stone_id)
+        if (
+            mem is None
+            or mem.state_version != tip_before
+            or service.cache.is_quarantined(stone_id)
+        ):
+            mem = service._ensure_memory_matches(conn, stone_id, stone)
+        try:
+            plans = _plan_batch(service, works, stone, mem, db_rows)
+            _resolve_dups(service, plans)
+            accepts = [p for p in plans if p.action == "accept"]
+            writes = [p for p in plans if p.action in {"accept", "reject"}]
+            t_write = time.perf_counter()
+            if writes or accepts:
+                # One statement, one round trip. Not a commit: synchronous_commit
+                # stays on and COMMIT is still a separate synchronous flush.
+                _persist_multi(conn, cur, service, stone, writes, accepts)
+            _stamp(service, works, "sql_writes", t_write)
+            if service.fail_before_commit:
+                raise RuntimeError("injected_fail_before_commit")
+            t_commit = time.perf_counter()
+            conn.commit()
+            _stamp(service, works, "commit", t_commit)
+            _stamp(service, works, "critical_section", t_lock)
+        except Exception:
+            cached = service.cache.get(stone_id)
+            if cached is not None and cached.state_version != tip_before:
+                _restore_memory_to_stone(service, conn, stone)
+            raise
     for plan in plans:
-        if plan.action == "reject" and plan.work.result is None:
+        if plan.action == "accept":
+            # Live tip already advanced during in-place planning; skip re-apply.
+            plan.work.apply_prop = None
+            plan.work.result = _accept_result(service, plan)
+        elif plan.action == "reject" and plan.work.result is None:
             plan.work.result = _reject_result(plan)
     if service.lose_commit_ack:
         raise RuntimeError("injected_lost_commit_ack")
+
+
+def _restore_memory_to_stone(
+    service: Any, conn: Any, stone: dict[str, Any]
+) -> None:
+    """Reset the process cache to the durable tip after a rolled-back in-place plan."""
+    from .reconstruction import reconstruct_to_seq
+
+    stone_id = stone["stone_id"]
+    tip_seq = int(stone["seq"])
+    # Caller already holds transition_lock.
+    result = reconstruct_to_seq(
+        conn,
+        stone_id=stone_id,
+        asset=service.asset,
+        target_seq=tip_seq,
+        expected_engine_version=PHYSICS_ENGINE_VERSION,
+        asset_binary_sha256=service.asset_binary_sha256,
+        hardness_sha256=service.hardness_sha256,
+        compute_tip_fingerprint=False,
+    )
+    service.cache.set(stone_id, result.state)
 
 
 def _plan_batch(
@@ -424,17 +467,19 @@ def _plan_batch(
     live: StoneState,
     db_rows: dict[tuple[Any, Any], dict[str, Any]],
 ) -> list[_Plan]:
+    """Evaluate the sealed batch in queue order, mutating ``live`` in place.
+
+    Multi-strike batches previously forked the full density grid (~1.5MB) under
+    the row lock. Same-stone leadership already serializes writers, so planning
+    on the live tip is safe when paired with restore-on-rollback.
+    """
     plans: list[_Plan] = []
     seen: dict[tuple[Any, Any], StrikeWork] = {}
-    working: StoneState | None = None
-    pending: _Plan | None = None
     running_digest = stone["event_chain_digest"]
     batch_completed_at: datetime | None = (
         stone["completed_at"] if stone["completed"] else None
     )
-
-    def current() -> StoneState:
-        return working if working is not None else live
+    state = live
 
     for work in works:
         key = (work.principal.principal_id, work.request.client_strike_uuid)
@@ -447,13 +492,7 @@ def _plan_batch(
             work.result = service._result_from_idempotency_row(row, work.req_hash)
             plans.append(_Plan(work=work, action="ready"))
             continue
-        if pending is not None:
-            if working is None:
-                working = _fork_state(live)
-            working.apply_proposal(pending.prop)
-            pending = None
-        state = current()
-        if state.completed or (working is None and stone["completed"]):
+        if state.completed or stone["completed"]:
             completed_at = batch_completed_at
             plan = _completed_plan(work, state, stone, completed_at)
             plans.append(plan)
@@ -522,7 +561,9 @@ def _plan_batch(
             tip_completed_at=completed_at if prop.next_completed else None,
         )
         plans.append(plan)
-        pending = plan
+        # Advance the live tip for the next strike in this batch. Durable tip
+        # still moves only on commit; rollback restores via reconstruct.
+        state.apply_proposal(prop)
     return plans
 
 
@@ -714,24 +755,7 @@ def _persist_multi(
 
     if writes:
         rows = [_idemp_params(service, plan) for plan in writes]
-        cur_idemp = (
-            _cols_from_rows(rows, 0),
-            _cols_from_rows(rows, 1),
-            _cols_from_rows(rows, 2),
-            _cols_from_rows(rows, 3),
-            _cols_from_rows(rows, 4),
-            _cols_from_rows(rows, 5),
-            _cols_from_rows(rows, 6),
-            _cols_from_rows(rows, 7),
-            _cols_from_rows(rows, 8),
-            _cols_from_rows(rows, 9),
-            _cols_from_rows(rows, 10),
-            _cols_from_rows(rows, 11),
-            _cols_from_rows(rows, 12),
-            _cols_from_rows(rows, 13),
-            _cols_from_rows(rows, 14),
-            _cols_from_rows(rows, 15),
-        )
+        cur_idemp = tuple(_cols_from_rows(rows, i) for i in range(16))
     else:
         cur_idemp = None
 
@@ -915,8 +939,6 @@ def _reject_result(plan: _Plan) -> Any:
 
 def _after_commit(service: Any, stone_id: Any, works: list[StrikeWork]) -> None:
     props = [w.apply_prop for w in works if w.apply_prop is not None]
-    if not props:
-        return
     if service.post_commit_gate is not None:
         if service.post_commit_released is not None:
             service.post_commit_released.set()
@@ -928,6 +950,9 @@ def _after_commit(service: Any, stone_id: Any, works: list[StrikeWork]) -> None:
     if service.fail_after_commit_before_apply:
         service.cache.quarantine(stone_id)
         raise RuntimeError("injected_fail_after_commit_before_apply")
+    if not props:
+        # Multi-batch already advanced the live tip under the transition lock.
+        return
     # A lost ack must not apply. That path raises before we get here.
     t_apply = time.perf_counter()
     for prop in props:
@@ -994,14 +1019,6 @@ def _chain_fields(
         cell_deltas=cell_blob,
         detached_swept_p=detached_blob,
     )
-
-
-def _fork_state(state: StoneState) -> StoneState:
-    clone = copy.copy(state)
-    clone._density = array("I", state._density)
-    clone._iso_mask = bytearray(state._iso_mask)
-    clone._nz_mask = bytearray(state._nz_mask)
-    return clone
 
 
 def _rejection_kind(reason: str) -> str:
