@@ -8,6 +8,15 @@ cutover.
 ``verify-publish`` checks an object that is already stored and CAS-publishes
 it. It does not capture, serialize, upload, or advance ``snapshot_jobs``.
 
+``recover-publication`` resumes the publication outbox: jobs left in
+``uploading`` / ``verifying`` / ``publishing`` with a pin whose object is
+already durable get ``verify_and_publish_snapshot`` and the job is marked
+``completed``. This covers crash-between-complete-and-publish. It does not
+capture or upload. It is not a Railway cutover.
+
+``reconcile-schedule`` runs the Gate 2.2.1 durable reconciler (create/coalesce
+pending jobs). It does not claim jobs, capture, or publish.
+
 ``recover`` calls ``recover_stone_state`` for one stone or every stone. It
 does not capture, upload, or move ``last_snapshot_*``. The ``StoneCache`` it
 fills is process-local and does not outlive the process.
@@ -27,6 +36,8 @@ scheduled, and it does not authorise production cutover.
 Run from ``backend``::
 
     python -m persistence.snapshot_workers verify-publish --help
+    python -m persistence.snapshot_workers recover-publication --help
+    python -m persistence.snapshot_workers reconcile-schedule --help
     python -m persistence.snapshot_workers recover --help
     python -m persistence.snapshot_workers retain-cleanup --help
     python -m persistence.snapshot_workers sweep-orphans --help
@@ -60,6 +71,11 @@ from .snapshot_publish import (
     SnapshotVerificationError,
     verify_and_publish_snapshot,
 )
+from .snapshot_publication_recovery import (
+    PublicationRecoveryItem,
+    PublicationRecoveryReport,
+    run_publication_recovery_pass,
+)
 from .snapshot_recovery import RecoveryResult, recover_stone_state
 from .snapshot_retention import (
     ORPHAN_APPLY_GRACE,
@@ -74,6 +90,7 @@ from .snapshot_retention import (
     reconcile_cleanup_intent,
     sweep_unregistered_objects,
 )
+from .snapshot_schedule import ReconcileResult, reconcile_stone_transactional
 from .stone_service import StoneCache
 
 EXIT_OK = 0
@@ -257,6 +274,145 @@ def _retention_payload(report: RetentionPassReport) -> dict[str, object]:
         "blocked": report.blocked,
         "errors": report.errors,
     }
+
+
+def _publication_item_dict(item: PublicationRecoveryItem) -> dict[str, object]:
+    return {
+        "job_id": str(item.job_id),
+        "stone_id": None if item.stone_id is None else str(item.stone_id),
+        "pin_seq": item.pin_seq,
+        "outcome": item.outcome.value,
+        "object_key": item.object_key,
+        "publish_status": item.publish_status,
+        "last_snapshot_seq": item.last_snapshot_seq,
+        "detail": item.detail,
+        "job_completed": item.job_completed,
+    }
+
+
+def _publication_payload(report: PublicationRecoveryReport) -> dict[str, object]:
+    return {
+        "command": "recover-publication",
+        "ok": report.ok,
+        "recovered": [_publication_item_dict(i) for i in report.recovered],
+        "waiting": [_publication_item_dict(i) for i in report.waiting],
+        "skipped": [_publication_item_dict(i) for i in report.skipped],
+        "errors": [_publication_item_dict(i) for i in report.errors],
+    }
+
+
+def _reconcile_payload(results: list[ReconcileResult]) -> dict[str, object]:
+    return {
+        "command": "reconcile-schedule",
+        "ok": True,
+        "count": len(results),
+        "results": [
+            {
+                "stone_id": str(r.stone_id),
+                "action": r.action,
+                "job_id": None if r.job_id is None else str(r.job_id),
+                "requested_seq": r.requested_seq,
+                "threshold_reasons": list(r.threshold_reasons),
+                "eligible": r.evaluation.eligible,
+            }
+            for r in results
+        ],
+    }
+
+
+def run_recover_publication(
+    args: argparse.Namespace, *, dsn: str, storage: object
+) -> int:
+    """Resume CAS publication for outbox jobs stuck after object upload.
+
+    Does not capture or upload. Completing a job after publish does not
+    authorise Railway cutover.
+    """
+    stone_id = None
+    if args.stone_id is not None:
+        stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
+    elif not args.all_stones:
+        raise WorkerConfigError("recover-publication requires --stone-id or --all.")
+    asset_path = Path(args.asset)
+    if not asset_path.is_file():
+        raise WorkerConfigError(f"--asset is not a file: {asset_path}")
+    try:
+        asset = load_canonical_asset(asset_path)
+    except AssetIntegrityError as exc:
+        raise WorkerConfigError(f"--asset failed integrity checks: {exc}") from exc
+
+    def once() -> int:
+        try:
+            report = run_publication_recovery_pass(
+                dsn=dsn,
+                storage=storage,  # type: ignore[arg-type]
+                asset=asset,
+                stone_id=stone_id,
+                use_fast_core=False,
+            )
+        except psycopg.OperationalError:
+            print(
+                "database connection failed "
+                f"({psycopg.OperationalError.__name__})",
+                file=sys.stderr,
+            )
+            return EXIT_OPERATIONAL
+        _emit(_publication_payload(report))
+        if not report.ok:
+            return EXIT_OPERATIONAL
+        return EXIT_OK
+
+    if args.interval is None:
+        return once()
+    while True:
+        code = once()
+        if code != EXIT_OK:
+            return code
+        try:
+            time.sleep(args.interval)
+        except KeyboardInterrupt:
+            print("recover-publication interrupted", file=sys.stderr)
+            return EXIT_OK
+
+
+def run_reconcile_schedule(args: argparse.Namespace, *, dsn: str) -> int:
+    """Create/coalesce pending snapshot jobs from durable thresholds.
+
+    Does not claim jobs, capture, upload, or publish. Not a cutover.
+    """
+    stone_id = None
+    if args.stone_id is not None:
+        stone_id = _parse_uuid(args.stone_id, flag="--stone-id")
+    elif not args.all_stones:
+        raise WorkerConfigError("reconcile-schedule requires --stone-id or --all.")
+
+    try:
+        stone_ids = [stone_id] if stone_id is not None else list_stone_ids(dsn)
+    except psycopg.OperationalError:
+        print(
+            "database connection failed "
+            f"({psycopg.OperationalError.__name__})",
+            file=sys.stderr,
+        )
+        return EXIT_OPERATIONAL
+
+    results: list[ReconcileResult] = []
+    for sid in stone_ids:
+        assert sid is not None
+        try:
+            results.append(reconcile_stone_transactional(dsn, sid))
+        except LookupError as exc:
+            print(f"reconcile-schedule failed: {exc}", file=sys.stderr)
+            return EXIT_OPERATIONAL
+        except psycopg.OperationalError:
+            print(
+                "database connection failed "
+                f"({psycopg.OperationalError.__name__})",
+                file=sys.stderr,
+            )
+            return EXIT_OPERATIONAL
+    _emit(_reconcile_payload(results))
+    return EXIT_OK
 
 
 def run_verify_publish(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
@@ -476,11 +632,13 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m persistence.snapshot_workers",
         description=(
-            "Verify/publish a stored snapshot, recover stone state from "
-            "published snapshots, run retention cleanup, or sweep unregistered "
-            "object keys as a separate process. Does not capture or upload, "
-            "does not deploy a Railway worker, and does not switch the "
-            "default store off memory."
+            "Verify/publish a stored snapshot, recover publication outbox "
+            "jobs stuck after upload, reconcile scheduling, recover stone "
+            "state from published snapshots, run retention cleanup, or sweep "
+            "unregistered object keys as a separate process. Does not capture "
+            "or upload (except verify of already-stored objects), does not "
+            "deploy a Railway worker, and does not switch the default store "
+            "off memory."
         ),
     )
     parser.add_argument(
@@ -506,6 +664,54 @@ def _parser() -> argparse.ArgumentParser:
         "--asset",
         required=True,
         help="Path to the canonical stone asset used for verification.",
+    )
+
+    recover_pub = sub.add_parser(
+        "recover-publication",
+        help="CAS-publish stored objects for stuck outbox jobs.",
+        description=(
+            "Resume uploading/verifying/publishing snapshot_jobs whose pin "
+            "object is already durable. Completes the job after publish. "
+            "Does not capture or upload. Does not deploy Railway or "
+            "authorise production cutover."
+        ),
+    )
+    recover_pub_target = recover_pub.add_mutually_exclusive_group(required=True)
+    recover_pub_target.add_argument("--stone-id", default=None)
+    recover_pub_target.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_stones",
+        help="Recover publication for every stuck outbox job.",
+    )
+    recover_pub.add_argument(
+        "--asset",
+        required=True,
+        help="Path to the canonical stone asset used for verification.",
+    )
+    recover_pub.add_argument(
+        "--interval",
+        type=float,
+        default=None,
+        help="Repeat until interrupted. Minimum 1 second. Omit for one pass.",
+    )
+
+    reconcile = sub.add_parser(
+        "reconcile-schedule",
+        help="Create/coalesce pending snapshot jobs from durable thresholds.",
+        description=(
+            "Run reconcile_stone_transactional for one stone or every stone. "
+            "Does not claim, capture, upload, or publish. Does not deploy "
+            "Railway or authorise production cutover."
+        ),
+    )
+    reconcile_target = reconcile.add_mutually_exclusive_group(required=True)
+    reconcile_target.add_argument("--stone-id", default=None)
+    reconcile_target.add_argument(
+        "--all",
+        action="store_true",
+        dest="all_stones",
+        help="Reconcile every stone.",
     )
 
     recover = sub.add_parser(
@@ -595,9 +801,17 @@ def main(
         return EXIT_CONFIG if code is None else int(code)
 
     try:
-        if args.command == "retain-cleanup" and args.interval is not None:
+        if args.command in {"retain-cleanup", "recover-publication"} and (
+            args.interval is not None
+        ):
             if args.interval < 1:
                 raise WorkerConfigError("--interval must be >= 1 second.")
+        # Schedule reconcile is DB-only: require DSN, never open object storage.
+        if args.command == "reconcile-schedule":
+            dsn = _require_dsn(args.dsn, env)
+            return run_reconcile_schedule(args, dsn=dsn)
+        # Storage-backed commands: refuse bad/implicit storage before touching DSN
+        # so fail-closed messages stay about the object store configuration.
         storage = build_worker_object_storage(env)
         if (env.get("DENT_OBJECT_STORAGE") or "").strip().lower() in {
             "memory",
@@ -608,6 +822,8 @@ def main(
         dsn = _require_dsn(args.dsn, env)
         if args.command == "verify-publish":
             return run_verify_publish(args, dsn=dsn, storage=storage)
+        if args.command == "recover-publication":
+            return run_recover_publication(args, dsn=dsn, storage=storage)
         if args.command == "recover":
             return run_recover(args, dsn=dsn, storage=storage)
         if args.command == "retain-cleanup":
