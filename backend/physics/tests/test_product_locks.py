@@ -40,16 +40,48 @@ def test_d3_permanent_uuid_retention_locked_on():
 
 
 def test_d3_product_path_never_deletes_idempotency_rows():
-    """D3: compact may tombstone; product code must not DELETE strike_idempotency."""
-    pattern = re.compile(r"DELETE\s+FROM\s+strike_idempotency", re.IGNORECASE)
+    """D3: compact may tombstone; product code must not DELETE strike_idempotency.
+
+    Staging-only reset (``staging_api._delete_durable_stone``) may wipe a
+    disposable staging stone when ``DENT_STAGING_ALLOW_RESET=1``. That file is
+    allowlisted below and must never be enabled for production cutover.
+    ``backend/persistence/`` has no DELETE allowlist.
+    """
+    literal = re.compile(r"DELETE\s+FROM\s+strike_idempotency", re.IGNORECASE)
+    # Staging-only escape hatch (not the production durable store path).
+    allowlisted_backend_files = {"staging_api.py"}
     offenders: list[str] = []
-    for root in (PERSISTENCE_DIR, BACKEND_DIR):
-        for py in root.rglob("*.py"):
-            if "tests" in py.parts:
-                continue
-            text = py.read_text(encoding="utf-8")
-            if pattern.search(text):
-                offenders.append(str(py.relative_to(BACKEND_DIR)))
+
+    # Persistence package: zero tolerance (literal or dynamic table DELETE).
+    for py in PERSISTENCE_DIR.rglob("*.py"):
+        if "tests" in py.parts:
+            continue
+        text = py.read_text(encoding="utf-8")
+        if literal.search(text):
+            offenders.append(str(py.relative_to(BACKEND_DIR)))
+            continue
+        if "strike_idempotency" in text and re.search(
+            r"DELETE\s+FROM", text, flags=re.IGNORECASE
+        ):
+            # Dynamic ``DELETE FROM {table}`` that can target strike_idempotency.
+            if "strike_idempotency" in text and "DELETE FROM" in text:
+                # Only flag if the name appears in a deletion table list / f-string loop.
+                if re.search(
+                    r"strike_idempotency[\s\S]{0,240}?DELETE\s+FROM|DELETE\s+FROM[\s\S]{0,240}?strike_idempotency",
+                    text,
+                    flags=re.IGNORECASE,
+                ):
+                    offenders.append(str(py.relative_to(BACKEND_DIR)))
+
+    # Rest of backend: literal DELETE forbidden except allowlisted staging reset.
+    for py in BACKEND_DIR.rglob("*.py"):
+        if "tests" in py.parts or PERSISTENCE_DIR in py.parents:
+            continue
+        if py.name in allowlisted_backend_files and py.parent == BACKEND_DIR:
+            continue
+        text = py.read_text(encoding="utf-8")
+        if literal.search(text):
+            offenders.append(str(py.relative_to(BACKEND_DIR)))
     assert offenders == [], f"D3 lock: forbidden DELETE on strike_idempotency in {offenders}"
 
 

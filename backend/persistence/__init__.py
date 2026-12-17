@@ -1,6 +1,15 @@
 """Dent Stage 2.1.1 isolated PostgreSQL persistence foundation."""
 
 from .contracts import AuthenticatedPrincipal, StrikeRequest
+from .durability import (
+    ALLOWED_WAL_LEVELS,
+    REQUIRED_FSYNC,
+    REQUIRED_SYNCHRONOUS_COMMIT,
+    DurabilityError,
+    assert_session_durability,
+    configure_durable_connection,
+    read_session_durability,
+)
 from .event_chain import (
     ENCODING_VERSION,
     EventChainFields,
@@ -122,11 +131,15 @@ from .stone_service import LatencyProbe, StoneCache, StrikeService, StrikeServic
 
 __all__ = [
     "ACTIVE_JOB_STATUSES",
+    "ALLOWED_WAL_LEVELS",
     "ARCHIVAL_LIFE_UNIT",
     "DENTSNP1_CONTENT_TYPE",
     "ENCODING_VERSION",
     "OPERATIONAL_LIMIT",
+    "REQUIRED_FSYNC",
+    "REQUIRED_SYNCHRONOUS_COMMIT",
     "AuthenticatedPrincipal",
+    "DurabilityError",
     "CleanupCandidate",
     "CleanupConflictError",
     "CleanupProtectedError",
@@ -198,6 +211,9 @@ __all__ = [
     "VerifiedSnapshotArtifact",
     "apply_migrations",
     "assert_physical_fingerprint_matches",
+    "assert_session_durability",
+    "configure_durable_connection",
+    "read_session_durability",
     "authorize_snapshot_cleanup",
     "build_dentsnp1_metadata",
     "build_object_storage",

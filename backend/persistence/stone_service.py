@@ -44,6 +44,7 @@ from .contracts import (
     parse_compact_response,
 )
 from .db import get_pool
+from .durability import configure_durable_connection
 from .strike_coalescer import CoalesceOps, StrikeCoalescer, StrikeWork
 from .event_chain import genesis_digest_hex
 from .partitions import ensure_next_partition
@@ -216,12 +217,52 @@ class StrikeService:
                 yield conn
         else:
             with psycopg.connect(self.dsn, row_factory=dict_row) as conn:
+                # Pooled connections are checked in ``get_pool`` configure;
+                # direct sessions must assert the same durability contract.
+                configure_durable_connection(conn)
                 self._mark_phase("connect_open", t0)
                 yield conn
 
     # Back-compat name used by older tests
     def connect(self) -> psycopg.Connection:
-        return psycopg.connect(self.dsn, row_factory=dict_row)
+        conn = psycopg.connect(self.dsn, row_factory=dict_row)
+        configure_durable_connection(conn)
+        return conn
+
+    def lookup_idempotency(
+        self,
+        *,
+        stone_id: uuid.UUID,
+        principal_id: uuid.UUID,
+        client_strike_uuid: uuid.UUID,
+    ) -> dict[str, Any] | None:
+        """Read the durable completion/idempotency row for a scoped UUID.
+
+        Used by recovery / uncertain-COMMIT retry (H3) without evaluating
+        physics. Returns the raw ``strike_idempotency`` row or ``None``.
+        """
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT * FROM strike_idempotency
+                    WHERE stone_id = %s
+                      AND principal_id = %s
+                      AND client_strike_uuid = %s
+                    """,
+                    (stone_id, principal_id, client_strike_uuid),
+                )
+                return cur.fetchone()
+
+    def stone_tip(self, stone_id: uuid.UUID) -> dict[str, Any] | None:
+        """Read the durable stone tip (seq, completed, accounting) without locking."""
+        with self.connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM stones WHERE stone_id = %s",
+                    (stone_id,),
+                )
+                return cur.fetchone()
 
     def bootstrap_stone(self, stone_id: uuid.UUID) -> None:
         genesis = genesis_digest_hex(
