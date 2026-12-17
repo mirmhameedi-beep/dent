@@ -445,12 +445,16 @@ In-process recovery from published snapshots, older-snapshot fallback, genesis r
 
 `python -m persistence.snapshot_workers recover` runs the same `recover_stone_state` path in a separate process, for one `--stone-id` or for `--all`, after `build_worker_object_storage` opens the store. It does not capture, upload, or move `last_snapshot_*`. The `StoneCache` it fills is process-local and ends when the process exits. The command is not a Railway service and not a production cutover.
 
+`python -m persistence.snapshot_workers recover-publication` resumes the publication outbox: `snapshot_jobs` left in `uploading` / `verifying` / `publishing` with a pin whose object is already durable get `verify_and_publish_snapshot`, then the job is marked `completed`. This is the designed crash-between-complete-and-publish recovery path. It does not capture or upload. `reconcile-schedule` runs Gate 2.2.1 `reconcile_stone_transactional` only (create/coalesce pending jobs). Neither command is a Railway service or a production cutover. Capture/claim of pending jobs remains open.
+
 `POST /staging/recover` on the staging API calls `recover_stone_state` for one `stone_id` (default: the configured staging stone). It uses the canonical asset already loaded for the other staging paths and `build_object_storage`, so an unset `DENT_OBJECT_STORAGE` stays in-memory. The route is not on the public preview proxy, not a Railway worker, and not a production cutover. Default object storage is unchanged. Cutover is not authorised.
 
 | Path | Role |
 |---|---|
 | `backend/persistence/snapshot_recovery.py` | Candidate selection, private reconstruct, cache install |
-| `backend/persistence/snapshot_workers.py` | Separate-process `recover` command. Not deployed. Not a cutover. |
+| `backend/persistence/snapshot_workers.py` | Separate-process `recover`, `recover-publication`, and `reconcile-schedule`. Not deployed. Not a cutover. |
+| `backend/persistence/snapshot_publication_recovery.py` | Outbox publication recovery for stuck `uploading`/`verifying`/`publishing` jobs. Not a cutover. |
+| `backend/persistence/tests/test_publication_recovery_workers.py` | Crash-between-complete-and-publish, duplicate UUID / D3, final-tap race (exactly one winner). |
 | `backend/staging_api.py` | `POST /staging/recover`. Staging HTTP only. Not on the public proxy. Not a cutover. |
 | `backend/persistence/reconstruction.py` | `replay_events_after` plus test-only `mid_replay_hook` (default no-op) |
 | `backend/persistence/tests/test_snapshot_recovery.py` | Disposable PostgreSQL recovery and fallback (in-memory storage). `test_slow_drill_completed_tip_recovery` is the late-life completed-tip drill (`slow`, `completed_tip`, `DENT_RUN_COMPLETED_TIP=1`). |
@@ -625,7 +629,7 @@ The passing moto tests checked the same tip contract: snapshot scenarios recover
 |---|---|
 | `backend/persistence/object_storage_s3.py` | S3-compatible `ObjectStorage` and `ObjectLifecycleDeleter` (boto3). Single conditional `PutObject` (`If-None-Match: *`). Conditional `DeleteObject` (`If-Match`). Lists the snapshot prefix and the startup-probe prefix. Probe leftover delete is one exact key, also `If-Match`. No multipart, no overwrite, no unconditional snapshot delete. |
 | `backend/persistence/object_storage_config.py` | Env selection. Unset → new in-memory store. `s3` with missing or unsafe settings raises `ObjectStorageConfigError` and does not fall back. |
-| `backend/persistence/snapshot_workers.py` | Separate-process `verify-publish`, `recover`, `retain-cleanup`, and `sweep-orphans`. `recover` and `sweep-orphans` are not a cutover (§12, §13). |
+| `backend/persistence/snapshot_workers.py` | Separate-process `verify-publish`, `recover-publication`, `reconcile-schedule`, `recover`, `retain-cleanup`, and `sweep-orphans`. None of these are a cutover (§12, §13). Capture/claim of pending jobs remains open. |
 | `backend/persistence/tests/test_object_storage_s3.py` | Adapter contract against moto. Runs in the default suite. Not a live bucket. |
 | `backend/persistence/tests/test_snapshot_recovery_s3.py` | Class A/B recovery against that adapter (published snapshot, older-snapshot fallback, bad-artifact skip). Direct `S3ObjectStorage` construction. Not the default factory. Not a live bucket. |
 | `backend/persistence/tests/test_object_storage_s3_live.py` | Opt-in live round-trip (`s3_live`). Fails if selected without a working endpoint. |
