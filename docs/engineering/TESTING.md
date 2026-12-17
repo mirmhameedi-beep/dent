@@ -55,6 +55,17 @@ docker stop dent-minio-s3-live
 Markers (registered in `backend/pytest.ini`): `slow`, `postgres` (added automatically to any test that uses the
 database fixtures), `perf`, `pr_correctness` (small PR-gated slow subset), `launch_slo` (hard launch gate; excluded by default addopts), `s3_live` (real S3-compatible endpoint; excluded by default; selecting it without a working endpoint fails), `class_c` (OS process-kill recovery; also marked `slow`, so the default fast tier skips it; the weekly `backend-slow` job runs it with the other slow tests), `completed_tip` (late-life opening then two drill strikes to a completed tip; also marked `slow`; runs only with `DENT_RUN_COMPLETED_TIP=1`, which weekly `backend-slow` sets — skipping without the env is not a pass).
 
+## Founder product locks D3–D8
+
+Locked values live in `backend/physics/product_locks.py`. Flip-detection coverage:
+
+```text
+pytest backend/physics/tests/test_product_locks.py -q
+```
+
+See `docs/engineering/FOUNDER_PRODUCT_LOCKS_D3_D8.md`. These tests are part of the
+default backend fast tier — a flipped lock fails CI honestly.
+
 ## Fast core fail-closed
 
 - **Container / deploy image:** build asserts `HAS_FAST_CORE` when `FAST_CORE=1`, and sets `DENT_REQUIRE_FAST_CORE` from that build arg so staging refuses to boot if the `.so` did not load.

@@ -1,12 +1,27 @@
 """Locked Stage 1 physical, grid, and product constants for Dent.
 
 All constants here match STAGE1_ENGINEERING_DESIGN.md and FOUNDER_DECISIONS_V1.md.
+Founder locks D3–D8 live in ``product_locks.py`` (single source of truth) and are
+re-exported here for the physics product path.
 No floating-point runtime dependencies are required by the physics core.
 """
 from __future__ import annotations
 
-# Grid dimensions and fixed-point scale
-GRID_L: int = 72
+from .product_locks import (
+    D3_PERMANENT_UUID_RETENTION,
+    D4_GRID_L,
+    D5_GRAINED_LATTICE_ENABLED,
+    D6_CAP_SAFETY_MARGIN_PERCENT,
+    D7_FRAGMENT_VANISH_ONLY_AT_ZERO_MASS,
+    D7_FRAGMENTS_HITTABLE,
+    D8_ADAPTIVE_TARGETING_ENABLED,
+    apply_cap_safety_margin,
+)
+
+# Grid dimensions and fixed-point scale (D4: production L locked to 72)
+GRID_L: int = D4_GRID_L
+if GRID_L != 72:
+    raise RuntimeError(f"D4 product lock violated: GRID_L={GRID_L} (must be 72)")
 GRID_L2: int = GRID_L * GRID_L          # 5,184
 GRID_N: int = GRID_L * GRID_L * GRID_L  # 373,248
 
@@ -39,6 +54,14 @@ ISO_THRESH_DFIX: int = DENS_ISO * DFIX  # 7,864,320
 # Locked V1 product rules
 L0_LIFETIME: int = 1_000_000_000
 PERMITTED_TOOLS: tuple[int, ...] = (1, 100, 1000)
+
+# Founder locks D3–D8 (see product_locks.py — do not redefine elsewhere)
+assert D3_PERMANENT_UUID_RETENTION is True
+assert D5_GRAINED_LATTICE_ENABLED is False
+assert D6_CAP_SAFETY_MARGIN_PERCENT == 12
+assert D7_FRAGMENTS_HITTABLE is True
+assert D7_FRAGMENT_VANISH_ONLY_AT_ZERO_MASS is True
+assert D8_ADAPTIVE_TARGETING_ENABLED is False
 
 # Carving impact kernel parameters (fixed-point Q16.16)
 R_IMPACT_Q16: int = 170394              # round(2.6 * 65536)

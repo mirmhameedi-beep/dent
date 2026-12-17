@@ -5,6 +5,9 @@ Properties:
   - Evaluates the exact same raw 72^3 density grid used for Option A Marching Cubes.
   - Finds the smallest t >= 0 where trilinear density >= ISO_THRESH_DFIX (120 * 65536).
   - Zero state mutation, zero hit redirection, zero nearest-cell snapping.
+  - D7: any ISO surface in the density field is hittable (including fragment mass
+    that remains above ISO); no age/distance despawn lives here.
+  - D8: adaptive targeting is OFF — misses stay misses (no redirect / fake accept).
 """
 from __future__ import annotations
 

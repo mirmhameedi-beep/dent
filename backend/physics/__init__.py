@@ -37,6 +37,13 @@ from .constants import (
     DENS_MAX,
     DENS_MAX_DFIX,
     DFIX,
+    D3_PERMANENT_UUID_RETENTION,
+    D4_GRID_L,
+    D5_GRAINED_LATTICE_ENABLED,
+    D6_CAP_SAFETY_MARGIN_PERCENT,
+    D7_FRAGMENT_VANISH_ONLY_AT_ZERO_MASS,
+    D7_FRAGMENTS_HITTABLE,
+    D8_ADAPTIVE_TARGETING_ENABLED,
     EXPECTED_FINGERPRINT_HEX,
     EXPECTED_ISO_COUNT,
     EXPECTED_M0_DFIX,
@@ -52,8 +59,16 @@ from .constants import (
     ORIGIN_FIX,
     PERMITTED_TOOLS,
     SPAN_FIX,
+    apply_cap_safety_margin,
 )
-from .fixed_math import compute_allowance_dfix, icbrt, icbrt_q16, isqrt, tool_scale_q16
+from .fixed_math import (
+    compute_allowance_dfix,
+    icbrt,
+    icbrt_q16,
+    isqrt,
+    production_mass_cap_dfix,
+    tool_scale_q16,
+)
 from .raycast import RayHit, resolve_iso_ray
 from .state import CellDelta, StoneState, StrikeProposal, decode_deltas, encode_deltas
 
@@ -64,6 +79,13 @@ __all__ = [
     "CandidateCell",
     "CellDelta",
     "ConnectivityResult",
+    "D3_PERMANENT_UUID_RETENTION",
+    "D4_GRID_L",
+    "D5_GRAINED_LATTICE_ENABLED",
+    "D6_CAP_SAFETY_MARGIN_PERCENT",
+    "D7_FRAGMENT_VANISH_ONLY_AT_ZERO_MASS",
+    "D7_FRAGMENTS_HITTABLE",
+    "D8_ADAPTIVE_TARGETING_ENABLED",
     "DENS_ISO",
     "DENS_MAX",
     "DENS_MAX_DFIX",
@@ -89,6 +111,7 @@ __all__ = [
     "SPAN_FIX",
     "StoneState",
     "StrikeProposal",
+    "apply_cap_safety_margin",
     "build_candidate_kernel",
     "build_candidate_kernel_packed",
     "build_candidate_kernel_py",
@@ -106,6 +129,7 @@ __all__ = [
     "isqrt",
     "load_stone_binary",
     "pack_stone_binary",
+    "production_mass_cap_dfix",
     "resolve_iso_ray",
     "tool_scale_q16",
     "waterfill_allocate",

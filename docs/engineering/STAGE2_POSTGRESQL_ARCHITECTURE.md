@@ -265,6 +265,12 @@ Transient DB errors before COMMIT: rollback (implicit), leave memory unchanged, 
 
 ### 3.1 Approved Policy B (founder decision #1) — full responses + permanent tombstones
 
+> **D3 product lock (Wave 2):** permanent UUID retention is **ON**. Encoding:
+> `physics.product_locks.D3_PERMANENT_UUID_RETENTION` and
+> `persistence.contracts.PERMANENT_UUID_RETENTION`. Compaction may tombstone
+> expired full responses; product code must never delete `strike_idempotency`
+> rows. See `docs/engineering/FOUNDER_PRODUCT_LOCKS_D3_D8.md`.
+
 **Approved retention layers:**
 
 | Layer | Retention | Contents |
