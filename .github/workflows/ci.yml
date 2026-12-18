@@ -209,11 +209,12 @@ jobs:
     # Hard public-launch gate: e2e committed-strike p95 < 15 ms for chisel k=1,
     # hammer k=100, and drill k=1000 (required; met after remediation).
     # Concurrent 8-worker same-stone load is documented in test output only — not
-    # hard-asserted (tip 15.434 ms after in-place planning; Wave 4 residual unmet).
-    # No continue-on-error. No
-    # chisel-only waiver. Does not authorise production cutover.
-    # PR uses reduced N (same 15 ms threshold; higher variance). Schedule / dispatch
-    # use full Gate 2.2.8 sample sizes.
+    # hard-asserted. One-shot concurrent output is always SLO NOT MET / residual
+    # OPEN (quiet one-shot <15 ms is not MET). Reliability evidence is the Wave 6
+    # 12-run harness (research/w6_concurrent_reliability.py), not this job.
+    # No continue-on-error. No chisel-only waiver. Does not authorise production
+    # cutover. PR uses reduced N (same 15 ms threshold; higher variance).
+    # Schedule / dispatch use full Gate 2.2.8 sample sizes.
     name: "launch-slo (per-tool p95<15ms hard gate)"
     if: >-
       github.event_name == 'pull_request' ||
