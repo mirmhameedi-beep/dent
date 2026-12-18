@@ -29,9 +29,9 @@ Covers crash-before-commit, crash-after-commit, lost COMMIT ack, connection loss
 
 These remain **after** this store hardening; closing them is a separate founder-gated cutover wave:
 
-1. Production DSN / Railway service must run with the durability settings above (verify at boot; do not `SET synchronous_commit` off).
+1. Production DSN / Railway service must run with the durability settings above (verify at boot; do not `SET synchronous_commit` off). **Codified:** `persistence/production_env.py` (`assert_production_dsn_durability`) + `DENT_DEPLOYMENT_MODE=production` — see `docs/engineering/CUTOVER_PREP_WORKERS.md`. Not a traffic flip.
 2. `DENT_STAGING_ALLOW_RESET` must stay **off** in production (staging-only DELETE of `strike_idempotency` is allowlisted in flip-detection tests and is not the product path).
-3. Object-storage provider selection, encryption/KMS, and deployed snapshot workers remain outside this store module (workers own publication/recovery wiring).
+3. Object-storage provider selection: production **defaults fail closed to requiring `DENT_OBJECT_STORAGE=s3`** under `DENT_DEPLOYMENT_MODE=production` (`assert_production_object_storage_contract`). Encryption/KMS and live bucket choice remain founder decisions. Prep workers: `deploy/workers/` on rock-preview only.
 4. Public production traffic cutover to the physical rock / durable store is **not** authorised by this document.
 5. Concurrent contention SLO remains unmet; cutover must not pretend otherwise.
 
