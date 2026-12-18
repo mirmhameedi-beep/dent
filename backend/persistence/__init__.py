@@ -110,8 +110,10 @@ from .snapshot_publication_recovery import (
     run_publication_recovery_pass,
 )
 from .production_env import (
+    ENV_CUTOVER_AUTHORISED,
     ENV_DEPLOYMENT_MODE,
     ProductionEnvError,
+    assert_cutover_not_authorised,
     assert_deployment_ready,
     assert_production_dsn_durability,
     assert_production_object_storage_contract,
@@ -186,6 +188,7 @@ __all__ = [
     "ClaimCaptureOutcome",
     "ClaimCaptureReport",
     "ClaimableJob",
+    "ENV_CUTOVER_AUTHORISED",
     "ENV_DEPLOYMENT_MODE",
     "EventChainFields",
     "ImmutableObjectConflictError",
@@ -253,6 +256,7 @@ __all__ = [
     "StrikeServiceResult",
     "VerifiedSnapshotArtifact",
     "apply_migrations",
+    "assert_cutover_not_authorised",
     "assert_deployment_ready",
     "assert_physical_fingerprint_matches",
     "assert_production_dsn_durability",
