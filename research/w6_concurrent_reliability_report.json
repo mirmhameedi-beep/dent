@@ -1,0 +1,323 @@
+{
+  "wave": 6,
+  "harness": "w6_concurrent_reliability",
+  "method": "launch_slo_helpers.measure_concurrent_same_stone \u00d7 12 consecutive runs; same primary as test_launch_slo_qualification concurrent section",
+  "git_sha": "4983b4ecc935e3653c0ec8d479888078d2ecc12f",
+  "baseline_tip": "4983b4e",
+  "target_ms": 15.0,
+  "primary": {
+    "n": 200,
+    "workers": 8,
+    "warmup": 20,
+    "pool": "warm min_size=max_size=8"
+  },
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "cpu_count": 8,
+    "postgresql": "17.11",
+    "cython_available": false,
+    "dsn_host": "127.0.0.1 (local disposable)",
+    "network_contribution": "none (local loopback)"
+  },
+  "per_run": [
+    {
+      "run": 1,
+      "p95_ms": 1577.1378999343142,
+      "p50_ms": 51.12680001184344,
+      "mean_ms": 185.67690950178076,
+      "max_ms": 3467.7911000326276,
+      "n": 200,
+      "wall_ms": 4733.782700030133,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 27,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 2,
+      "p95_ms": 123.46250005066395,
+      "p50_ms": 70.11680002324283,
+      "mean_ms": 136.43143399967812,
+      "max_ms": 1720.3232999891043,
+      "n": 200,
+      "wall_ms": 3469.616600079462,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 27,
+        "multi_batches_during_sample": 27,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 3,
+      "p95_ms": 64.28920000325888,
+      "p50_ms": 38.67180005181581,
+      "mean_ms": 105.59837299981155,
+      "max_ms": 1685.611000051722,
+      "n": 200,
+      "wall_ms": 2678.042700048536,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 26,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 4,
+      "p95_ms": 1110.8118999982253,
+      "p50_ms": 66.27519999165088,
+      "mean_ms": 215.32270849624183,
+      "max_ms": 3005.3275000536814,
+      "n": 200,
+      "wall_ms": 5451.741899945773,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 27,
+        "multi_batches_during_sample": 27,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 5,
+      "p95_ms": 254.44900000002235,
+      "p50_ms": 53.07410005480051,
+      "mean_ms": 128.66246899822727,
+      "max_ms": 1751.8235000316054,
+      "n": 200,
+      "wall_ms": 3325.085000018589,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 27,
+        "multi_batches_during_sample": 27,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 6,
+      "p95_ms": 56.191699928604066,
+      "p50_ms": 40.11629999149591,
+      "mean_ms": 42.69405700440984,
+      "max_ms": 86.23340004123747,
+      "n": 200,
+      "wall_ms": 1108.46360004507,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 26,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 7,
+      "p95_ms": 118.15550003666431,
+      "p50_ms": 46.930299955420196,
+      "mean_ms": 131.0110515053384,
+      "max_ms": 1995.110600022599,
+      "n": 200,
+      "wall_ms": 3295.6502999877557,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 26,
+        "multi_batches_during_sample": 25,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 8,
+      "p95_ms": 77.29739998467267,
+      "p50_ms": 42.97229996882379,
+      "mean_ms": 53.09707650158089,
+      "max_ms": 205.21499996539205,
+      "n": 200,
+      "wall_ms": 1349.9637000495568,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 26,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 9,
+      "p95_ms": 50.06889998912811,
+      "p50_ms": 37.63749997597188,
+      "mean_ms": 39.166719001950696,
+      "max_ms": 59.888700023293495,
+      "n": 200,
+      "wall_ms": 1003.0440000118688,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 26,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 10,
+      "p95_ms": 50.17589998897165,
+      "p50_ms": 38.26699999626726,
+      "mean_ms": 99.51373500109185,
+      "max_ms": 1594.3754999898374,
+      "n": 200,
+      "wall_ms": 2534.209700068459,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 27,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 11,
+      "p95_ms": 64.48760000057518,
+      "p50_ms": 34.64560001157224,
+      "mean_ms": 105.10888549906667,
+      "max_ms": 1762.8799000522122,
+      "n": 200,
+      "wall_ms": 2650.109199923463,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 27,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    },
+    {
+      "run": 12,
+      "p95_ms": 85.23710002191365,
+      "p50_ms": 61.04629999026656,
+      "mean_ms": 60.0408734974917,
+      "max_ms": 87.27500005625188,
+      "n": 200,
+      "wall_ms": 1535.3562000673264,
+      "one_shot_below_15ms": false,
+      "coalesce": {
+        "batches_during_sample": 26,
+        "multi_batches_during_sample": 26,
+        "max_batch_seen": 8,
+        "sample_batch_size": {
+          "n": 200,
+          "p50": 8.0,
+          "p95": 8.0,
+          "max": 8.0
+        }
+      }
+    }
+  ],
+  "reliability_window": {
+    "runs": 12,
+    "required_runs": 12,
+    "target_ms": 15.0,
+    "p95_ms_per_run": [
+      1577.1378999343142,
+      123.46250005066395,
+      64.28920000325888,
+      1110.8118999982253,
+      254.44900000002235,
+      56.191699928604066,
+      118.15550003666431,
+      77.29739998467267,
+      50.06889998912811,
+      50.17589998897165,
+      64.48760000057518,
+      85.23710002191365
+    ],
+    "min_p95_ms": 50.06889998912811,
+    "median_p95_ms": 85.23710002191365,
+    "p95_of_p95_ms": 1110.8118999982253,
+    "max_p95_ms": 1577.1378999343142,
+    "fraction_below_target": 0.0,
+    "met_count": 0,
+    "concurrent_15ms_status": "SLO NOT MET",
+    "residual": "OPEN",
+    "reliably_met": false,
+    "claim_note": "Concurrent same-stone p95 < 15 ms is SLO NOT MET / residual OPEN unless a 12-run reliability window proves every run < 15 ms. A quiet one-shot below 15 ms does not count as MET."
+  },
+  "concurrent_15ms_status": "SLO NOT MET",
+  "residual": "OPEN",
+  "concurrent_15ms_reliably_met": false,
+  "hard_assert_added": false,
+  "durability_unchanged": true,
+  "launch_slo_per_tool_gate_unchanged": true,
+  "production_cutover": "not authorised",
+  "strike_path_edits": false,
+  "cython_note": "Prefer Cython _fast_core for before/after comparability with Wave 5. If cython_available is false, p95s are pure-Python and not directly comparable to prior Cython quiet samples — status remains SLO NOT MET.",
+  "prior_cython_reliability_reference": {
+    "source": "research/w5_concurrent_residual_report.json",
+    "min_p95_ms": 21.36,
+    "median_p95_ms": 45.0,
+    "max_p95_ms": 181.27,
+    "met_count": 0,
+    "note": "Wave 5 Cython-class 12-run window; residual OPEN"
+  }
+}

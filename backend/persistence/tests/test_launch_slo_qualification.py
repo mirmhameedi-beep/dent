@@ -9,20 +9,20 @@ stays 15 ms. Reduced N increases variance — document only, never loosen the ga
 
 Concurrent multi-worker load is reported for visibility but is not hard-asserted
 here (too flaky under shared CI runners). Concurrent concern is separate from the
-per-tool launch SLO and does not authorize claiming overall SLO met.
+per-tool launch SLO and does not authorize claiming overall SLO met. Single-shot
+concurrent p95 is always labeled SLO NOT MET / residual OPEN — reliability requires
+the 12-run window in research/w6_concurrent_reliability.py.
 """
 from __future__ import annotations
 
 import json
-import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from persistence.db import close_all_pools, get_pool
-from persistence.stone_service import LatencyProbe, StoneCache, StrikeService
+from persistence.stone_service import StoneCache, StrikeService
 from persistence.tests.conftest import ASSET_PATH
 from persistence.tests.launch_slo_helpers import (
     CHISEL_PHASES,
@@ -30,28 +30,13 @@ from persistence.tests.launch_slo_helpers import (
     env_report,
     make_req,
     measure_accepted,
+    measure_concurrent_same_stone,
     phase_summary,
     sample_counts,
     summary,
 )
 
 pytestmark = [pytest.mark.launch_slo]
-
-
-def _coalesce_stats(phase_rows, *, batches, multi_batches, max_batch_seen):
-    sizes = [row["__batch_size"] for row in phase_rows if "__batch_size" in row]
-    stats = summary(sizes) if sizes else {}
-    return {
-        "batches_during_sample": batches,
-        "multi_batches_during_sample": multi_batches,
-        "max_batch_seen": max_batch_seen,
-        "sample_batch_size": {
-            "n": stats.get("n", 0),
-            "p50": stats.get("p50_ms"),
-            "p95": stats.get("p95_ms"),
-            "max": stats.get("max_ms"),
-        },
-    }
 
 
 def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path):
@@ -108,56 +93,16 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
             )
 
     # Concurrent: measure + document only (not part of hard assert).
-    stone_c = uuid.uuid4()
-    svc.bootstrap_stone(stone_c)
-    for _ in range(min(20, counts["warmup"])):
-        svc.process_strike(principal, make_req(stone_c))
-    conc_ms: list[float] = []
-    phase_rows: list[dict] = []
-    workers = counts["concurrent_workers"]
-    conc_n = counts["concurrent_n"]
-    batches_before = svc._coalesce_batches
-    multi_before = svc._coalesce_multi_batches
-
-    def worker():
-        probe = LatencyProbe()
-        svc.bind_thread_probe(probe)
-        t0 = time.perf_counter()
-        try:
-            r = svc.process_strike(principal, make_req(stone_c))
-            assert r.outcome_kind == "accepted"
-            conc_ms.append((time.perf_counter() - t0) * 1000.0)
-            phase_rows.append(dict(probe.phases))
-        finally:
-            svc.bind_thread_probe(None)
-
-    with ThreadPoolExecutor(max_workers=workers) as pool_ex:
-        futs = [pool_ex.submit(worker) for _ in range(conc_n)]
-        for f in futs:
-            f.result(timeout=120)
-
-    concurrent = {
-        **summary(conc_ms),
-        "workers": workers,
-        "pool_min_size": pool_size,
-        "hard_assert": False,
-        "phases_ms": {k: phase_summary(phase_rows, k) for k in CHISEL_PHASES},
-        "note": (
-            "Documented separately; not a hard CI assert. "
-            "Does not waive chisel/hammer/drill p95 < 15 ms. "
-            "Same-stone strikes already waiting in-process share one "
-            "synchronous commit. synchronous_commit stays on. "
-            "Pooled connections are opened before the sample "
-            f"(min_size=max_size={pool_size})."
-        ),
-        "reconstructions": sum(1 for row in phase_rows if "reconstruction" in row),
-        "coalesce": _coalesce_stats(
-            phase_rows,
-            batches=svc._coalesce_batches - batches_before,
-            multi_batches=svc._coalesce_multi_batches - multi_before,
-            max_batch_seen=svc._coalesce_max_batch,
-        ),
-    }
+    # Claim labels always SLO NOT MET / residual OPEN on this one-shot path.
+    concurrent = measure_concurrent_same_stone(
+        svc,
+        principal,
+        n=counts["concurrent_n"],
+        workers=counts["concurrent_workers"],
+        warmup=min(20, counts["warmup"]),
+        pool_size=pool_size,
+        phase_keys=CHISEL_PHASES,
+    )
 
     overall_met = not failures
     report = {
@@ -195,6 +140,13 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
     for key, block in results.items():
         print(f"{key}:", json.dumps(block["e2e"], indent=2))
     print("concurrent (documented only):", json.dumps(concurrent, indent=2))
+    print(
+        "concurrent_claim:",
+        concurrent.get("concurrent_15ms_status"),
+        "/",
+        "residual",
+        concurrent.get("residual"),
+    )
     print("report_path:", out)
 
     assert overall_met, (
