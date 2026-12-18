@@ -41,15 +41,11 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY deploy/requirements.txt deploy/requirements.txt
-RUN pip install -r deploy/requirements.txt \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
-    && curl -fsSL https://dl.min.io/server/minio/release/linux-amd64/minio \
-         -o /usr/local/bin/minio \
-    && chmod +x /usr/local/bin/minio \
-    && apt-get purge -y curl \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
+RUN pip install -r deploy/requirements.txt
+# Volume-backed embedded MinIO binary (optional; DENT_S3_EMBEDDED=1).
+# Official image path; bare dl.min.io URL has returned HTTP 410.
+COPY --from=quay.io/minio/minio:RELEASE.2024-04-18T19-09-19Z /usr/bin/minio /usr/local/bin/minio
+RUN chmod +x /usr/local/bin/minio && minio --version
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
 COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/
