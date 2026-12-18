@@ -531,29 +531,30 @@ def run_claim_capture_upload(
 
 
 def run_lockin_check(args: argparse.Namespace, *, dsn: str | None) -> int:
-    """Validate lock-in contracts without mutating state or flipping traffic.
+    """Validate deployment contracts without mutating state or flipping DNS/URL.
 
     Production mode requires S3 + durable DSN settings. Prep verifies storage
-    selection and optional DSN durability. Always emits
-    ``cutover_authorised: false`` and refuses a truthy
-    ``DENT_CUTOVER_AUTHORISED``.
+    selection and optional DSN durability. Prep / rock-preview still refuse a
+    truthy ``DENT_CUTOVER_AUTHORISED``. Wave 7 production may report
+    ``cutover_authorised: true`` when the deliberate flip flag is set and
+    contracts pass — this command does not itself change public routing.
     """
     if bool(getattr(args, "print_contract_only", False)):
         print(production_env_contract_doc())
         return EXIT_OK
     env = os.environ
-    assert_cutover_not_authorised(env)
     try:
         ready = assert_deployment_ready(env, dsn=dsn)
     except (ProductionEnvError, ObjectStorageConfigError) as exc:
         raise WorkerConfigError(str(exc)) from exc
+    command = "cutover-check" if bool(getattr(args, "cutover_check", False)) else "lockin-check"
     _emit(
         {
-            "command": "lockin-check",
+            "command": command,
             "ok": True,
             "dry_run": True,
             "deployment": ready,
-            "cutover_authorised": False,
+            "cutover_authorised": bool(ready.get("cutover_authorised")),
             "contract": production_env_contract_doc(),
         }
     )
@@ -1033,16 +1034,33 @@ def _parser() -> argparse.ArgumentParser:
 
     lockin = sub.add_parser(
         "lockin-check",
-        help="Validate prod/prep lock-in contracts without flipping traffic.",
+        help="Validate prod/prep contracts without flipping DNS/URL.",
         description=(
-            "Fail-closed check for Wave 5 cutover lock-in: refuses a truthy "
-            "DENT_CUTOVER_AUTHORISED; production mode requires "
-            "DENT_OBJECT_STORAGE=s3 and a DSN with synchronous_commit=on, "
-            "fsync=on, wal_level replica|logical. Emits "
-            "cutover_authorised=false. Does not mutate stores or flip DNS/URL."
+            "Fail-closed check for production/prep env contracts. Production "
+            "requires DENT_OBJECT_STORAGE=s3 and a DSN with "
+            "synchronous_commit=on, fsync=on, wal_level replica|logical. "
+            "Prep refuses a truthy DENT_CUTOVER_AUTHORISED. Wave 7 production "
+            "may emit cutover_authorised=true when the deliberate flip flag is "
+            "set after those contracts pass. Does not mutate stores or flip "
+            "DNS/URL."
         ),
     )
     lockin.add_argument(
+        "--print-contract-only",
+        action="store_true",
+        help="Print the human-readable env contract and exit 0.",
+    )
+
+    cutover = sub.add_parser(
+        "cutover-check",
+        help="Wave 7 alias of lockin-check (reports cutover_authorised).",
+        description=(
+            "Same fail-closed contracts as lockin-check. Use after wiring "
+            "production S3 + DSN and setting DENT_CUTOVER_AUTHORISED for the "
+            "deliberate flip. Does not mutate stores or flip DNS/URL."
+        ),
+    )
+    cutover.add_argument(
         "--print-contract-only",
         action="store_true",
         help="Print the human-readable env contract and exit 0.",
@@ -1146,15 +1164,16 @@ def main(
         if args.command == "reconcile-schedule":
             dsn = _require_dsn(args.dsn, env)
             return run_reconcile_schedule(args, dsn=dsn)
-        # Lock-in check: contracts only; optional DSN; no object-store open.
-        if args.command == "lockin-check":
+        # Lock-in / cutover check: contracts only; optional DSN; no object-store open.
+        if args.command in {"lockin-check", "cutover-check"}:
+            args.cutover_check = args.command == "cutover-check"
             dsn = None
             if not bool(getattr(args, "print_contract_only", False)):
                 raw_dsn = (args.dsn or env.get("DENT_STAGE21_DSN") or "").strip()
                 mode = resolve_deployment_mode(env)
                 if mode == "production" and not raw_dsn:
                     raise WorkerConfigError(
-                        "lockin-check in production mode requires "
+                        f"{args.command} in production mode requires "
                         "--dsn or DENT_STAGE21_DSN for durability verification."
                     )
                 dsn = raw_dsn or None

@@ -42,6 +42,10 @@ WORKDIR /app
 
 COPY deploy/requirements.txt deploy/requirements.txt
 RUN pip install -r deploy/requirements.txt
+# Embedded MinIO binary is optional (DENT_S3_EMBEDDED=1 + DENT_MINIO_BIN).
+# Upstream dl.min.io / quay.io fetches failed in Wave 7 CI builds (410/401);
+# production cutover uses external S3/R2 credentials or a preinstalled binary.
+# boto3 remains for the S3 adapter + bucket bootstrap when MinIO is present.
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
 COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/
@@ -57,7 +61,8 @@ RUN if [ "$FAST_CORE" = "1" ]; then \
       cd backend && python -c "from physics.carving import HAS_FAST_CORE; assert HAS_FAST_CORE, 'fast core did not load'; print('fast core: ok')"; \
     fi
 
-# Unprivileged runtime user; nothing in the app writes to disk.
+# Unprivileged runtime user. Embedded MinIO (optional) writes only under the
+# mounted volume (DENT_S3_DATA_DIR, default /data/minio).
 RUN useradd --system --no-create-home dent
 USER dent
 

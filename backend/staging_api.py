@@ -19,7 +19,11 @@ No DSN → in-memory StoneState (process restart restores genesis; marks may
 survive via file tip under DENT_STAGING_MARKS_DIR / system temp).
 With DSN → StrikeService: idempotent, survives restart. Display marks tip is
 kept in staging_display_marks. POST /staging/recover calls recover_stone_state
-for one stone. Still NOT production, and not a cutover.
+for one stone.
+
+Wave 7 production cutover: when ``DENT_DEPLOYMENT_MODE=production``, boot
+fail-closes on S3 + DSN durability via ``assert_deployment_ready``. A truthy
+``DENT_CUTOVER_AUTHORISED`` is accepted only after those contracts pass.
 """
 from __future__ import annotations
 
@@ -295,6 +299,43 @@ def _hydrate_marks() -> None:
     )
 
 
+def _deployment_flags() -> tuple[bool, bool]:
+    """Return ``(production_mode, cutover_authorised)`` from env (fail-closed)."""
+    try:
+        from persistence.production_env import (
+            assert_cutover_authorisation,
+            resolve_deployment_mode,
+        )
+    except ImportError:
+        return False, False
+    mode = resolve_deployment_mode(os.environ)
+    production = mode == "production"
+    cutover = assert_cutover_authorisation(os.environ, deployment_mode=mode)
+    return production, cutover
+
+
+def _enforce_production_contracts() -> None:
+    """Fail closed when production mode is set (Wave 7 cutover path)."""
+    try:
+        from persistence.production_env import (
+            ProductionEnvError,
+            assert_deployment_ready,
+            resolve_deployment_mode,
+        )
+        from persistence.object_storage_config import ObjectStorageConfigError
+    except ImportError as exc:
+        raise RuntimeError(
+            "production deployment requires persistence deps "
+            "(pip install -r persistence/requirements.txt)"
+        ) from exc
+    if resolve_deployment_mode(os.environ) != "production":
+        return
+    try:
+        assert_deployment_ready(os.environ, dsn=_RT.dsn or None)
+    except (ProductionEnvError, ObjectStorageConfigError, RuntimeError):
+        raise
+
+
 def _boot_durable(asset: LoadedStoneAsset) -> None:
     try:
         import psycopg
@@ -306,6 +347,8 @@ def _boot_durable(asset: LoadedStoneAsset) -> None:
             "(pip install -r persistence/requirements.txt)"
         ) from exc
 
+    _enforce_production_contracts()
+
     with psycopg.connect(_RT.dsn) as conn:
         apply_migrations(conn, dsn=_RT.dsn)
         ensure_postgres_schema(conn)
@@ -315,7 +358,8 @@ def _boot_durable(asset: LoadedStoneAsset) -> None:
     _RT.svc.bootstrap_stone(_RT.stone_id)
     _hydrate_cache_to_tip()
     _hydrate_marks()
-    _RT.mode = "staging_postgres"
+    production, _cutover = _deployment_flags()
+    _RT.mode = "production_postgres" if production else "staging_postgres"
 
 
 def _boot_memory() -> None:
@@ -372,6 +416,17 @@ async def lifespan(_app: FastAPI):
             _boot_durable(_RT.asset)
             _RT.state = None
         else:
+            # Production must never silently fall back to in-memory.
+            try:
+                from persistence.production_env import resolve_deployment_mode
+
+                if resolve_deployment_mode(os.environ) == "production":
+                    raise RuntimeError(
+                        "DENT_DEPLOYMENT_MODE=production requires "
+                        "DENT_STAGING_DSN or DENT_STAGE21_DSN"
+                    )
+            except ImportError:
+                pass
             _boot_memory()
     yield
     if _RT.svc is not None:
@@ -486,10 +541,11 @@ def _parse_recover_stone_id(raw: str | None) -> uuid.UUID:
 def _recovery_http_body(result: Any) -> dict[str, Any]:
     """Public contract: stone_id plus the outcome fields recovery already returns."""
     source = None if result.recovery_source is None else result.recovery_source.value
+    production, cutover_authorised = _deployment_flags()
     return {
         "ok": bool(result.success),
-        "production": False,
-        "cutover_authorised": False,
+        "production": production,
+        "cutover_authorised": cutover_authorised,
         "cache_scope": "staging-process",
         "stone_id": str(result.stone_id),
         "outcome": result.outcome.value,
@@ -698,10 +754,12 @@ def _parse_client_uuid(raw: str | None, *, required: bool) -> uuid.UUID:
 
 @app.get("/staging/health")
 def health() -> dict[str, Any]:
+    production, cutover_authorised = _deployment_flags()
     body: dict[str, Any] = {
         "ok": True,
         "mode": _RT.mode,
-        "production": False,
+        "production": production,
+        "cutover_authorised": cutover_authorised,
         "postgres": _RT.svc is not None,
         "asset_path": str(_RT.asset_path),
         "asset_fingerprint": _RT.asset_fp,

@@ -6,9 +6,11 @@ import pytest
 from persistence.object_storage_config import ObjectStorageConfigError
 from persistence.production_env import (
     ProductionEnvError,
+    assert_cutover_authorisation,
     assert_cutover_not_authorised,
     assert_deployment_ready,
     assert_production_object_storage_contract,
+    parse_cutover_authorised,
     production_env_contract_doc,
     resolve_deployment_mode,
 )
@@ -73,8 +75,35 @@ def test_assert_deployment_ready_accepts_explicit_cutover_false():
 def test_assert_cutover_not_authorised_refuses_truthy():
     with pytest.raises(ProductionEnvError, match="refused"):
         assert_cutover_not_authorised({"DENT_CUTOVER_AUTHORISED": "true"})
-    with pytest.raises(ProductionEnvError, match="refused"):
-        assert_deployment_ready({"DENT_CUTOVER_AUTHORISED": "1"})
+
+
+def test_prep_refuses_truthy_cutover_via_deployment_ready():
+    with pytest.raises(ProductionEnvError, match="production"):
+        assert_deployment_ready(
+            {
+                "DENT_DEPLOYMENT_MODE": "prep",
+                "DENT_OBJECT_STORAGE": "memory",
+                "DENT_OBJECT_STORAGE_ALLOW_MEMORY": "1",
+                "DENT_CUTOVER_AUTHORISED": "true",
+            }
+        )
+
+
+def test_parse_cutover_authorised_truthy_and_falsy():
+    assert parse_cutover_authorised({}) is None
+    assert parse_cutover_authorised({"DENT_CUTOVER_AUTHORISED": "false"}) is False
+    assert parse_cutover_authorised({"DENT_CUTOVER_AUTHORISED": "true"}) is True
+    assert parse_cutover_authorised({"DENT_CUTOVER_AUTHORISED": "authorised"}) is True
+
+
+def test_assert_cutover_authorisation_production_allows_truthy():
+    assert (
+        assert_cutover_authorisation(
+            {"DENT_CUTOVER_AUTHORISED": "1"},
+            deployment_mode="production",
+        )
+        is True
+    )
 
 
 def test_assert_deployment_ready_production_requires_dsn():
@@ -94,3 +123,4 @@ def test_contract_doc_mentions_durability_knobs():
     assert "DENT_OBJECT_STORAGE=s3" in doc
     assert "cutover" in doc.lower()
     assert "DENT_CUTOVER_AUTHORISED=false" in doc
+    assert "DENT_CUTOVER_AUTHORISED=true" in doc
