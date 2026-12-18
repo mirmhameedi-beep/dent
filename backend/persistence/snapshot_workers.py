@@ -26,6 +26,10 @@ without mutating storage. Prefer this designed loop over a parallel system.
 (exit). Intended for non-production Railway cron (rock-preview prep). Not a
 traffic flip.
 
+``lockin-check`` validates deployment-mode contracts (S3 required in
+production, DSN durability knobs, ``cutover_authorised=false``) and exits.
+It does not mutate stores, flip traffic, or set cutover authorised.
+
 ``recover`` calls ``recover_stone_state`` for one stone or every stone. It
 does not capture, upload, or move ``last_snapshot_*``. The ``StoneCache`` it
 fills is process-local and does not outlive the process.
@@ -49,6 +53,7 @@ Run from ``backend``::
     python -m persistence.snapshot_workers reconcile-schedule --help
     python -m persistence.snapshot_workers claim-capture-upload --help
     python -m persistence.snapshot_workers prep-pass --help
+    python -m persistence.snapshot_workers lockin-check --help
     python -m persistence.snapshot_workers recover --help
     python -m persistence.snapshot_workers retain-cleanup --help
     python -m persistence.snapshot_workers sweep-orphans --help
@@ -95,7 +100,9 @@ from .snapshot_publication_recovery import (
 from .snapshot_recovery import RecoveryResult, recover_stone_state
 from .production_env import (
     ProductionEnvError,
+    assert_cutover_not_authorised,
     assert_deployment_ready,
+    production_env_contract_doc,
     resolve_deployment_mode,
 )
 from .snapshot_retention import (
@@ -523,12 +530,43 @@ def run_claim_capture_upload(
             return EXIT_OK
 
 
+def run_lockin_check(args: argparse.Namespace, *, dsn: str | None) -> int:
+    """Validate lock-in contracts without mutating state or flipping traffic.
+
+    Production mode requires S3 + durable DSN settings. Prep verifies storage
+    selection and optional DSN durability. Always emits
+    ``cutover_authorised: false`` and refuses a truthy
+    ``DENT_CUTOVER_AUTHORISED``.
+    """
+    if bool(getattr(args, "print_contract_only", False)):
+        print(production_env_contract_doc())
+        return EXIT_OK
+    env = os.environ
+    assert_cutover_not_authorised(env)
+    try:
+        ready = assert_deployment_ready(env, dsn=dsn)
+    except (ProductionEnvError, ObjectStorageConfigError) as exc:
+        raise WorkerConfigError(str(exc)) from exc
+    _emit(
+        {
+            "command": "lockin-check",
+            "ok": True,
+            "dry_run": True,
+            "deployment": ready,
+            "cutover_authorised": False,
+            "contract": production_env_contract_doc(),
+        }
+    )
+    return EXIT_OK
+
+
 def run_prep_pass(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
     """One-shot prep cron: reconcile → claim-capture-upload → recover-publication.
 
     For rock-preview / workers-prep only. Never authorises production cutover.
     """
     env = os.environ
+    assert_cutover_not_authorised(env)
     mode = resolve_deployment_mode(env)
     if mode == "production" and not bool(getattr(args, "allow_production", False)):
         raise WorkerConfigError(
@@ -993,6 +1031,23 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
 
+    lockin = sub.add_parser(
+        "lockin-check",
+        help="Validate prod/prep lock-in contracts without flipping traffic.",
+        description=(
+            "Fail-closed check for Wave 5 cutover lock-in: refuses a truthy "
+            "DENT_CUTOVER_AUTHORISED; production mode requires "
+            "DENT_OBJECT_STORAGE=s3 and a DSN with synchronous_commit=on, "
+            "fsync=on, wal_level replica|logical. Emits "
+            "cutover_authorised=false. Does not mutate stores or flip DNS/URL."
+        ),
+    )
+    lockin.add_argument(
+        "--print-contract-only",
+        action="store_true",
+        help="Print the human-readable env contract and exit 0.",
+    )
+
     recover = sub.add_parser(
         "recover",
         help="Recover published stone state in this process.",
@@ -1091,6 +1146,19 @@ def main(
         if args.command == "reconcile-schedule":
             dsn = _require_dsn(args.dsn, env)
             return run_reconcile_schedule(args, dsn=dsn)
+        # Lock-in check: contracts only; optional DSN; no object-store open.
+        if args.command == "lockin-check":
+            dsn = None
+            if not bool(getattr(args, "print_contract_only", False)):
+                raw_dsn = (args.dsn or env.get("DENT_STAGE21_DSN") or "").strip()
+                mode = resolve_deployment_mode(env)
+                if mode == "production" and not raw_dsn:
+                    raise WorkerConfigError(
+                        "lockin-check in production mode requires "
+                        "--dsn or DENT_STAGE21_DSN for durability verification."
+                    )
+                dsn = raw_dsn or None
+            return run_lockin_check(args, dsn=dsn)
         # Storage-backed commands: refuse bad/implicit storage before touching DSN
         # so fail-closed messages stay about the object store configuration.
         storage = build_worker_object_storage(env)

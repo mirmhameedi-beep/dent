@@ -6,6 +6,7 @@ import pytest
 from persistence.object_storage_config import ObjectStorageConfigError
 from persistence.production_env import (
     ProductionEnvError,
+    assert_cutover_not_authorised,
     assert_deployment_ready,
     assert_production_object_storage_contract,
     production_env_contract_doc,
@@ -59,7 +60,21 @@ def test_assert_deployment_ready_development_is_noop():
     report = assert_deployment_ready({})
     assert report["deployment_mode"] == "development"
     assert report["cutover_authorised"] is False
+    assert report["cutover_env"] == "unset"
     assert report["object_storage"] == "memory"
+
+
+def test_assert_deployment_ready_accepts_explicit_cutover_false():
+    report = assert_deployment_ready({"DENT_CUTOVER_AUTHORISED": "false"})
+    assert report["cutover_authorised"] is False
+    assert report["cutover_env"] == "false"
+
+
+def test_assert_cutover_not_authorised_refuses_truthy():
+    with pytest.raises(ProductionEnvError, match="refused"):
+        assert_cutover_not_authorised({"DENT_CUTOVER_AUTHORISED": "true"})
+    with pytest.raises(ProductionEnvError, match="refused"):
+        assert_deployment_ready({"DENT_CUTOVER_AUTHORISED": "1"})
 
 
 def test_assert_deployment_ready_production_requires_dsn():
@@ -68,6 +83,7 @@ def test_assert_deployment_ready_production_requires_dsn():
             {
                 "DENT_DEPLOYMENT_MODE": "production",
                 "DENT_OBJECT_STORAGE": "s3",
+                "DENT_CUTOVER_AUTHORISED": "false",
             }
         )
 
@@ -77,3 +93,4 @@ def test_contract_doc_mentions_durability_knobs():
     assert "synchronous_commit" in doc
     assert "DENT_OBJECT_STORAGE=s3" in doc
     assert "cutover" in doc.lower()
+    assert "DENT_CUTOVER_AUTHORISED=false" in doc
