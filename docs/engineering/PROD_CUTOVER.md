@@ -13,7 +13,7 @@ prechecks. Concurrent same-stone p95 &lt; 15 ms remains **PARKED / OPEN**
 | Public URL | `https://dent-production-eecd0f14.up.railway.app` | same URL |
 | Process | `uvicorn main:app` (Nixpacks `/backend`) | `deploy/run.py` (Dockerfile: staging + proxy [+ embedded MinIO]) |
 | DB | `DENT_DB=/data/dent.db` (SQLite volume) | `DENT_STAGING_DSN` / `DENT_STAGE21_DSN` → production Postgres |
-| Object store | n/a | `DENT_OBJECT_STORAGE=s3` (embedded MinIO on `/data/minio` or external S3/R2) |
+| Object store | n/a | `DENT_OBJECT_STORAGE=s3` (external S3/R2 keys, or optional embedded MinIO binary via `DENT_S3_EMBEDDED=1`) |
 | Flag | `DENT_CUTOVER_AUTHORISED=false` | `true` only after prechecks |
 
 ## Prechecks (must be green)
@@ -36,17 +36,19 @@ DENT_CUTOVER_AUTHORISED=false          # flip to true only at cutover moment
 DENT_STAGING_DSN=${{Postgres-anLs.DATABASE_URL}}
 DENT_STAGE21_DSN=${{Postgres-anLs.DATABASE_URL}}
 DENT_OBJECT_STORAGE=s3
-DENT_S3_EMBEDDED=1
-DENT_S3_ENDPOINT_URL=http://127.0.0.1:9000
+DENT_S3_ENDPOINT_URL=<https://s3… or http://127.0.0.1:9000 with embedded MinIO>
 DENT_S3_BUCKET=dent-snapshots
 DENT_S3_ACCESS_KEY_ID=<secret>
 DENT_S3_SECRET_ACCESS_KEY=<secret>
 DENT_S3_REGION=us-east-1
 DENT_S3_ADDRESSING_STYLE=path
-DENT_S3_DATA_DIR=/data/minio
+# Optional embedded MinIO (requires minio binary in image / DENT_MINIO_BIN):
+# DENT_S3_EMBEDDED=1
+# DENT_S3_DATA_DIR=/data/minio
 # Keep DENT_DB=/data/dent.db untouched for SQLite rollback
 # DENT_STAGING_ALLOW_RESET must stay unset/off
 ```
+
 
 ## Flip procedure
 

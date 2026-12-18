@@ -41,20 +41,11 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY deploy/requirements.txt deploy/requirements.txt
-# Volume-backed embedded MinIO (optional; DENT_S3_EMBEDDED=1). Fetch a pinned
-# GitHub release asset — bare dl.min.io returned 410; quay.io returned 401.
-ARG MINIO_RELEASE=RELEASE.2024-10-02T17-50-41Z
-RUN pip install -r deploy/requirements.txt \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates \
-    && curl -fsSL \
-         "https://github.com/minio/minio/releases/download/${MINIO_RELEASE}/minio.${MINIO_RELEASE}_linux-amd64" \
-         -o /usr/local/bin/minio \
-    && chmod +x /usr/local/bin/minio \
-    && minio --version \
-    && apt-get purge -y curl \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
+RUN pip install -r deploy/requirements.txt
+# Embedded MinIO binary is optional (DENT_S3_EMBEDDED=1 + DENT_MINIO_BIN).
+# Upstream dl.min.io / quay.io fetches failed in Wave 7 CI builds (410/401);
+# production cutover uses external S3/R2 credentials or a preinstalled binary.
+# boto3 remains for the S3 adapter + bucket bootstrap when MinIO is present.
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
 COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/
