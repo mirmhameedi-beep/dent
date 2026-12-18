@@ -41,7 +41,15 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY deploy/requirements.txt deploy/requirements.txt
-RUN pip install -r deploy/requirements.txt
+RUN pip install -r deploy/requirements.txt \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends curl ca-certificates \
+    && curl -fsSL https://dl.min.io/server/minio/release/linux-amd64/minio \
+         -o /usr/local/bin/minio \
+    && chmod +x /usr/local/bin/minio \
+    && apt-get purge -y curl \
+    && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
 COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/
@@ -57,7 +65,8 @@ RUN if [ "$FAST_CORE" = "1" ]; then \
       cd backend && python -c "from physics.carving import HAS_FAST_CORE; assert HAS_FAST_CORE, 'fast core did not load'; print('fast core: ok')"; \
     fi
 
-# Unprivileged runtime user; nothing in the app writes to disk.
+# Unprivileged runtime user. Embedded MinIO (optional) writes only under the
+# mounted volume (DENT_S3_DATA_DIR, default /data/minio).
 RUN useradd --system --no-create-home dent
 USER dent
 

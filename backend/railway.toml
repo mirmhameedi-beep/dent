@@ -1,6 +1,8 @@
-# Production `dent` service (rootDirectory=/backend).
-# Railway may exec the start command without a shell; wrap so $PORT expands.
-# Do not point this at the physical-rock preview Dockerfile.
+# Production `dent` service — SQLite MVP start command (pre-cutover / rollback).
+# Wave 7 Stage-2 cutover deploys deploy/Dockerfile via deploy/bundle.py onto the
+# same service (see docs/engineering/PROD_CUTOVER.md). Keep this file as the
+# documented rollback startCommand. Railway may exec without a shell; wrap so
+# $PORT expands. Do not confuse rock-preview Dockerfiles with this rollback path.
 [deploy]
 startCommand = "/bin/sh -c \"exec uvicorn main:app --host 0.0.0.0 --port $PORT\""
 restartPolicyType = "ON_FAILURE"

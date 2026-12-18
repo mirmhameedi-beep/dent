@@ -1,9 +1,12 @@
 # Cutover prep — snapshot workers (infra only)
 
-**Status:** Wave 4 prep landed; Wave 5 **prod cutover lock-in** (cron + env contracts).  
-**Not authorised:** production traffic flip, pointing live `dent` at physical rock, declaring cutover complete.  
-**Not equivalent:** rock-preview ≠ cutover.  
-**Lock-in flag:** `DENT_CUTOVER_AUTHORISED=false` (truthy values refused by `production_env` / workers).
+**Status:** Wave 4 prep landed; Wave 5 **prod cutover lock-in** (cron + env contracts);
+Wave 7 **production traffic flip** is documented in
+[`PROD_CUTOVER.md`](./PROD_CUTOVER.md) (deliberate URL/data-plane cutover).  
+**Not equivalent:** rock-preview ≠ production cutover.  
+**Lock-in / prep flag:** `DENT_CUTOVER_AUTHORISED=false` on rock-preview workers
+(truthy refused in prep). Production may set truthy only after S3 + DSN
+prechecks on the deliberate flip path.
 
 ## What this prep covers
 
@@ -88,8 +91,8 @@ railway cron list --service dent-snapshot-workers-prep --environment rock-previe
 | Cron | Service settings `cronSchedule=*/15 * * * *` (UTC) on `dent-snapshot-workers-prep` / rock-preview — set via `serviceInstanceUpdate`, not by flipping `dent` |
 | Start command | `deploy/workers/run_prep_pass.sh` persisted on the service |
 | Prep vars | `DENT_DEPLOYMENT_MODE=prep`, `DENT_WORKERS_DRY_RUN=1`, `DENT_CUTOVER_AUTHORISED=false` |
-| Production `dent` vars | `DENT_CUTOVER_AUTHORISED=false` only; **do not** set `DENT_DEPLOYMENT_MODE=production` while SQLite MVP (`DENT_DB`) is live |
-| CLI probe | `python -m persistence.snapshot_workers lockin-check` (contracts + optional DSN durability; always `"cutover_authorised": false`) |
+| Production `dent` vars (pre-flip) | `DENT_CUTOVER_AUTHORISED=false`; see `PROD_CUTOVER.md` for Wave 7 flip vars |
+| CLI probe | `python -m persistence.snapshot_workers lockin-check` / `cutover-check` (contracts + DSN durability; prep refuses truthy cutover) |
 
 ### Health / verification
 
@@ -102,25 +105,24 @@ railway cron list --service dent-snapshot-workers-prep --environment rock-previe
 
 Code: `backend/persistence/production_env.py` + `durability.py`.
 
-When traffic flip is later authorised, production **must** set:
+When traffic flip is authorised (Wave 7+), production **must** set the contract in
+[`PROD_CUTOVER.md`](./PROD_CUTOVER.md):
 
 | Variable | Required value |
 |---|---|
-| `DENT_CUTOVER_AUTHORISED` | `false` until founder GO; truthy values are refused by lock-in code |
+| `DENT_CUTOVER_AUTHORISED` | `false` until flip moment; truthy only on production after S3 + DSN prechecks (prep still refuses truthy) |
 | `DENT_DEPLOYMENT_MODE` | `production` |
 | `DENT_OBJECT_STORAGE` | `s3` (memory refused; `ALLOW_MEMORY` ignored; unset refused) |
-| `DENT_S3_ENDPOINT_URL` / `BUCKET` / keys | valid S3-compatible |
+| `DENT_S3_ENDPOINT_URL` / `BUCKET` / keys | valid S3-compatible (embedded MinIO or external) |
 | `DENT_STAGE21_DSN` | Postgres with `synchronous_commit=on`, `fsync=on`, `wal_level` ∈ {`replica`,`logical`} |
 | `DENT_STAGING_ALLOW_RESET` | unset / off |
 
-`assert_deployment_ready` / `assert_production_dsn_durability` / `assert_cutover_not_authorised` fail closed if not. This document does **not** flip traffic.
+`assert_deployment_ready` / `assert_production_dsn_durability` fail closed if not.
+Prep paths still call `assert_cutover_not_authorised`.
 
-## Still required before traffic flip
+## Still required alongside / after flip
 
-1. Founder GO for production cutover.
-2. Production S3 bucket + credentials wired on `dent` (not only rock-preview).
-3. Production DSN durability verified at boot on the live service (`lockin-check` + pool hook).
-4. Workers scheduled against production DSN/object store (or in-process equivalent) with monitoring — today cron targets rock-preview prep only.
-5. Concurrent same-stone p95 residual closed or explicitly accepted.
-6. DNS / public URL cutover procedure executed deliberately — not by merging this PR.
-7. Only then may `DENT_DEPLOYMENT_MODE=production` replace SQLite MVP on live `dent`.
+1. Production S3 + DSN wired on live `dent` (see `PROD_CUTOVER.md`).
+2. Deliberate URL/process cutover off SQLite MVP onto Stage-2 (`deploy/run.py`).
+3. Workers against production DSN/object store (Subagent B / follow-up) — rock-preview cron is not production cutover.
+4. Concurrent same-stone p95 residual remains **OPEN / PARKED** (~18.7 ms); do not claim met; do not soften durability.

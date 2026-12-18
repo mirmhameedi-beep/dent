@@ -2,13 +2,14 @@
 
 ## Live preview (verified)
 
-- Environment: `rock-preview` (empty; no DB/volume clone)
-- Service: `dent-rock-preview`
-- URL: https://dent-rock-preview-rock-preview.up.railway.app
-- Production left on `dent` / `dent-production-eecd0f14.up.railway.app`
-  with start command `/bin/sh -c "exec uvicorn main:app --host 0.0.0.0 --port $PORT"`
-  (shell wrap required — bare `$PORT` is passed literally and crashes uvicorn) and `dent-volume`.
-  Locked in `backend/railway.toml`.
+- Environment: `rock-preview` (isolated from production)
+- Service: `dent-rock` (full Stage-2 staging + proxy)
+- URL: https://dent-rock-rock-preview.up.railway.app
+- Mesh-only `dent-rock-preview` was removed in Wave 7 to free Railway free-plan
+  capacity for production Postgres; it is **not** production cutover.
+- Production URL: `dent` / `dent-production-eecd0f14.up.railway.app` —
+  SQLite MVP until Wave 7 deliberate cutover (`docs/engineering/PROD_CUTOVER.md`).
+  Rollback start command remains in `backend/railway.toml`.
 
 ## What this URL shows
 

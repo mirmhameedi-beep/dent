@@ -1,8 +1,13 @@
-"""Production / cutover-prep deployment contracts (fail-closed).
+"""Production / cutover deployment contracts (fail-closed).
 
-Wave 4 cutover prep: codify the env contracts production *would* use at
-traffic flip — durable PostgreSQL settings and S3 object storage — without
-flipping traffic now.
+Wave 4–5 cutover prep/lock-in codified the env contracts production uses at
+traffic flip — durable PostgreSQL settings and S3 object storage — while
+refusing a truthy ``DENT_CUTOVER_AUTHORISED``.
+
+Wave 7 authorises a deliberate production flip: ``DENT_CUTOVER_AUTHORISED``
+may be truthy **only** when ``DENT_DEPLOYMENT_MODE=production`` and the S3 +
+DSN durability contracts already hold. Prep / rock-preview modes still refuse
+a truthy flag so preview workers cannot declare production cutover.
 
 ``DENT_DEPLOYMENT_MODE``:
 
@@ -11,14 +16,12 @@ flipping traffic now.
 - ``prep`` / ``cutover-prep`` / ``workers-prep`` — non-production worker
   services (rock-preview). Object storage must be explicit; memory only with
   ``DENT_OBJECT_STORAGE_ALLOW_MEMORY=1``. DSN durability is verified when a
-  DSN is supplied.
-- ``production`` / ``prod`` — future cutover target. Object storage defaults
+  DSN is supplied. Truthy cutover flag is refused.
+- ``production`` / ``prod`` — live cutover target. Object storage defaults
   to requiring ``s3`` (unset is refused). Memory is never allowed. DSN must
   pass ``durability.assert_session_durability`` (synchronous_commit=on,
-  fsync=on, wal_level replica|logical).
-
-This module does not authorise production cutover and does not change the
-live ``dent`` Railway service.
+  fsync=on, wal_level replica|logical). Truthy ``DENT_CUTOVER_AUTHORISED``
+  is accepted only after those contracts pass.
 """
 from __future__ import annotations
 
@@ -50,39 +53,78 @@ PRODUCTION_MODES = frozenset({"production", "prod"})
 PREP_MODES = frozenset({"prep", "cutover-prep", "workers-prep"})
 DEVELOPMENT_MODES = frozenset({"", "development", "dev", "test"})
 
-# Truthy values that would claim traffic cutover is authorised. Lock-in and
-# prep must never accept these — founder GO + deliberate flip are separate.
+# Truthy values that claim traffic cutover is authorised (Wave 7 deliberate flip).
 _CUTOVER_TRUTHY = frozenset({"1", "true", "yes", "on", "authorised", "authorized"})
+_CUTOVER_FALSY = frozenset({"", "0", "false", "no", "off", "unset"})
 
 
 class ProductionEnvError(RuntimeError):
     """Deployment mode or production contract is unsafe / incomplete."""
 
 
-def assert_cutover_not_authorised(environ: Mapping[str, str]) -> None:
-    """Fail closed if ``DENT_CUTOVER_AUTHORISED`` claims traffic flip.
+def parse_cutover_authorised(environ: Mapping[str, str]) -> bool | None:
+    """Return True/False for recognised values, or None when unset.
 
-    Unset / ``false`` / ``0`` / empty are the only safe states. Setting this
-    to a truthy value does not flip traffic by itself, but lock-in and worker
-    prep refuse it so cutover cannot be silently declared via env alone.
+    Unrecognised values raise ``ProductionEnvError`` (fail closed).
     """
     raw = environ.get(ENV_CUTOVER_AUTHORISED)
     if raw is None:
-        return
+        return None
     value = raw.strip().lower()
-    if value == "" or value in {"0", "false", "no", "off", "unset"}:
-        return
+    if value in _CUTOVER_FALSY:
+        return False
     if value in _CUTOVER_TRUTHY:
-        raise ProductionEnvError(
-            f"{ENV_CUTOVER_AUTHORISED}={raw!r} is refused. "
-            "Production traffic flip requires founder GO and a deliberate "
-            "URL/DNS cutover procedure — never via this env flag alone. "
-            f"Keep {ENV_CUTOVER_AUTHORISED}=false (or unset) during lock-in."
-        )
+        return True
     raise ProductionEnvError(
         f"{ENV_CUTOVER_AUTHORISED}={raw!r} is not a recognised value. "
-        "Use unset or false during lock-in / prep."
+        "Use unset/false during lock-in / prep, or a truthy value "
+        f"({', '.join(sorted(_CUTOVER_TRUTHY))}) only for a deliberate "
+        "production traffic flip after S3 + DSN durability prechecks."
     )
+
+
+def assert_cutover_not_authorised(environ: Mapping[str, str]) -> None:
+    """Fail closed if ``DENT_CUTOVER_AUTHORISED`` claims traffic flip.
+
+    Used by prep / lock-in paths that must never run under an authorised
+    cutover flag (rock-preview workers, Wave 5 lock-in). Wave 7 production
+    flip uses ``assert_deployment_ready`` / ``assert_cutover_authorisation``
+    instead of this helper.
+    """
+    flag = parse_cutover_authorised(environ)
+    if flag is True:
+        raw = environ.get(ENV_CUTOVER_AUTHORISED)
+        raise ProductionEnvError(
+            f"{ENV_CUTOVER_AUTHORISED}={raw!r} is refused on this path. "
+            "Prep / lock-in / rock-preview workers must keep "
+            f"{ENV_CUTOVER_AUTHORISED}=false (or unset). A truthy value is "
+            "only valid on the production cutover path after deliberate "
+            "URL/traffic flip prechecks."
+        )
+
+
+def assert_cutover_authorisation(
+    environ: Mapping[str, str],
+    *,
+    deployment_mode: str,
+) -> bool:
+    """Validate cutover flag against deployment mode; return authorised bool.
+
+    - unset / false → False (safe default; lock-in / pre-flip).
+    - truthy → only when ``deployment_mode == \"production\"``; otherwise
+      fail closed so rock-preview cannot declare production cutover.
+    """
+    flag = parse_cutover_authorised(environ)
+    if flag is None or flag is False:
+        return False
+    if deployment_mode != "production":
+        raw = environ.get(ENV_CUTOVER_AUTHORISED)
+        raise ProductionEnvError(
+            f"{ENV_CUTOVER_AUTHORISED}={raw!r} is refused unless "
+            f"{ENV_DEPLOYMENT_MODE}=production (got mode={deployment_mode!r}). "
+            "rock-preview / prep cannot authorise production traffic cutover."
+        )
+    return True
 
 
 def resolve_deployment_mode(environ: Mapping[str, str]) -> str:
@@ -186,17 +228,20 @@ def assert_deployment_ready(
     """Validate deployment-mode contracts for prep or production.
 
     Development mode returns a no-op report. Prep verifies storage selection
-    and optional DSN durability. Production requires S3 + DSN durability.
-    Always refuses ``DENT_CUTOVER_AUTHORISED`` truthy values.
-    Does not authorise traffic cutover.
+    and optional DSN durability; refuses a truthy cutover flag.
+    Production requires S3 + DSN durability; a truthy
+    ``DENT_CUTOVER_AUTHORISED`` is accepted only after those contracts pass
+    (Wave 7 deliberate flip). Does not flip DNS/URL by itself.
     """
-    assert_cutover_not_authorised(environ)
     mode = resolve_deployment_mode(environ)
+    cutover_authorised = assert_cutover_authorisation(
+        environ, deployment_mode=mode
+    )
     report: dict[str, Any] = {
         "deployment_mode": mode,
         "object_storage": None,
         "durability": None,
-        "cutover_authorised": False,
+        "cutover_authorised": cutover_authorised,
         "cutover_env": (environ.get(ENV_CUTOVER_AUTHORISED) or "").strip()
         or "unset",
     }
@@ -217,7 +262,7 @@ def assert_deployment_ready(
         report["durability"] = assert_production_dsn_durability(dsn)
         return report
 
-    # prep
+    # prep — still refuse truthy via assert_cutover_authorisation above
     report["object_storage"] = resolve_object_storage_backend(
         environ, default_memory=False
     )
@@ -229,8 +274,10 @@ def assert_deployment_ready(
 def production_env_contract_doc() -> str:
     """Human-readable env contract for docs / CLI help."""
     return (
-        "Production cutover env contract (not authorised until founder GO):\n"
-        f"  {ENV_CUTOVER_AUTHORISED}=false  # lock-in; truthy values refused\n"
+        "Production cutover env contract (Wave 7 deliberate flip):\n"
+        f"  {ENV_CUTOVER_AUTHORISED}=false  # pre-flip / lock-in\n"
+        f"  {ENV_CUTOVER_AUTHORISED}=true   # only after S3 + DSN prechecks; "
+        "truthy refused in prep/rock-preview\n"
         f"  {ENV_DEPLOYMENT_MODE}=production\n"
         "  DENT_OBJECT_STORAGE=s3\n"
         "  DENT_S3_ENDPOINT_URL / DENT_S3_BUCKET / "
