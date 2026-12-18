@@ -23,12 +23,13 @@ through verify/publish to ``completed``. ``--dry-run`` lists claimable work
 without mutating storage. Prefer this designed loop over a parallel system.
 
 ``prep-pass`` runs reconcile → claim-capture-upload → recover-publication once
-(exit). Intended for non-production Railway cron (rock-preview prep). Not a
-traffic flip.
+(exit). Default: rock-preview prep. With ``--allow-production`` and
+``DENT_DEPLOYMENT_MODE=production`` it is the production cron path (live
+claim→capture→upload against prod DSN/S3). It does not flip public URL/DNS.
 
 ``lockin-check`` validates deployment-mode contracts (S3 required in
-production, DSN durability knobs, ``cutover_authorised=false``) and exits.
-It does not mutate stores, flip traffic, or set cutover authorised.
+production, DSN durability knobs, ``cutover_authorised=false`` on this CLI)
+and exits. It does not mutate stores, flip traffic, or set cutover authorised.
 
 ``recover`` calls ``recover_stone_state`` for one stone or every stone. It
 does not capture, upload, or move ``last_snapshot_*``. The ``StoneCache`` it
@@ -53,6 +54,7 @@ Run from ``backend``::
     python -m persistence.snapshot_workers reconcile-schedule --help
     python -m persistence.snapshot_workers claim-capture-upload --help
     python -m persistence.snapshot_workers prep-pass --help
+    python -m persistence.snapshot_workers prep-pass --allow-production --help
     python -m persistence.snapshot_workers lockin-check --help
     python -m persistence.snapshot_workers recover --help
     python -m persistence.snapshot_workers retain-cleanup --help
@@ -562,18 +564,21 @@ def run_lockin_check(args: argparse.Namespace, *, dsn: str | None) -> int:
 
 
 def run_prep_pass(args: argparse.Namespace, *, dsn: str, storage: object) -> int:
-    """One-shot prep cron: reconcile → claim-capture-upload → recover-publication.
+    """One-shot cron: reconcile → claim-capture-upload → recover-publication.
 
-    For rock-preview / workers-prep only. Never authorises production cutover.
+    Default: rock-preview / workers-prep. With ``--allow-production`` and
+    ``DENT_DEPLOYMENT_MODE=production`` this is the live production worker
+    path. Never flips public URL/DNS (``url_flip`` always false here).
     """
     env = os.environ
     assert_cutover_not_authorised(env)
     mode = resolve_deployment_mode(env)
-    if mode == "production" and not bool(getattr(args, "allow_production", False)):
+    allow_production = bool(getattr(args, "allow_production", False))
+    if mode == "production" and not allow_production:
         raise WorkerConfigError(
             "prep-pass refuses DENT_DEPLOYMENT_MODE=production unless "
-            "--allow-production is set. Traffic cutover is a separate founder "
-            "step; do not run prep-pass as a silent production flip."
+            "--allow-production is set. Traffic cutover / public URL flip is a "
+            "separate deliberate step; do not run prep-pass as a silent flip."
         )
     try:
         ready = assert_deployment_ready(env, dsn=dsn)
@@ -589,6 +594,14 @@ def run_prep_pass(args: argparse.Namespace, *, dsn: str, storage: object) -> int
         raise WorkerConfigError(f"--asset failed integrity checks: {exc}") from exc
 
     dry = bool(args.dry_run)
+    if mode == "production" and allow_production and dry:
+        # Staged listing against prod contracts is allowed, but must not be
+        # mistaken for the live pipeline.
+        print(
+            "WARNING: production prep-pass running with --dry-run "
+            "(not live claim→capture→upload)",
+            file=sys.stderr,
+        )
     if not dry:
         # 1) reconcile (creates/coalesces pending jobs)
         reconcile_ns = argparse.Namespace(
@@ -627,11 +640,15 @@ def run_prep_pass(args: argparse.Namespace, *, dsn: str, storage: object) -> int
         if code != EXIT_OK:
             return code
 
+    worker_role = "production" if (mode == "production" and allow_production) else "prep"
     _emit(
         {
-            "command": "prep-pass",
+            "command": "prod-pass" if worker_role == "production" else "prep-pass",
             "ok": True,
             "dry_run": dry,
+            "live": not dry,
+            "worker_role": worker_role,
+            "url_flip": False,
             "deployment": ready,
             "cutover_authorised": False,
         }
@@ -989,12 +1006,14 @@ def _parser() -> argparse.ArgumentParser:
 
     prep = sub.add_parser(
         "prep-pass",
-        help="One-shot prep: reconcile + claim-capture-upload + recover-publication.",
+        help="One-shot: reconcile + claim-capture-upload + recover-publication.",
         description=(
-            "Non-production Railway cron entrypoint. Runs reconcile-schedule, "
+            "Railway cron entrypoint. Runs reconcile-schedule, "
             "claim-capture-upload, and recover-publication once then exits. "
-            "rock-preview / DENT_DEPLOYMENT_MODE=prep only by default. "
-            "Does not flip production traffic."
+            "Default: rock-preview / DENT_DEPLOYMENT_MODE=prep. "
+            "Production live path: DENT_DEPLOYMENT_MODE=production plus "
+            "--allow-production (deploy/workers/run_prod_pass.sh). "
+            "Does not flip public URL/DNS."
         ),
     )
     prep.add_argument(

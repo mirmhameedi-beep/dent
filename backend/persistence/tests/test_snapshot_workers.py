@@ -644,3 +644,110 @@ def test_sweep_storage_error_is_operational(capsys, monkeypatch):
     assert code == EXIT_OPERATIONAL
     assert payload["ok"] is False
     assert payload["errors"] == ["head failed"]
+
+
+def test_prep_pass_refuses_production_without_allow(capsys, monkeypatch):
+    """Production mode requires an explicit --allow-production gate."""
+    monkeypatch.setenv("DENT_DEPLOYMENT_MODE", "production")
+    monkeypatch.setenv("DENT_OBJECT_STORAGE", "s3")
+    monkeypatch.setenv("DENT_CUTOVER_AUTHORISED", "false")
+    monkeypatch.setenv("DENT_STAGE21_DSN", "postgresql://invalid.example/dent")
+    monkeypatch.delenv("DENT_OBJECT_STORAGE_ALLOW_MEMORY", raising=False)
+    # Avoid constructing a real S3 client before the allow-production gate.
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.build_worker_object_storage",
+        lambda _env: object(),
+    )
+    code = main(
+        [
+            "prep-pass",
+            "--asset",
+            str(_BACKEND / "physics" / "assets" / "dent_stone_v1.bin"),
+        ],
+        environ={
+            "DENT_DEPLOYMENT_MODE": "production",
+            "DENT_OBJECT_STORAGE": "s3",
+            "DENT_CUTOVER_AUTHORISED": "false",
+            "DENT_STAGE21_DSN": "postgresql://invalid.example/dent",
+        },
+    )
+    err = capsys.readouterr().err
+    assert code == EXIT_CONFIG
+    assert "--allow-production" in err
+
+
+def test_prep_pass_production_live_emits_prod_pass_json(
+    tmp_path, capsys, monkeypatch
+):
+    """Wave 7 live path: --allow-production + no dry-run → prod-pass / live."""
+    asset = _BACKEND / "physics" / "assets" / "dent_stone_v1.bin"
+    monkeypatch.setenv("DENT_DEPLOYMENT_MODE", "production")
+    monkeypatch.setenv("DENT_OBJECT_STORAGE", "s3")
+    monkeypatch.setenv("DENT_CUTOVER_AUTHORISED", "false")
+    monkeypatch.setenv("DENT_STAGE21_DSN", "postgresql://invalid.example/dent")
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.build_worker_object_storage",
+        lambda _env: object(),
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.assert_deployment_ready",
+        lambda _env, dsn=None: {
+            "deployment_mode": "production",
+            "object_storage": "s3",
+            "durability": {
+                "synchronous_commit": "on",
+                "fsync": "on",
+                "wal_level": "replica",
+            },
+            "cutover_authorised": False,
+            "cutover_env": "false",
+        },
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.run_reconcile_schedule",
+        lambda *_a, **_k: EXIT_OK,
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.run_claim_capture_upload",
+        lambda *_a, **_k: EXIT_OK,
+    )
+    monkeypatch.setattr(
+        "persistence.snapshot_workers.run_recover_publication",
+        lambda *_a, **_k: EXIT_OK,
+    )
+    code = main(
+        [
+            "prep-pass",
+            "--allow-production",
+            "--asset",
+            str(asset),
+        ],
+        environ={
+            "DENT_DEPLOYMENT_MODE": "production",
+            "DENT_OBJECT_STORAGE": "s3",
+            "DENT_CUTOVER_AUTHORISED": "false",
+            "DENT_STAGE21_DSN": "postgresql://invalid.example/dent",
+        },
+    )
+    out = capsys.readouterr().out
+    assert code == EXIT_OK
+    payload = json.loads(out.strip().splitlines()[-1])
+    assert payload["command"] == "prod-pass"
+    assert payload["live"] is True
+    assert payload["dry_run"] is False
+    assert payload["worker_role"] == "production"
+    assert payload["url_flip"] is False
+    assert payload["cutover_authorised"] is False
+
+
+def test_prod_worker_scripts_and_toml_exist():
+    workers = _BACKEND.parent / "deploy" / "workers"
+    assert (workers / "run_prod_pass.sh").is_file()
+    assert (workers / "railway.prod.toml").is_file()
+    text = (workers / "run_prod_pass.sh").read_text(encoding="utf-8")
+    assert "--allow-production" in text
+    assert "DENT_WORKERS_AWAIT_DATA_PLANE" in text
+    assert "url_flip" in text
+    toml = (workers / "railway.prod.toml").read_text(encoding="utf-8")
+    assert "run_prod_pass.sh" in toml
+    assert "dent-snapshot-workers" in toml
