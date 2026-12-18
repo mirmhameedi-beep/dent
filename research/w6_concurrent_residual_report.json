@@ -1,0 +1,45 @@
+{
+  "wave": 6,
+  "target_ms": 15.0,
+  "method": "research/w6_load_profile.py (same N=200 / 8 workers as qualification concurrent section)",
+  "n": 200,
+  "workers": 8,
+  "pool": "warm min_size=max_size=8",
+  "under_load_finding": {
+    "root_cause": "Wave 5 optimistic pre-FOR UPDATE plan mutated the live cache tip while the coalesce lane stayed open. Late joiners after preplan invalidated the plan (preplan_n != len(works)), forcing reconstruct_to_seq under FOR UPDATE — critical_section spikes (observed ~472 ms) and e2e blow-ups. Preplan also inverted lock order (transition_lock before FOR UPDATE) vs snapshot install.",
+    "evidence": "research/w6_load_profile_baseline_w5.json (preplan miss_batch_grew + restore correlated with 479 ms p95); architecture lock-order rule in STAGE2_SNAPSHOT_ARCHITECTURE.md",
+    "not_primary": "COPY vs CTE: under the same post-rollback path COPY remained faster than Wave 4 CTE (median p95 ~19 vs ~23); COPY retained."
+  },
+  "changes": [
+    "Partial rollback: remove optimistic pre-FOR UPDATE multi-batch plan and discard/restore path",
+    "Retain COPY FROM STDIN for strike_idempotency + strike_events, then fenced tip UPDATE (same TX; synchronous_commit unchanged)",
+    "Plan only after FOR UPDATE under transition_lock (row lock → transition_lock)"
+  ],
+  "before_wave5_reliability_12_run": {
+    "min_p95_ms": 21.36,
+    "median_p95_ms": 45.0,
+    "max_p95_ms": 181.27,
+    "met_count": 0,
+    "source": "research/w5_concurrent_residual_report.json"
+  },
+  "after": {
+    "reliability_12_run": {
+      "met_count": 0,
+      "min_p95_ms": 16.819,
+      "median_p95_ms": 18.727,
+      "max_p95_ms": 30.204,
+      "note": "No reconstruct spikes; still not reliably <15 ms. sql_writes p95 typically ~5.5–8 ms of ~13–16 ms critical_section under shared-host load.",
+      "evidence": "research/w6_load_profile_w6_reliability.json"
+    },
+    "ab_cte_vs_copy_4_run": {
+      "copy_median_p95_ms": 19.192,
+      "cte_median_p95_ms": 23.513,
+      "keep": "COPY"
+    }
+  },
+  "concurrent_15ms_met": false,
+  "hard_assert_added": false,
+  "durability_unchanged": true,
+  "launch_slo_per_tool_gate_unchanged": true,
+  "production_cutover": "not authorised"
+}
