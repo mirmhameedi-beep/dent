@@ -530,7 +530,15 @@ def preview_meta(request: Request):
     # One upstream call: /staging/health already carries life_remaining and state_version.
     # (/staging/stone also recomputes the full physical fingerprint after each strike.)
     health = _staging_json("/staging/health")
-    strikes_enabled = bool(health and health.get("ok") and health.get("production") is False)
+    # Pre-cutover staging refuses production. Wave 7 authorised production
+    # enables strikes only when cutover_authorised is truthy on the durable path.
+    production = bool(health and health.get("production"))
+    cutover_ok = bool(health and health.get("cutover_authorised"))
+    strikes_enabled = bool(
+        health
+        and health.get("ok")
+        and ((not production) or cutover_ok)
+    )
     life_remaining = data.get("life_remaining")
     if health and "life_remaining" in health:
         life_remaining = health["life_remaining"]
