@@ -1,18 +1,22 @@
 """One synchronous commit for a sealed same-stone strike batch.
 
 A batch of one keeps the single-row write. A larger batch evaluates in queue
-order on the live cache tip (no density-grid fork), preferably before
-``FOR UPDATE`` so physics/encode sit outside the row-lock critical section,
-then bulk-copies one event and one idempotency row per strike
-(``COPY FROM STDIN``), updates the stone tip once, and commits once.
-Follower gather happens before ``FOR UPDATE``; the lane stays open through
-the lock wait so lock-wait peers still join, then seals before durable
-writes. A tip mismatch or idempotency hit discards the optimistic plan and
-replans under the lock. Compact idempotency payloads are prepared during
-planning. On rollback the cache is restored to the locked durable tip.
+order on the live cache tip (no density-grid fork) **after** ``FOR UPDATE``
+(lock order: row lock, then ``transition_lock``), bulk-copies one event and
+one idempotency row per strike (``COPY FROM STDIN``), updates the stone tip
+once, and commits once. Follower gather happens before ``FOR UPDATE``; the
+lane stays open through the lock wait so lock-wait peers still join, then
+seals before durable writes. Compact idempotency payloads are prepared
+during planning. On rollback the cache is restored to the locked durable tip.
 ``synchronous_commit`` is never changed. A version-fence miss rolls the whole
 transaction back, reconstructs, and retries the same strikes. Nothing in the
 batch is visible unless the commit succeeds.
+
+Wave 6: optimistic pre-``FOR UPDATE`` planning was rolled back. Under load it
+mutated the live tip while the lane was still open, so late joiners forced
+``reconstruct_to_seq`` under the row lock (critical-section spikes) and
+inverted lock order vs snapshot install (``transition_lock`` before
+``FOR UPDATE``). COPY + fenced tip UPDATE in one TX is retained.
 """
 from __future__ import annotations
 
@@ -153,20 +157,14 @@ def _attempt(
     # Gather while the lane is still open, before FOR UPDATE. Do not seal yet:
     # peers that reach the coalescer while this leader blocks on the row lock
     # must still join the same batch. Sleep yields stay outside the lock.
+    # Plan only after FOR UPDATE so lock order stays row lock → transition_lock
+    # and a mutated live tip cannot be invalidated by late joiners.
     overflow: list[StrikeWork] = []
-    preplan: list[_Plan] | None = None
-    preplan_tip: int | None = None
-    preplan_n = 0
     if collect:
         _cap(works, overflow)
         _pull_more(works, ops, overflow)
         _yield_for_followers(works, ops, overflow)
         _pull_more(works, ops, overflow)
-        # Optimistic multi-batch plan outside FOR UPDATE: physics/encode leave the
-        # row-lock critical section. Cache mutations roll back on tip mismatch.
-        if len(works) > 1:
-            preplan, preplan_tip = _preplan_unlocked(service, conn, works)
-            preplan_n = len(works)
 
     t_lock = time.perf_counter()
     try:
@@ -200,21 +198,9 @@ def _attempt(
             service.last_coalesced_uuids = [w.request.client_strike_uuid for w in works]
             _share_phase(works, "row_lock")
             if len(works) == 1:
-                if preplan is not None and preplan_tip is not None:
-                    _discard_preplan(service, conn, stone, preplan_tip)
                 _solo_rest(service, conn, cur, works[0], stone, existing, t_lock)
                 return
-            _multi_rest(
-                service,
-                conn,
-                cur,
-                works,
-                stone,
-                t_lock,
-                preplan=preplan,
-                preplan_tip=preplan_tip,
-                preplan_n=preplan_n,
-            )
+            _multi_rest(service, conn, cur, works, stone, t_lock)
     except VersionFenceError:
         raise
     except Exception:
@@ -418,17 +404,22 @@ def _solo_rest(
         raise RuntimeError("injected_lost_commit_ack")
 
 
-def _preplan_unlocked(
-    service: Any, conn: Any, works: list[StrikeWork]
-) -> tuple[list[_Plan], int]:
-    """Evaluate/encode a multi batch before FOR UPDATE on a non-locking tip read."""
+def _multi_rest(
+    service: Any,
+    conn: Any,
+    cur: Any,
+    works: list[StrikeWork],
+    stone: dict[str, Any],
+    t_lock: float,
+) -> None:
+    t_idemp = time.perf_counter()
+    db_rows = _fetch_many(cur, works)
+    _stamp(service, works, "idempotency_lookup", t_idemp)
     stone_id = works[0].request.stone_id
-    with conn.cursor() as cur:
-        cur.execute(_STONE_LOCK.replace(" FOR UPDATE", ""), (stone_id,))
-        stone = cur.fetchone()
-    if stone is None:
-        raise RuntimeError(f"unknown stone_id={stone_id}")
+    # Plan on the live cache tip under the transition lock after FOR UPDATE.
+    # Lock order stays row lock → transition_lock (matches snapshot install).
     tip_before = int(stone["seq"])
+    plans: list[_Plan] = []
     with service.cache.transition_lock(stone_id):
         mem = service.cache.get(stone_id)
         if (
@@ -437,64 +428,8 @@ def _preplan_unlocked(
             or service.cache.is_quarantined(stone_id)
         ):
             mem = service._ensure_memory_matches(conn, stone_id, stone)
-        plans = _plan_batch(service, works, stone, mem, {})
-    return plans, tip_before
-
-
-def _discard_preplan(
-    service: Any, conn: Any, stone: dict[str, Any], preplan_tip: int
-) -> None:
-    stone_id = stone["stone_id"]
-    with service.cache.transition_lock(stone_id):
-        cached = service.cache.get(stone_id)
-        if cached is not None and cached.state_version != preplan_tip:
-            _restore_memory_to_stone(service, conn, stone)
-
-
-def _multi_rest(
-    service: Any,
-    conn: Any,
-    cur: Any,
-    works: list[StrikeWork],
-    stone: dict[str, Any],
-    t_lock: float,
-    *,
-    preplan: list[_Plan] | None = None,
-    preplan_tip: int | None = None,
-    preplan_n: int = 0,
-) -> None:
-    t_idemp = time.perf_counter()
-    db_rows = _fetch_many(cur, works)
-    _stamp(service, works, "idempotency_lookup", t_idemp)
-    stone_id = works[0].request.stone_id
-    # Prefer the unlocked pre-plan when the durable tip still matches and no
-    # idempotency rows collide. Otherwise restore and plan under the lock.
-    tip_before = int(stone["seq"])
-    plans: list[_Plan] = []
-    with service.cache.transition_lock(stone_id):
         try:
-            use_pre = (
-                preplan is not None
-                and preplan_tip is not None
-                and preplan_tip == tip_before
-                and preplan_n == len(works)
-                and not db_rows
-            )
-            if use_pre:
-                plans = list(preplan)
-            else:
-                if preplan is not None and preplan_tip is not None:
-                    cached = service.cache.get(stone_id)
-                    if cached is not None and cached.state_version != tip_before:
-                        _restore_memory_to_stone(service, conn, stone)
-                mem = service.cache.get(stone_id)
-                if (
-                    mem is None
-                    or mem.state_version != tip_before
-                    or service.cache.is_quarantined(stone_id)
-                ):
-                    mem = service._ensure_memory_matches(conn, stone_id, stone)
-                plans = _plan_batch(service, works, stone, mem, db_rows)
+            plans = _plan_batch(service, works, stone, mem, db_rows)
             _resolve_dups(service, plans)
             accepts = [p for p in plans if p.action == "accept"]
             writes = [p for p in plans if p.action in {"accept", "reject"}]
@@ -758,8 +693,10 @@ def _reject_plan(
     )
 
 
-# Binary COPY is materially faster than INSERT…SELECT unnest(%s::type[]) for
-# the multi-strike hot path (same TX, same fenced tip UPDATE, same commit).
+# COPY is faster than INSERT…SELECT unnest(%s::type[]) for the multi-strike
+# hot path (same TX, same fenced tip UPDATE, same commit). Text FORMAT keeps
+# write_row typing simple; binary FORMAT was tried in Wave 6 and rejected
+# (ProtocolViolation on int columns via write_row).
 _IDEMP_COPY = """
 COPY strike_idempotency (
   stone_id, principal_id, client_strike_uuid, request_hash,
