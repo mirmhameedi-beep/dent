@@ -2,7 +2,10 @@
 
 **Status:** Wave 4 prep landed; Wave 5 **prod cutover lock-in** (cron + env contracts);
 Wave 7 **production traffic flip** is documented in
-[`PROD_CUTOVER.md`](./PROD_CUTOVER.md) (deliberate URL/data-plane cutover).  
+[`PROD_CUTOVER.md`](./PROD_CUTOVER.md) (deliberate URL/data-plane cutover).
+Production workers live path is documented in
+[`CUTOVER_PROD_WORKERS.md`](./CUTOVER_PROD_WORKERS.md) (`dent-snapshot-workers` / production).
+This file remains the **rock-preview prep** contract.  
 **Not equivalent:** rock-preview ≠ production cutover.  
 **Lock-in / prep flag:** `DENT_CUTOVER_AUTHORISED=false` on rock-preview workers
 (truthy refused in prep). Production may set truthy only after S3 + DSN
@@ -122,7 +125,7 @@ Prep paths still call `assert_cutover_not_authorised`.
 
 ## Still required alongside / after flip
 
-1. Production S3 + DSN wired on live `dent` (see `PROD_CUTOVER.md`).
-2. Deliberate URL/process cutover off SQLite MVP onto Stage-2 (`deploy/run.py`).
-3. Workers against production DSN/object store (Subagent B / follow-up) — rock-preview cron is not production cutover.
+1. Production S3 + DSN wired on live `dent` (see `PROD_CUTOVER.md`) — DSN done; live external S3/R2 still residual if embedded MinIO unavailable.
+2. Deliberate URL/process cutover off SQLite MVP onto Stage-2 (`deploy/run.py`) — Wave 7 data-plane owner.
+3. Workers against production DSN/object store — see [`CUTOVER_PROD_WORKERS.md`](./CUTOVER_PROD_WORKERS.md); rock-preview cron is not production cutover.
 4. Concurrent same-stone p95 residual remains **OPEN / PARKED** (~18.7 ms); do not claim met; do not soften durability.

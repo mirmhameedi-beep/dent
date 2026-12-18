@@ -1,0 +1,19 @@
+# Railway config for dent-snapshot-workers (production environment).
+# Dedicated cron service linked to production DSN + S3 — NOT rock-preview prep.
+# Does NOT flip the public URL of service `dent` (Subagent A owns traffic cutover).
+#
+# Deploy (from repo root, after railway link -p Dent -e production):
+#   python deploy/workers/bundle.py /tmp/dent-workers-prod-bundle --prod
+#   railway up /tmp/dent-workers-prod-bundle --path-as-root \
+#     --service dent-snapshot-workers --environment production --ci
+#
+# Cron: every 15 minutes UTC. Process must exit.
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "deploy/workers/Dockerfile"
+
+[deploy]
+startCommand = "deploy/workers/run_prod_pass.sh"
+cronSchedule = "*/15 * * * *"
+restartPolicyType = "NEVER"
+numReplicas = 1

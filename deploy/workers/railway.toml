@@ -1,4 +1,5 @@
 # Railway config for dent-snapshot-workers-prep (rock-preview ONLY).
+# Production workers use railway.prod.toml → service dent-snapshot-workers.
 # Do NOT apply this file to production `dent`. Does not flip traffic.
 #
 # Wave 5 lock-in: cronSchedule + startCommand are also persisted on the

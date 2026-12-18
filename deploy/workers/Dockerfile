@@ -1,8 +1,12 @@
-# Snapshot worker image for cutover PREP only (rock-preview).
-# NOT the production `dent` service. Does not flip traffic.
+# Snapshot worker image for Railway cron (rock-preview prep OR production workers).
+# NOT the public `dent` web service. Does not flip DNS/public URL.
 #
 # Build from repo root:
-#   docker build -f deploy/workers/Dockerfile -t dent-snapshot-workers-prep .
+#   docker build -f deploy/workers/Dockerfile -t dent-snapshot-workers .
+#
+# Start command selects the path:
+#   deploy/workers/run_prep_pass.sh  → rock-preview prep (default CMD)
+#   deploy/workers/run_prod_pass.sh  → production live claim→capture→upload
 #
 # public.ecr.aws mirror — do not depend on docker.io rate limits.
 FROM public.ecr.aws/docker/library/python:3.12-slim
@@ -21,10 +25,13 @@ RUN pip install -r deploy/workers/requirements.txt
 COPY backend/physics backend/physics
 COPY backend/persistence backend/persistence
 COPY deploy/workers/run_prep_pass.sh deploy/workers/run_prep_pass.sh
+COPY deploy/workers/run_prod_pass.sh deploy/workers/run_prod_pass.sh
 
-RUN chmod +x deploy/workers/run_prep_pass.sh \
+# Strip CR so Windows checkouts cannot break Linux shebang exec.
+RUN sed -i 's/\r$//' deploy/workers/run_prep_pass.sh deploy/workers/run_prod_pass.sh \
+    && chmod +x deploy/workers/run_prep_pass.sh deploy/workers/run_prod_pass.sh \
     && useradd --system --no-create-home dent
 USER dent
 
-# Cron services must exit. Default: one prep-pass then terminate.
+# Cron services must exit. Default CMD is prep; production overrides startCommand.
 CMD ["deploy/workers/run_prep_pass.sh"]

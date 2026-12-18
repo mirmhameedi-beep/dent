@@ -1,0 +1,2 @@
+# Keep worker cron entrypoints executable as LF on Linux (Railway).
+deploy/workers/*.sh text eol=lf
