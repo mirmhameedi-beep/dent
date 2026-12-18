@@ -47,13 +47,54 @@ def test_production_refuses_memory_even_with_allow():
         )
 
 
-def test_production_accepts_s3_selection_shape():
-    # Does not construct the adapter (missing keys would fail later).
+def _external_s3_env(**extra: str) -> dict[str, str]:
+    env = {
+        "DENT_DEPLOYMENT_MODE": "production",
+        "DENT_OBJECT_STORAGE": "s3",
+        "DENT_S3_EMBEDDED": "0",
+        "DENT_S3_ENDPOINT_URL": "https://t3.storageapi.dev",
+        "DENT_S3_BUCKET": "dent-snapshots-example",
+        "DENT_S3_ACCESS_KEY_ID": "AKIATESTEXAMPLEKEY01",
+        "DENT_S3_SECRET_ACCESS_KEY": "super-secret-value-not-logged",
+        "DENT_S3_REGION": "iad",
+        "DENT_S3_ADDRESSING_STYLE": "virtual",
+    }
+    env.update(extra)
+    return env
+
+
+def test_production_accepts_external_s3_settings():
+    # Does not construct the boto3 client; validates settings shape only.
+    backend = assert_production_object_storage_contract(_external_s3_env())
+    assert backend == "s3"
+
+
+def test_production_refuses_incomplete_s3_settings():
+    with pytest.raises(ObjectStorageConfigError, match="missing or blank"):
+        assert_production_object_storage_contract(
+            {
+                "DENT_DEPLOYMENT_MODE": "production",
+                "DENT_OBJECT_STORAGE": "s3",
+            }
+        )
+
+
+def test_production_refuses_loopback_when_not_embedded():
+    with pytest.raises(ObjectStorageConfigError, match="loopback"):
+        assert_production_object_storage_contract(
+            _external_s3_env(DENT_S3_ENDPOINT_URL="http://127.0.0.1:9000")
+        )
+
+
+def test_production_allows_loopback_only_with_embedded_minio():
     backend = assert_production_object_storage_contract(
-        {
-            "DENT_DEPLOYMENT_MODE": "production",
-            "DENT_OBJECT_STORAGE": "s3",
-        }
+        _external_s3_env(
+            DENT_S3_EMBEDDED="1",
+            DENT_S3_ENDPOINT_URL="http://127.0.0.1:9000",
+            DENT_S3_ADDRESSING_STYLE="path",
+            DENT_S3_REGION="us-east-1",
+            DENT_S3_BUCKET="dent-snapshots",
+        )
     )
     assert backend == "s3"
 
@@ -110,8 +151,17 @@ def test_assert_deployment_ready_production_requires_dsn():
     with pytest.raises(ProductionEnvError, match="DSN"):
         assert_deployment_ready(
             {
-                "DENT_DEPLOYMENT_MODE": "production",
-                "DENT_OBJECT_STORAGE": "s3",
+                **{
+                    "DENT_DEPLOYMENT_MODE": "production",
+                    "DENT_OBJECT_STORAGE": "s3",
+                    "DENT_S3_EMBEDDED": "0",
+                    "DENT_S3_ENDPOINT_URL": "https://t3.storageapi.dev",
+                    "DENT_S3_BUCKET": "dent-snapshots-example",
+                    "DENT_S3_ACCESS_KEY_ID": "AKIATESTEXAMPLEKEY01",
+                    "DENT_S3_SECRET_ACCESS_KEY": "super-secret-value-not-logged",
+                    "DENT_S3_REGION": "iad",
+                    "DENT_S3_ADDRESSING_STYLE": "virtual",
+                },
                 "DENT_CUTOVER_AUTHORISED": "false",
             }
         )
@@ -121,6 +171,7 @@ def test_contract_doc_mentions_durability_knobs():
     doc = production_env_contract_doc()
     assert "synchronous_commit" in doc
     assert "DENT_OBJECT_STORAGE=s3" in doc
+    assert "DENT_S3_EMBEDDED=0" in doc
     assert "cutover" in doc.lower()
     assert "DENT_CUTOVER_AUTHORISED=false" in doc
     assert "DENT_CUTOVER_AUTHORISED=true" in doc

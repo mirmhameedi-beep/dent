@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import urlparse
 
 import psycopg
 
@@ -41,6 +42,7 @@ from .durability import (
 from .object_storage import ObjectStorage
 from .object_storage_config import (
     ObjectStorageConfigError,
+    S3ObjectStorageSettings,
     build_object_storage,
     build_worker_object_storage,
     resolve_object_storage_backend,
@@ -143,10 +145,30 @@ def resolve_deployment_mode(environ: Mapping[str, str]) -> str:
     )
 
 
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0"})
+_EMBEDDED_TRUTHY = frozenset({"1", "true", "yes", "on"})
+
+
+def _embedded_minio_enabled(environ: Mapping[str, str]) -> bool:
+    raw = (environ.get("DENT_S3_EMBEDDED") or "").strip().lower()
+    return raw in _EMBEDDED_TRUTHY
+
+
+def _endpoint_host_is_loopback(endpoint_url: str) -> bool:
+    host = (urlparse(endpoint_url).hostname or "").strip().lower()
+    return host in _LOOPBACK_HOSTS
+
+
 def assert_production_object_storage_contract(
     environ: Mapping[str, str],
 ) -> str:
-    """Fail closed: production must use S3; memory is never allowed."""
+    """Fail closed: production must use S3; memory is never allowed.
+
+    External production (``DENT_S3_EMBEDDED`` unset/false) must point at a
+    reachable non-loopback S3/R2/compatible endpoint with full credentials.
+    Loopback ``127.0.0.1`` / ``localhost`` is only accepted when embedded
+    MinIO is explicitly enabled.
+    """
     mode = resolve_deployment_mode(environ)
     if mode != "production":
         raise ProductionEnvError(
@@ -172,6 +194,18 @@ def assert_production_object_storage_contract(
         raise ObjectStorageConfigError(
             "production deployment refuses DENT_OBJECT_STORAGE_ALLOW_MEMORY=1. "
             "Memory storage is process-local and not durable."
+        )
+    # Validate required S3 settings exist (fail closed before traffic assumes
+    # a durable object store). Does not construct the boto3 client here.
+    settings = S3ObjectStorageSettings.from_env(environ)
+    embedded = _embedded_minio_enabled(environ)
+    if not embedded and _endpoint_host_is_loopback(settings.endpoint_url):
+        raise ObjectStorageConfigError(
+            "production deployment with DENT_S3_EMBEDDED unset/false refuses "
+            "a loopback DENT_S3_ENDPOINT_URL (127.0.0.1/localhost). "
+            "Set a real external S3/R2 (or Railway bucket) endpoint, or "
+            "set DENT_S3_EMBEDDED=1 only when the volume-backed MinIO binary "
+            "is present in the image."
         )
     return backend
 
@@ -280,6 +314,8 @@ def production_env_contract_doc() -> str:
         "truthy refused in prep/rock-preview\n"
         f"  {ENV_DEPLOYMENT_MODE}=production\n"
         "  DENT_OBJECT_STORAGE=s3\n"
+        "  DENT_S3_EMBEDDED=0  # external S3/R2/Railway bucket; "
+        "loopback endpoint refused unless embedded MinIO=1\n"
         "  DENT_S3_ENDPOINT_URL / DENT_S3_BUCKET / "
         "DENT_S3_ACCESS_KEY_ID / DENT_S3_SECRET_ACCESS_KEY\n"
         "  DENT_STAGE21_DSN=<postgres url with "
