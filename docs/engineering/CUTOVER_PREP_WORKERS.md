@@ -1,11 +1,11 @@
 # Cutover prep — snapshot workers (infra only)
 
-**Status:** Wave 4 prep landed; Wave 5 **prod cutover lock-in** (cron + env contracts);
-Wave 7 **production traffic flip** is documented in
-[`PROD_CUTOVER.md`](./PROD_CUTOVER.md) (deliberate URL/data-plane cutover).
-Production workers live path is documented in
-[`CUTOVER_PROD_WORKERS.md`](./CUTOVER_PROD_WORKERS.md) (`dent-snapshot-workers` / production).
-This file remains the **rock-preview prep** contract.  
+**Status:** Wave 4–5 prep/lock-in docs retained as historical contract.  
+Wave 8 **removed** rock-preview Railway service `dent-snapshot-workers-prep` to free a
+free-plan slot for production `dent-snapshot-workers` (see
+[`CUTOVER_PROD_WORKERS.md`](./CUTOVER_PROD_WORKERS.md)). This file is **reference only** —
+do not treat prep cron as production live proof.  
+Wave 7 **production traffic flip** is documented in [`PROD_CUTOVER.md`](./PROD_CUTOVER.md).  
 **Not equivalent:** rock-preview ≠ production cutover.  
 **Lock-in / prep flag:** `DENT_CUTOVER_AUTHORISED=false` on rock-preview workers
 (truthy refused in prep). Production may set truthy only after S3 + DSN
