@@ -87,3 +87,7 @@ railway cron list --service dent-snapshot-workers --environment production
 - [x] Jobs progress (`pending` → … → `completed`) with published object key.
 - [x] Durability probe still fails closed (no softening) — reported in prod-pass JSON.
 - [x] Public `dent` URL flip untouched by this service.
+
+## CI note (Wave 8)
+
+Docs-only PR. `launch-slo` remains a hard gate (no soften/skip). Concurrent p95 stays PARKED/OPEN and is not chased here.
