@@ -27,7 +27,9 @@ COPY backend/persistence backend/persistence
 COPY deploy/workers/run_prep_pass.sh deploy/workers/run_prep_pass.sh
 COPY deploy/workers/run_prod_pass.sh deploy/workers/run_prod_pass.sh
 
-RUN chmod +x deploy/workers/run_prep_pass.sh deploy/workers/run_prod_pass.sh \
+# Strip CR so Windows checkouts cannot break Linux shebang exec.
+RUN sed -i 's/\r$//' deploy/workers/run_prep_pass.sh deploy/workers/run_prod_pass.sh \
+    && chmod +x deploy/workers/run_prep_pass.sh deploy/workers/run_prod_pass.sh \
     && useradd --system --no-create-home dent
 USER dent
 
