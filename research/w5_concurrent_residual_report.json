@@ -1,0 +1,41 @@
+{
+  "wave": 5,
+  "target_ms": 15.0,
+  "method": "test_launch_slo_qualification.py concurrent section / research/w5_concurrent_profile.py",
+  "n": 200,
+  "workers": 8,
+  "pool": "warm min_size=max_size=8",
+  "before_tip_authority": {
+    "p95_ms": 15.434,
+    "commit": "0842ab9",
+    "note": "Wave 2 in-place planning; documented tip before Wave 5"
+  },
+  "profile_bottleneck": {
+    "primary_when_quiet": "sql_writes inside multi-batch critical section (tip p95 ~7.5 ms of ~14.8 ms critical / ~15.4 ms e2e); physics per-strike ~0.2 ms with Cython",
+    "under_shared_host_load": "host CPU contention stretches physics and WAL; e2e p95 often 20–50+ ms; critical_section tracks load",
+    "evidence": "research/launch_slo_qualification_report.json (tip) + research/w5_best_concurrent.json (best quiet after)"
+  },
+  "changes": [
+    "Multi-accept durable path: COPY FROM STDIN for strike_idempotency + strike_events, then fenced tip UPDATE (same TX; synchronous_commit unchanged)",
+    "Optimistic multi-batch plan before FOR UPDATE; tip mismatch or idempotency hit restores cache and replans under lock",
+    "Pre-lock follower gather; lane stays open through lock wait; no Sleep under the row lock"
+  ],
+  "after": {
+    "best_quiet_p95_ms": 9.997,
+    "best_quiet_met": true,
+    "best_quiet_note": "Single quiet sample with Cython; sql_writes p95 ~2.9 ms; critical_section p95 ~5.1 ms",
+    "reliability_12_run": {
+      "met_count": 0,
+      "min_p95_ms": 21.36,
+      "median_p95_ms": 45.0,
+      "max_p95_ms": 181.27,
+      "note": "Shared Windows host under Cursor/preview load; not reliably <15 ms"
+    },
+    "under_load_class_ms": "typically ~18–45+ e2e p95 when host load is elevated (matches Wave 4 under-load class)"
+  },
+  "concurrent_15ms_met": false,
+  "hard_assert_added": false,
+  "durability_unchanged": true,
+  "launch_slo_per_tool_gate_unchanged": true,
+  "production_cutover": "not authorised"
+}
