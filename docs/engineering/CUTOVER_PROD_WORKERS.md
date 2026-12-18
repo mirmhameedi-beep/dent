@@ -9,10 +9,13 @@
 
 | Blocker | Evidence | Unblock |
 |---|---|---|
-| Railway free-plan resource limit | `railway add --service dent-snapshot-workers` → `Free plan resource provision limit exceeded` (production and rock-preview) | Parent upgrades Railway plan or frees a service slot, then re-run add + deploy |
-| Prod data plane (Subagent A) | Production `dent` still has `DENT_DB` (SQLite MVP) only — no `DENT_STAGE21_DSN` / `DENT_S3_*` yet | A wires Postgres durability + S3; then clear `DENT_WORKERS_AWAIT_DATA_PLANE` and set live DSN/S3 on workers |
+| Railway free-plan resource limit | `railway add --service dent-snapshot-workers` → `Free plan resource provision limit exceeded` (re-tried after A added `Postgres-anLs`) | Parent upgrades Railway plan or frees a service slot, then re-run add + deploy |
+| Prod `dent` deploy health (Subagent A) | After A wired `DENT_STAGE21_DSN` + `DENT_OBJECT_STORAGE=s3` (+ embedded MinIO vars), production `dent` latest deploy status **FAILED** / stopped | A restores healthy production `dent` deploy; then B can attach workers to the same DSN/S3 |
+| Dedicated prod worker service | Not created (blocked by free-plan limit above) | Same as row 1 |
 
-Until both clear: stage with `DENT_WORKERS_AWAIT_DATA_PLANE=1` (exit 2, no mutations). Do **not** claim live prod pipeline green.
+**Data-plane vars on `dent` (Wave 7 progress by A):** `DENT_DEPLOYMENT_MODE=production`, `DENT_STAGE21_DSN`, `DENT_OBJECT_STORAGE=s3`, `DENT_S3_*` present; `DENT_CUTOVER_AUTHORISED` still `false` on last check. Workers still cannot go live without a cron service slot + healthy target.
+
+Until the free-plan + healthy-dent blockers clear: stage with `DENT_WORKERS_AWAIT_DATA_PLANE=1` (exit 2, no mutations). Do **not** claim live prod pipeline green.
 
 ## Service
 
