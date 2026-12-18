@@ -209,7 +209,7 @@ jobs:
     # Hard public-launch gate: e2e committed-strike p95 < 15 ms for chisel k=1,
     # hammer k=100, and drill k=1000 (required; met after remediation).
     # Concurrent 8-worker same-stone load is documented in test output only — not
-    # hard-asserted (~15–16 ms class after in-place planning; was 23.8 ms; unmet).
+    # hard-asserted (tip 15.434 ms after in-place planning; Wave 4 residual unmet).
     # No continue-on-error. No
     # chisel-only waiver. Does not authorise production cutover.
     # PR uses reduced N (same 15 ms threshold; higher variance). Schedule / dispatch
