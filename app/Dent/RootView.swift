@@ -8,16 +8,18 @@ struct RootView: View {
             StoneView()
                 .environmentObject(store)
                 .tabItem {
-                    Label("Stone", systemImage: "circle.fill")
+                    Label("Stone", systemImage: "cube.fill")
                 }
             WallView()
-                .environmentObject(store)
                 .tabItem {
                     Label("Wall", systemImage: "text.bubble")
                 }
         }
         .tint(.white)
-        .task { await store.refresh() }
+        .task {
+            await store.refresh()
+            await RockClientBridge.syncDensity(store)
+        }
     }
 }
 

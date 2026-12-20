@@ -1,5 +1,7 @@
 import SwiftUI
-import SceneKit
+import Metal
+import MetalKit
+import UIKit
 
 struct Stone3DView: UIViewRepresentable {
     @EnvironmentObject private var store: DentStore
@@ -8,67 +10,42 @@ struct Stone3DView: UIViewRepresentable {
         Coordinator(store: store)
     }
 
-    func makeUIView(context: Context) -> SCNView {
-        let scene = SCNScene()
-
-        let sphere = SCNSphere(radius: 1)
-        sphere.segmentCount = 128
-        let material = SCNMaterial()
-        material.lightingModel = .physicallyBased
-        material.diffuse.contents = UIColor(red: 0.30, green: 0.30, blue: 0.31, alpha: 1)
-        material.roughness.contents = 0.92
-        material.metalness.contents = 0.05
-        sphere.materials = [material]
-
-        let stoneNode = SCNNode(geometry: sphere)
-        stoneNode.name = "stone"
-
-        let camera = SCNNode()
-        camera.camera = SCNCamera()
-        camera.camera?.fieldOfView = 46
-        camera.position = SCNVector3(0, 0, 3.4)
-        scene.rootNode.addChildNode(camera)
-
-        let keyLight = SCNNode()
-        keyLight.light = SCNLight()
-        keyLight.light?.type = .directional
-        keyLight.light?.intensity = 950
-        keyLight.eulerAngles = SCNVector3(-0.55, 0.5, 0)
-        scene.rootNode.addChildNode(keyLight)
-
-        let fillLight = SCNNode()
-        fillLight.light = SCNLight()
-        fillLight.light?.type = .ambient
-        fillLight.light?.intensity = 320
-        fillLight.light?.color = UIColor(white: 0.55, alpha: 1)
-        scene.rootNode.addChildNode(fillLight)
-
-        let view = SCNView()
-        view.scene = scene
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView()
         view.backgroundColor = .black
-        view.antialiasingMode = .multisampling4X
-        view.allowsCameraControl = false
+        view.clearColor = MTLClearColor(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
+        view.framebufferOnly = true
+        view.colorPixelFormat = .bgra8Unorm
+        view.isPaused = false
+        view.enableSetNeedsDisplay = false
+        view.preferredFramesPerSecond = 30
         view.isUserInteractionEnabled = true
+        view.isAccessibilityElement = true
+        view.accessibilityLabel = "Physical rock"
+        view.accessibilityHint = "Drag to rotate. Tap the visible rock surface to strike."
+        view.accessibilityTraits = .allowsDirectInteraction
 
-        context.coordinator.attach(stone: stoneNode, view: view)
+        context.coordinator.attach(view: view)
         view.addGestureRecognizer(
             UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onPan(_:)))
         )
         view.addGestureRecognizer(
             UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onTap(_:)))
         )
+        context.coordinator.syncFromStore()
         return view
     }
 
-    func updateUIView(_ uiView: SCNView, context: Context) {
-        context.coordinator.syncDents(store.dents)
+    func updateUIView(_ uiView: MTKView, context: Context) {
+        context.coordinator.store = store
+        context.coordinator.syncFromStore()
     }
 
     @MainActor
     final class Coordinator: NSObject {
-        private let store: DentStore
-        private weak var stoneNode: SCNNode?
-        private weak var scnView: SCNView?
+        var store: DentStore
+        private weak var mtkView: MTKView?
+        private var renderer: RockVolumeRenderer?
         private var velYaw: CGFloat = 0
         private var velPitch: CGFloat = 0
         private var displayLink: CADisplayLink?
@@ -77,53 +54,39 @@ struct Stone3DView: UIViewRepresentable {
             self.store = store
         }
 
-        func attach(stone: SCNNode, view: SCNView) {
-            stoneNode = stone
-            scnView = view
+        func attach(view: MTKView) {
+            mtkView = view
+            let meta = RockClientBridge.displayMeta(store)
+            guard let renderer = RockVolumeRenderer(meta: meta) else { return }
+            self.renderer = renderer
+            view.device = renderer.device
+            view.delegate = renderer
         }
 
-        func syncDents(_ dents: [Dent]) {
-            guard let stoneNode else { return }
-            stoneNode.enumerateChildNodes { node, _ in
-                if node.name == "dent" {
-                    node.removeFromParentNode()
-                }
-            }
-            let geometryRadius = (stoneNode.geometry as? SCNSphere)?.radius ?? 1
-            let embeddedSurface = Double(geometryRadius) * 0.982
-            for dent in dents.prefix(DentStore.maxVisibleDents) {
-                let crater = SCNSphere(radius: 0.034)
-                let material = SCNMaterial()
-                material.lightingModel = .constant
-                material.diffuse.contents = UIColor(white: 0.03, alpha: 1)
-                crater.materials = [material]
-
-                let node = SCNNode(geometry: crater)
-                node.name = "dent"
-                let surface = Globe.spherePoint(u: Double(dent.position.x), v: Double(dent.position.y))
-                node.position = SCNVector3(
-                    surface.x * embeddedSurface,
-                    surface.y * embeddedSurface,
-                    surface.z * embeddedSurface
-                )
-                stoneNode.addChildNode(node)
-            }
+        func syncFromStore() {
+            guard let renderer else { return }
+            let meta = RockClientBridge.displayMeta(store)
+            let density = RockClientBridge.displayDensity(store)
+            let stamp = "\(RockClientBridge.densityEpoch(store)):\(density.count):\(density.first ?? 0)"
+            renderer.setDensity(density, stamp: stamp, meta: meta)
+            renderer.setColorVolume(RockClientBridge.displayColor(store))
+            renderer.setDetailPNG(RockClientBridge.displayDetail(store))
+            renderer.setMarks(RockClientBridge.marks(store))
         }
 
         @objc func onPan(_ gesture: UIPanGestureRecognizer) {
-            guard let stoneNode else { return }
+            guard let renderer else { return }
             stopInertia()
             switch gesture.state {
             case .changed:
                 let translation = gesture.translation(in: gesture.view)
                 gesture.setTranslation(.zero, in: gesture.view)
-                stoneNode.eulerAngles.y += Float(translation.x) * 0.01
-                stoneNode.eulerAngles.x = max(-1.1, min(1.1, stoneNode.eulerAngles.x + Float(translation.y) * 0.008))
+                renderer.camera.orbit(dx: Float(translation.x), dy: Float(translation.y))
             case .ended:
                 let velocity = gesture.velocity(in: gesture.view)
-                let frameVelYaw = CGFloat(velocity.x) / 60 * 0.01
-                let frameVelPitch = CGFloat(velocity.y) / 60 * 0.008
-                if abs(frameVelYaw) > 5e-4 || abs(frameVelPitch) > 3e-4 {
+                let frameVelYaw = CGFloat(velocity.x) / 60
+                let frameVelPitch = CGFloat(velocity.y) / 60
+                if abs(frameVelYaw) > 5e-2 || abs(frameVelPitch) > 3e-2 {
                     velYaw = frameVelYaw
                     velPitch = frameVelPitch
                     startInertia()
@@ -147,29 +110,33 @@ struct Stone3DView: UIViewRepresentable {
         }
 
         @objc private func stepInertia() {
-            guard let stoneNode else { stopInertia(); return }
-            stoneNode.eulerAngles.y += Float(velYaw)
-            stoneNode.eulerAngles.x = max(-1.1, min(1.1, stoneNode.eulerAngles.x + Float(velPitch)))
+            guard let renderer else { stopInertia(); return }
+            renderer.camera.orbit(dx: Float(velYaw), dy: Float(velPitch))
             velYaw *= 0.93
             velPitch *= 0.93
-            if abs(velYaw) < 5e-5 && abs(velPitch) < 3e-5 {
+            if abs(velYaw) < 5e-3 && abs(velPitch) < 3e-3 {
                 stopInertia()
             }
         }
 
         @objc func onTap(_ gesture: UITapGestureRecognizer) {
-            guard let scnView, let stoneNode else { return }
-            let location = gesture.location(in: scnView)
-            let hits = scnView.hitTest(location, options: [
-                SCNHitTestOption.searchMode: SCNHitTestSearchMode.closest.rawValue
-            ])
-            guard let hit = hits.first(where: { $0.node === stoneNode }) else { return }
-            let local = stoneNode.convertPosition(hit.worldCoordinates, from: nil)
-            let point = simd_double3(x: Double(local.x), y: Double(local.y), z: Double(local.z))
-            guard simd_length(point) > 0.85 else { return }
-            let coordinates = Globe.globe(from: point)
+            guard let mtkView, let renderer else { return }
+            let location = gesture.location(in: mtkView)
+            let ray = renderer.camera.ray(viewSize: mtkView.bounds.size, tap: location)
+            let hit = RockVolumePicker.pickIsoHit(
+                rayOrigin: ray.origin,
+                rayDirection: ray.direction,
+                density: renderer.density,
+                meta: renderer.meta
+            )
+            guard let aim = RockVolumePicker.strikeAim(
+                from: hit,
+                toolK: RockSessionState.shared.selectedToolK
+            ) else { return }
             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-            store.tap(position: CGPoint(x: coordinates.u, y: coordinates.v))
+            // Miss already returned. Adapter keeps strikes off so this branch never hits the live rock.
+            guard RockClientBridge.strikesEnabled(store) else { return }
+            RockClientBridge.enqueueStrike(store, aim)
         }
     }
 }
