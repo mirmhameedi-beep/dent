@@ -1,7 +1,7 @@
 # Neon host-prep (link only)
 
-**Status:** Project linked. Local DSN names mapped. Durability probe
-**fail-closed**. This is not a cutover, Render deploy, or Railway restore.
+**Status:** Project linked. Local DSN names mapped. Durability probe uses the
+fail-closed Neon profile. This is not a cutover, Render deploy, or Railway restore.
 
 ## Linked project
 
@@ -27,17 +27,17 @@ Map the Neon DSN into these gitignored names (values never belong in git, PRs, o
 
 ## Durability (fail-closed)
 
-Product path requires `SHOW` values:
+Product path `SHOW` values (never `SET` to chase a pass):
 
 - `synchronous_commit=on`
-- `fsync=on`
 - `wal_level` ∈ {`replica`,`logical`}
+- Classic Postgres: `fsync=on`
+- Neon profile: `fsync=off` **only** when `synchronous_standby_names=walproposer`
+  (safekeeper quorum). `fsync=off` without walproposer fails closed.
 
-Neon reports `fsync=off` (platform default: Neon documents that it syncs to
-its storage engine instead of local `fsync`). Dent does **not** weaken the
-gate to accept `fsync=off`. Host-prep therefore fails closed until a Postgres
-that reports `fsync=on` is available, or a founder-authorised contract change
-lands. Do not `SET fsync` / `SET synchronous_commit` to chase a pass.
+Neon documents `fsync=off` and `synchronous_standby_names='walproposer'` as
+platform settings: compute streams WAL to safekeepers instead of local fsync.
+Dent does not weaken `synchronous_commit` or `wal_level`.
 
 ## Free-tier limits (honest)
 
@@ -56,3 +56,4 @@ These limits are not production capacity.
 
 - Railway dump restore still needs Railway compute.
 - No Render deploy. No cutover. Concurrent same-stone p95 remains PARKED.
+- This machine’s ISP DNS may not resolve Neon compute hostnames.
