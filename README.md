@@ -8,8 +8,8 @@ App Store pitch in one line: *a multi-generational group project with no purpose
 
 ## What this README describes
 
-The **iOS app + `backend/main.py` SQLite sphere** path below is the **legacy prototype**
-(spherical stone, SQLite dents). It is **not** the physical-rock staging preview.
+The **iOS store** now talks to the physical-rock preview host. `backend/main.py`
+is the **legacy SQLite sphere** prototype and is **not** the physical-rock staging preview.
 
 The **physical rock** (72³ density asset, raymarch viewer, staging strikes) lives under
 `web-preview/`. The **current public website** is
@@ -34,18 +34,14 @@ web-preview/  Physical-rock browser preview (staging only; not production cutove
 
 ## ⚠️ Before running the app
 
-`app/Dent/DentStore.swift` still uses the **legacy Railway sphere URL**:
+The iOS store talks to the **physical-rock preview** at
+https://dent-rock.onrender.com (`/api/preview-meta`, `/api/staging/*`, `/mesh/*`).
+Sphere routes `/stone`, `/tap`, and `/wall` are not used. This is the staging
+preview host, **not** a production cutover. Keep current dents; do not reset the rock.
 
-```swift
-enum API {
-    static let baseURL = URL(string: "https://dent-production-eecd0f14.up.railway.app")!
-}
-```
-
-That client talks to `/stone`, `/tap`, and `/wall` only. Leave that URL in place
-until the physical-rock iOS rewrite. Do **not** point it at
-https://dent-rock.onrender.com — those sphere routes 404 on Render. The Railway
-host is dead for the public website; the iOS sphere client has not been rewritten.
+Render Free can sleep for about 15 minutes and take about a minute to wake.
+The client uses generous timeouts (90s request / 180s resource) so a wake delay
+is retried rather than treated as a permanent outage.
 
 ## iOS app
 
@@ -59,18 +55,22 @@ open Dent.xcodeproj
 # Cmd+U to run the unit tests
 ```
 
-Features in this build:
-- **Full 3D stone** (SceneKit): drag to spin it, real lighting — dents wrap the sphere and
-  stay put as it rotates. Tap **anywhere on the stone** to dent wherever you touched.
-- The website renders the same 3D stone on `<canvas>` with the identical math — drag to spin,
-  click to dent; app and web see the same object.
-- Every tap carves a dent: **server-persisted**, so the stone you see is the stone *everyone*
-  sees — the newest 400 dents worldwide load from `/stone`.
-- Offline-first tapping: taps always work; if the network is down they persist in a local
-  queue (`UserDefaults`) and flush automatically when the backend is reachable again.
-- Global counter reconciles by `max()` — it can never visibly move backwards.
-- Device identity survives uninstall via Keychain, so Wall names persist.
-- Rigid haptics, tap-squash animation, VoiceOver labels, pull-to-refresh Wall.
+Features in this store layer:
+- Physical-rock client for https://dent-rock.onrender.com: live 72³ density,
+  serialized delta sync, shared marks, and `POST /api/staging/strike_aim`.
+- Life is `life_remaining` / `L0` from the server. Pending strikes never spend
+  life or paint a scar until the payload says `applied`.
+- Every strike persists `client_strike_uuid` and the original aim
+  (`u,v,w`, `tool_k`, `origin_world`, `dir_world`) before submit. A later camera
+  pose cannot rewrite a queued ray. Idempotent replay does not spend a second dent.
+- Offline queue, 429 backoff, 422 reject, and completed-stone stop stay in place.
+- Tools: Chisel `1` (default), Hammer `100`, Drill `1000`.
+- Device identity still survives uninstall via Keychain.
+- The physical-rock host has no `/wall`. Unit tests mock the API and never POST
+  `strike_aim` to production.
+
+Drawing / SceneKit wiring for the rock lives with the view layer; this README
+section describes the store contract only. Production cutover is not authorised.
 
 ## Backend
 
