@@ -125,7 +125,7 @@ final class DentStore: ObservableObject {
 
     func flushPending() async {
         pendingCount = pendingStore.count
-        guard !backgroundStopped, !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
+        guard !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
         flushInFlight = true
         defer { flushInFlight = false }
         while !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
@@ -322,11 +322,13 @@ final class DentStore: ObservableObject {
         do {
             let live = try await api.liveDensity()
             density = live.values
-            stateVersion = live.version
             loadedDensityVersion = live.version
             densityEpoch = live.epoch
             densityLoaded = true
             densityReady = true
+            if live.version >= stateVersion {
+                stateVersion = live.version
+            }
             if let remaining = live.lifeRemaining {
                 applyLife(remaining: remaining, spent: nil, l0: l0, version: live.version, completed: remaining <= 0)
             }
@@ -358,7 +360,9 @@ final class DentStore: ObservableObject {
         for i in 0..<count {
             density[Int(decoded.indices[i])] = decoded.values[i]
         }
-        stateVersion = version
+        if version >= stateVersion {
+            stateVersion = version
+        }
         loadedDensityVersion = version
         if let remaining = response.int64Header("X-Dent-Life-Remaining") {
             applyLife(remaining: remaining, spent: nil, l0: l0, version: version, completed: remaining <= 0)
