@@ -1,20 +1,46 @@
 import XCTest
 @testable import Dent
 
+/// XCTest may overlap async methods; these tests share MockURLProtocol.
+actor DentStoreTestSerial {
+    static let shared = DentStoreTestSerial()
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !busy {
+            busy = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 @MainActor
 final class DentStoreTests: XCTestCase {
     private var store: DentStore!
     private var queue: PendingStrikeStore!
     private var defaults: UserDefaults!
+    private var defaultsName = ""
 
     override func setUp() async throws {
+        await DentStoreTestSerial.shared.acquire()
         MockURLProtocol.reset()
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
         config.timeoutIntervalForRequest = RockTimeout.request
         config.timeoutIntervalForResource = RockTimeout.resource
-        defaults = UserDefaults(suiteName: "test.dent.pending")!
-        defaults.removePersistentDomain(forName: "test.dent.pending")
+        defaultsName = "test.dent.pending.\(UUID().uuidString)"
+        defaults = UserDefaults(suiteName: defaultsName)!
+        defaults.removePersistentDomain(forName: defaultsName)
         queue = PendingStrikeStore(defaults: defaults)
         store = await DentStore(
             baseURL: URL(string: "https://api.test")!,
@@ -25,6 +51,10 @@ final class DentStoreTests: XCTestCase {
 
     override func tearDown() async throws {
         store?.stopBackgroundWork()
+        if !defaultsName.isEmpty {
+            defaults?.removePersistentDomain(forName: defaultsName)
+        }
+        await DentStoreTestSerial.shared.release()
     }
 
     private func sampleAim(
@@ -422,8 +452,9 @@ final class DentStoreTests: XCTestCase {
     }
 
     func testUUIDSurvivesAppRestart() async {
-        let restartDefaults = UserDefaults(suiteName: "test.dent.restart")!
-        restartDefaults.removePersistentDomain(forName: "test.dent.restart")
+        let restartName = "test.dent.restart.\(UUID().uuidString)"
+        let restartDefaults = UserDefaults(suiteName: restartName)!
+        restartDefaults.removePersistentDomain(forName: restartName)
         let restartQueue = PendingStrikeStore(defaults: restartDefaults)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
