@@ -348,6 +348,8 @@ final class RockAPI: @unchecked Sendable {
 
     static func decodeStrike(_ data: Data) -> StrikeAimResponse? {
         guard let json = RockJSON.object(data) else { return nil }
+        // A 2xx body without `applied` is not a durable strike result; keep the queued UUID.
+        guard json["applied"] != nil else { return nil }
         let after = json["after"] as? [String: Any]
         return StrikeAimResponse(
             ok: RockJSON.bool(json["ok"]) ?? false,

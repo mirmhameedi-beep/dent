@@ -125,7 +125,7 @@ final class DentStore: ObservableObject {
 
     func flushPending() async {
         pendingCount = pendingStore.count
-        guard !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
+        guard !backgroundStopped, !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
         flushInFlight = true
         defer { flushInFlight = false }
         while !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
@@ -367,10 +367,12 @@ final class DentStore: ObservableObject {
     }
 
     private func applyLife(remaining: Int64, spent: Int64?, l0 newL0: Int64?, version: Int64?, completed: Bool) {
+        // A slower earlier response must not rewind life or state_version.
+        if let version, version < stateVersion { return }
         if let newL0, newL0 > 0 { l0 = newL0 }
         lifeRemaining = remaining
         lifeSpentFromServer = spent ?? max(0, l0 - remaining)
-        if let version { stateVersion = version }
+        if let version { stateVersion = max(stateVersion, version) }
         if completed || remaining <= 0 {
             stoneComplete = true
         }
@@ -445,8 +447,12 @@ final class DentStore: ObservableObject {
         coolingDown = true
         retryTask?.cancel()
         retryTask = Task { [weak self, delay = backoff] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self, !Task.isCancelled else { return }
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.backgroundStopped else { return }
             self.coolingDown = false
             await self.flushPending()
         }

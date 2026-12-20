@@ -623,11 +623,11 @@ final class DentStoreTests: XCTestCase {
             XCTAssertTrue(queue.append(PendingStrike(aim: sampleAim(u: Double(i) / Double(PendingStrikeStore.capacity)))))
         }
         let firstID = queue.strikes().first?.id
-        store.enqueueStrike(sampleAim(u: 0.123))
+        store.enqueueStrike(sampleAim(u: 0.123456))
         XCTAssertTrue(store.queueIsFull)
         XCTAssertEqual(queue.count, PendingStrikeStore.capacity)
         XCTAssertEqual(queue.strikes().first?.id, firstID)
-        XCTAssertFalse(queue.strikes().contains { $0.aim.u == 0.123 })
+        XCTAssertFalse(queue.strikes().contains { $0.aim.u == 0.123456 })
     }
 
     func testServer500RetainsAndRetriesSameUUID() async {
