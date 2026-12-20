@@ -1,125 +1,41 @@
 import Foundation
 
-struct TapRequest: Encodable {
-    let id: String
-    let mac: String
-    let x: Double
-    let y: Double
-}
-
-struct TapResponse: Decodable {
-    let total: Int64
-    let at: Double
-    let dent: Dent
-}
-
-struct StoneResponse: Decodable {
-    let total: Int64
-    let dents: [Dent]?
-}
-
-struct WallEntry: Decodable, Identifiable, Equatable {
-    let mac: String
-    let taps: Int64
-    let at: Double
-
-    var id: String { mac }
-}
-
-enum API {
-    // Legacy sphere client only: `/stone`, `/tap`, `/wall`.
-    // Do not point this URL at Render (https://dent-rock.onrender.com) until the
-    // physical-rock iOS rewrite. Those sphere routes 404 on Render. The Railway
-    // host in this string is a leftover from the old sphere backend and is not
-    // the live public website.
-    static let baseURL = URL(string: "https://dent-production-eecd0f14.up.railway.app")!
-}
-
-struct PendingTap: Codable, Identifiable, Equatable {
-    let id: UUID
-    let x: Double
-    let y: Double
-
-    init(x: Double, y: Double) {
-        self.id = UUID()
-        self.x = x
-        self.y = y
-    }
-}
-
-final class PendingTapStore: @unchecked Sendable {
-    static let capacity = 2_000
-    private let defaults: UserDefaults
-    private let key = "dent.pendingTaps"
-    private let rejectedKey = "dent.rejectedTaps"
-
-    init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-    }
-
-    func taps() -> [PendingTap] {
-        guard let data = defaults.data(forKey: key),
-              let taps = try? JSONDecoder().decode([PendingTap].self, from: data) else {
-            return []
-        }
-        return taps
-    }
-
-    var count: Int { taps().count }
-
-    @discardableResult
-    func append(_ tap: PendingTap) -> Bool {
-        var current = taps()
-        guard current.count < Self.capacity else { return false }
-        current.append(tap)
-        guard let data = try? JSONEncoder().encode(current) else { return false }
-        defaults.set(data, forKey: key)
-        return true
-    }
-
-    func removeAll(ids: [UUID]) {
-        guard !ids.isEmpty else { return }
-        let removed = Set(ids)
-        if let data = try? JSONEncoder().encode(taps().filter { !removed.contains($0.id) }) {
-            defaults.set(data, forKey: key)
-        }
-    }
-
-    var rejectedCount: Int {
-        defaults.integer(forKey: rejectedKey)
-    }
-
-    func recordRejection() {
-        defaults.set(rejectedCount + 1, forKey: rejectedKey)
-    }
-}
-
 @MainActor
 final class DentStore: ObservableObject {
-    static let target: Int64 = 1_000_000_000
-    static let maxVisibleDents = 400
     static let defaultRetryDelay: TimeInterval = 2
     static let retryDelayCap: TimeInterval = 60
 
-    @Published var confirmedTotal: Int64 = 0
+    @Published var lifeRemaining: Int64 = RockGrid.defaultL0
+    @Published var l0: Int64 = RockGrid.defaultL0
+    @Published var stateVersion: Int64 = 0
+    @Published var marks: [RockMark] = []
+    @Published var density: [Float] = []
+    @Published var densityEpoch: String?
+    @Published var volumeMeta: VolumeMeta?
+    @Published var colorVolume: Data?
+    @Published var detailPNG: Data?
+    @Published var selectedToolK: Int = 1
     @Published var reachable = true
-    @Published var wall: [WallEntry] = []
-    @Published var dents: [Dent] = []
-    @Published private(set) var pendingCount = 0
-    @Published private(set) var queueIsFull = false
-    @Published private(set) var rejection: String?
-    @Published private(set) var stoneComplete = false
-    @Published private(set) var coolingDown = false
+    @Published var pendingCount = 0
+    @Published var queueIsFull = false
+    @Published var rejection: String?
+    @Published var stoneComplete = false
+    @Published var coolingDown = false
+    @Published var strikeStatus: String?
+    @Published var strikesEnabled = false
+    @Published var pollMs: Int = 4000
+    @Published var densityReady = false
 
-    var displayTotal: Int64 { min(confirmedTotal + Int64(pendingCount), DentStore.target) }
+    var displayLifeSpent: Int64 {
+        if let spent = lifeSpentFromServer { return max(0, spent) }
+        return max(0, l0 - lifeRemaining)
+    }
 
     private(set) var mac: String
-
     var retryDelayStart: TimeInterval = DentStore.defaultRetryDelay
 
-    private let session: URLSession
-    private let baseURL: URL
-    private let pendingStore: PendingTapStore
+    private let api: RockAPI
+    private let pendingStore: PendingStrikeStore
     private var flushInFlight = false
     private var flushTask: Task<Void, Never>?
     private var flushAgain = false
@@ -127,56 +43,84 @@ final class DentStore: ObservableObject {
     private var nextRetryAt = Date.distantPast
     private var backoff: TimeInterval = 0
     private var backgroundStopped = false
+    private var densitySyncChain: Task<Void, Never> = Task {}
+    private var densityLoaded = false
+    private var loadedDensityVersion: Int64 = 0
+    private var colorAssetHash: String?
+    private var detailAssetHash: String?
+    private var lifeSpentFromServer: Int64?
+    private var previewMetaLoaded = false
 
-    init(baseURL: URL = API.baseURL, session: URLSession = .shared, pendingStore: PendingTapStore = PendingTapStore()) {
-        self.baseURL = baseURL
-        self.session = session
+    init(
+        baseURL: URL = API.baseURL,
+        session: URLSession = RockSession.make(),
+        pendingStore: PendingStrikeStore = PendingStrikeStore()
+    ) {
+        self.api = RockAPI(baseURL: baseURL, session: session)
         self.pendingStore = pendingStore
         self.mac = DeviceID.load()
         pendingCount = pendingStore.count
     }
 
     func refresh() async {
+        await loadPreviewMeta()
+        await loadHealth()
         await loadStone()
-        await loadWall()
+        await loadVolumeMeta()
+        await syncDensity()
+        await loadMarks()
+        await loadDisplayAssets()
         await flushPending()
     }
 
-    func tap(position: CGPoint) {
+    func pollSharedRock() async {
+        await loadPreviewMeta()
+        await loadStone()
+        await syncDensity()
+        await loadMarks()
+        await flushPending()
+    }
+
+    func setTool(_ k: Int) {
+        guard RockGrid.permittedTools.contains(k) else { return }
+        selectedToolK = k
+    }
+
+    func enqueueStrike(_ aim: StrikeAim) {
         guard !stoneComplete else { return }
+        if previewMetaLoaded && !strikesEnabled {
+            strikeStatus = "Strikes are paused on this host. Nothing was spent."
+            return
+        }
         pendingCount = pendingStore.count
-        let pending = PendingTap(x: Double(position.x), y: Double(position.y))
+        var frozen = aim
+        if !RockGrid.permittedTools.contains(frozen.toolK) {
+            frozen.toolK = selectedToolK
+        }
+        guard frozen.hasPairedWorldRay else {
+            rejection = "Strike aim needs origin_world and dir_world together"
+            strikeStatus = "Tap the visible rock surface. Nothing was spent."
+            return
+        }
+        let pending = PendingStrike(aim: frozen)
         guard pendingStore.append(pending) else {
             queueIsFull = true
             return
         }
         queueIsFull = false
         pendingCount = pendingStore.count
-        let local = Dent(position: position, mac: mac, at: Date())
-        dents.append(local)
-        if dents.count > Self.maxVisibleDents { dents.removeFirst(dents.count - Self.maxVisibleDents) }
+        strikeStatus = "Queued — waiting for the rock"
         startFlush()
     }
 
-    func loadStone() async {
-        do {
-            let (data, _) = try await session.data(from: baseURL.appendingPathComponent("stone"))
-            let response = try JSONDecoder().decode(StoneResponse.self, from: data)
-            confirmedTotal = max(confirmedTotal, response.total)
-            dents = response.dents ?? []
-            reachable = true
-        } catch {
-            reachable = false
+    func syncDensity() async {
+        let previous = densitySyncChain
+        let task = Task { @MainActor in
+            await previous.value
+            await self.syncDensityNow()
         }
-    }
-
-    func loadWall() async {
-        do {
-            let (data, _) = try await session.data(from: baseURL.appendingPathComponent("wall"))
-            wall = try JSONDecoder().decode([WallEntry].self, from: data)
-        } catch {
-            wall = []
-        }
+        densitySyncChain = task
+        await task.value
     }
 
     func flushPending() async {
@@ -186,11 +130,11 @@ final class DentStore: ObservableObject {
         defer { flushInFlight = false }
         while !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
             var progressed = false
-            for pending in pendingStore.taps() {
-                let outcome = await post(TapRequest(id: pending.id.uuidString, mac: mac, x: pending.x, y: pending.y))
+            for pending in pendingStore.strikes() {
+                let outcome = await post(pending)
                 switch outcome {
-                case .acked(let response):
-                    acknowledge(pending.id, response)
+                case .acked(let payload):
+                    await acknowledge(pending.id, payload)
                     progressed = true
                 case .rejected:
                     reject(pending.id)
@@ -200,19 +144,17 @@ final class DentStore: ObservableObject {
                     return
                 case .throttled:
                     reachable = true
+                    strikeStatus = "Too fast — wait and retry. Nothing was spent."
                     scheduleRetry()
                     return
                 case .transient:
                     reachable = false
+                    strikeStatus = "Rock host is waking or unreachable — queued strikes retry shortly"
                     scheduleRetry()
                     return
                 }
             }
-            if progressed {
-                await loadStone()
-            } else {
-                break
-            }
+            if !progressed { break }
         }
     }
 
@@ -252,18 +194,234 @@ final class DentStore: ObservableObject {
         flushTask = nil
     }
 
-    private func acknowledge(_ id: UUID, _ response: TapResponse) {
+    private func loadPreviewMeta() async {
+        do {
+            let meta = try await api.previewMeta()
+            reachable = true
+            if meta.ok {
+                strikesEnabled = meta.strikesEnabled
+                previewMetaLoaded = true
+            }
+            if meta.pollMs > 0 { pollMs = meta.pollMs }
+            if meta.l0 > 0 { l0 = meta.l0 }
+            if let remaining = meta.lifeRemaining {
+                applyLife(remaining: remaining, spent: nil, l0: meta.l0, version: meta.stateVersion, completed: remaining <= 0)
+            } else if let version = meta.stateVersion {
+                stateVersion = max(stateVersion, version)
+            }
+            colorAssetHash = meta.colorAsset
+            detailAssetHash = meta.detailAsset
+        } catch {
+            reachable = false
+        }
+    }
+
+    private func loadHealth() async {
+        do {
+            let health = try await api.health()
+            reachable = true
+            if let remaining = health.lifeRemaining {
+                applyLife(remaining: remaining, spent: nil, l0: health.l0, version: health.stateVersion, completed: remaining <= 0)
+            }
+            if let l0 = health.l0, l0 > 0 { self.l0 = l0 }
+        } catch {
+            // preview-meta / stone remain the primary life sources
+        }
+    }
+
+    private func loadStone() async {
+        do {
+            let stone = try await api.stone()
+            reachable = true
+            applyLife(
+                remaining: stone.lifeRemaining,
+                spent: stone.lifeSpent,
+                l0: stone.l0,
+                version: stone.stateVersion,
+                completed: stone.completed
+            )
+        } catch {
+            reachable = false
+        }
+    }
+
+    private func loadVolumeMeta() async {
+        do {
+            volumeMeta = try await api.volumeMeta()
+            reachable = true
+        } catch {
+            if volumeMeta == nil {
+                volumeMeta = .frozenGenesis
+            }
+        }
+    }
+
+    private func loadMarks() async {
+        do {
+            let snapshot = try await api.marks()
+            marks = snapshot.marks
+            reachable = true
+        } catch {
+            // Keep the last shared tip; do not invent local scars.
+        }
+    }
+
+    private func loadDisplayAssets() async {
+        do {
+            let meta = try await api.colorMeta()
+            let expected = meta.byteLength > 0 ? meta.byteLength : RockGrid.colorBytes
+            colorVolume = try await api.colorVolume(assetHash: colorAssetHash, expectedBytes: expected)
+        } catch {
+            // Display-only; physics continues without colour.
+        }
+        do {
+            detailPNG = try await api.detailPNG(assetHash: detailAssetHash)
+        } catch {
+            // Display-only.
+        }
+    }
+
+    private func syncDensityNow() async {
+        let gridL = volumeMeta?.gridL ?? RockGrid.densityL
+        let expectedCount = gridL * gridL * gridL
+        if densityLoaded, density.count == expectedCount, let epoch = densityEpoch, !epoch.isEmpty {
+            do {
+                let response = try await api.delta(since: loadedDensityVersion, epoch: epoch)
+                switch response.status {
+                case 204:
+                    reachable = true
+                    return
+                case 200:
+                    if applyDelta(response, expectedCount: expectedCount) {
+                        reachable = true
+                        return
+                    }
+                    // malformed body: fall through to a full download
+                case 410:
+                    break
+                case 429:
+                    reachable = true
+                    return
+                default:
+                    if response.status >= 500 {
+                        reachable = false
+                        return
+                    }
+                    if response.status == 422 {
+                        return
+                    }
+                    reachable = false
+                    return
+                }
+            } catch {
+                reachable = false
+                return
+            }
+        }
+
+        do {
+            let live = try await api.liveDensity()
+            density = live.values
+            loadedDensityVersion = live.version
+            densityEpoch = live.epoch
+            densityLoaded = true
+            densityReady = true
+            if live.version >= stateVersion {
+                stateVersion = live.version
+            }
+            if let remaining = live.lifeRemaining {
+                applyLife(remaining: remaining, spent: nil, l0: l0, version: live.version, completed: remaining <= 0)
+            }
+            reachable = true
+            return
+        } catch {
+            reachable = false
+        }
+
+        if !densityLoaded {
+            if let fallback = try? await api.staticDensity() {
+                density = fallback
+                densityLoaded = true
+                densityReady = true
+            }
+        }
+    }
+
+    private func applyDelta(_ response: RockHTTPResponse, expectedCount: Int) -> Bool {
+        guard let count = response.intHeader("X-Dent-Delta-Count"),
+              let version = response.int64Header("X-Dent-State-Version"),
+              let decoded = DensityCodec.delta(from: response.data, count: count),
+              version >= loadedDensityVersion else {
+            return false
+        }
+        guard decoded.indices.allSatisfy({ Int($0) < expectedCount && Int($0) < density.count }) else {
+            return false
+        }
+        for i in 0..<count {
+            density[Int(decoded.indices[i])] = decoded.values[i]
+        }
+        if version >= stateVersion {
+            stateVersion = version
+        }
+        loadedDensityVersion = version
+        if let remaining = response.int64Header("X-Dent-Life-Remaining") {
+            applyLife(remaining: remaining, spent: nil, l0: l0, version: version, completed: remaining <= 0)
+        }
+        return true
+    }
+
+    private func applyLife(remaining: Int64, spent: Int64?, l0 newL0: Int64?, version: Int64?, completed: Bool) {
+        // A slower earlier response must not rewind life or state_version.
+        if let version, version < stateVersion { return }
+        if let newL0, newL0 > 0 { l0 = newL0 }
+        lifeRemaining = remaining
+        lifeSpentFromServer = spent ?? max(0, l0 - remaining)
+        if let version { stateVersion = max(stateVersion, version) }
+        if completed || remaining <= 0 {
+            stoneComplete = true
+        }
+    }
+
+    private func acknowledge(_ id: UUID, _ payload: StrikeAimResponse) async {
         pendingStore.removeAll(ids: [id])
         pendingCount = pendingStore.count
-        confirmedTotal = max(confirmedTotal, response.total)
         reachable = true
         rejection = nil
-        if pendingCount < PendingTapStore.capacity {
+        if pendingCount < PendingStrikeStore.capacity {
             queueIsFull = false
         }
         backoff = 0
         nextRetryAt = .distantPast
         coolingDown = false
+
+        if let remaining = payload.lifeRemaining {
+            applyLife(
+                remaining: remaining,
+                spent: payload.lifeSpent,
+                l0: payload.l0,
+                version: payload.stateVersion,
+                completed: payload.completed || remaining <= 0
+            )
+        }
+
+        // Scars and density change only after the server confirms applied.
+        // An idempotent replay is already on the tip: refresh shared state, spend nothing extra.
+        if payload.applied {
+            if let display = payload.displayMarks {
+                marks = display
+            } else {
+                await loadMarks()
+            }
+            await syncDensity()
+            strikeStatus = "Strike landed"
+        } else if payload.idempotentReplay {
+            await loadMarks()
+            await syncDensity()
+            strikeStatus = "Already recorded — nothing extra was spent"
+        } else {
+            let reason = payload.reason?.replacingOccurrences(of: "_", with: " ") ?? "no change"
+            strikeStatus = "No change (\(reason)). Nothing was spent."
+        }
     }
 
     private func reject(_ id: UUID) {
@@ -271,7 +429,8 @@ final class DentStore: ObservableObject {
         pendingCount = pendingStore.count
         pendingStore.recordRejection()
         let count = pendingStore.rejectedCount
-        rejection = count == 1 ? "1 dent was rejected by the server" : "\(count) dents were rejected by the server"
+        rejection = count == 1 ? "1 strike was rejected by the server" : "\(count) strikes were rejected by the server"
+        strikeStatus = "That strike wasn't valid. Nothing was spent."
     }
 
     private func completeStone(_ id: UUID) {
@@ -282,6 +441,7 @@ final class DentStore: ObservableObject {
         coolingDown = false
         retryTask?.cancel()
         retryTask = nil
+        strikeStatus = "The rock is complete"
     }
 
     private func scheduleRetry() {
@@ -291,35 +451,35 @@ final class DentStore: ObservableObject {
         coolingDown = true
         retryTask?.cancel()
         retryTask = Task { [weak self, delay = backoff] in
-            try? await Task.sleep(for: .seconds(delay))
-            guard let self, !Task.isCancelled else { return }
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.backgroundStopped else { return }
             self.coolingDown = false
             await self.flushPending()
         }
     }
 
     private enum Submission {
-        case acked(TapResponse)
+        case acked(StrikeAimResponse)
         case rejected
         case complete
         case throttled
         case transient
     }
 
-    private func post(_ payload: TapRequest) async -> Submission {
-        var request = URLRequest(url: baseURL.appendingPathComponent("tap"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 10
-        guard let body = try? JSONEncoder().encode(payload) else { return .transient }
-        request.httpBody = body
+    private func post(_ pending: PendingStrike) async -> Submission {
+        guard UUID(uuidString: pending.id.uuidString) != nil else { return .rejected }
+        guard pending.aim.hasPairedWorldRay else { return .rejected }
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse else { return .transient }
-            switch http.statusCode {
+            let response = try await api.strikeAim(pending)
+            switch response.status {
             case 200...299:
-                return (try? JSONDecoder().decode(TapResponse.self, from: data)).map { Submission.acked($0) } ?? .transient
-            case 400, 422:
+                guard let payload = RockAPI.decodeStrike(response.data) else { return .transient }
+                return .acked(payload)
+            case 400, 413, 422:
                 return .rejected
             case 410:
                 return .complete

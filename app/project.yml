@@ -10,6 +10,10 @@ targets:
     platform: iOS
     sources:
       - path: Dent
+        excludes:
+          - RockAssets/**
+      - path: Dent/RockAssets
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -20,6 +24,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Dent
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
+        MTL_FAST_MATH: YES
   DentTests:
     type: bundle.unit-test
     platform: iOS
