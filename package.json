@@ -1,0 +1,8 @@
+{
+  "name": "dent",
+  "private": true,
+  "dependencies": {
+    "@neon/config": "^1.18.1",
+    "@neon/env": "^2.1.30"
+  }
+}

@@ -49,3 +49,10 @@ web-preview/static/mesh_archive_tripo_v2/detail_v1_squiggle.png
 *.log
 *.err
 web-preview/server_run.*
+
+# Local secrets — never commit connection strings or API keys
+.env
+.env.*
+!.env.example
+.neon
+node_modules/
