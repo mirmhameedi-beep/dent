@@ -1,40 +1,63 @@
-# Render blueprint for the combined Dent container (proxy public, staging on localhost).
-# DRAFT: not applied anywhere. To use it, point a Blueprint at this file
-# (Dashboard > Blueprints > New > "Blueprint file path" = deploy/render.yaml).
+# Render Blueprint for the existing Neon-backed Dent web service.
 #
-# One web service + one Postgres in the same region (private network, no egress between them).
-# Single instance only: the rock has a single writer, so do not scale this horizontally.
-# Plan names change; check them in the dashboard before applying. A free Postgres
-# is time-limited, so use a paid database for a rock that should keep its history.
-databases:
-  - name: dent-db
-    plan: basic-256mb
-    region: oregon
-    databaseName: dent
-    user: dent
+# This file describes the live `dent-rock` web service so it can be recreated
+# without dashboard memory. It is not a production cutover and does not
+# authorise changing live Render settings by itself.
+#
+# Live service (already running; do not treat this file as a first deploy):
+#   URL:    https://dent-rock.onrender.com
+#   Name:   dent-rock
+#   Branch: vibe/dent-mvp-a7e03e
+#   Region: virginia (Virginia, US East)
+#   Plan:   free
+#
+# Postgres lives on Neon (One Billion Dents / broad-field-21485400), not on
+# Render. Do not create Render Postgres. Do not add a `databases:` key.
+# Do not apply the old draft that used oregon + Render Postgres.
+# Do not restore Railway from this Blueprint.
+#
+# Production cutover is not authorised. Keep DENT_DEPLOYMENT_MODE=development
+# and DENT_CUTOVER_AUTHORISED=false. Snapshots stay off this wave.
+# Free/Hobby is not production capacity and has no SLA.
+#
+# Recreate: Dashboard > New > Blueprint. Set Blueprint Path to
+# deploy/render.yaml (Render otherwise looks for render.yaml at the repo root).
+# Supply DSN values in the dashboard when prompted. Never commit DSN values.
+# Recreate steps: docs/engineering/RENDER_HOST.md
+#
+# Do not Auto Sync this Blueprint onto the live service unless you intend the
+# listed fields to be applied. Merging this file does not change the dashboard.
 
 services:
   - type: web
     name: dent-rock
     runtime: docker
-    region: oregon            # keep equal to the database region
-    plan: starter
+    region: virginia
+    plan: free
     numInstances: 1
+    branch: vibe/dent-mvp-a7e03e
     dockerfilePath: ./deploy/Dockerfile
     dockerContext: .
     healthCheckPath: /api/preview-meta
-    autoDeploy: false         # deploy on purpose, never on every push
+    # Live dashboard currently uses Auto-Deploy On Commit. Match that so a
+    # recreate does not silently change deploy behaviour. autoDeploy is the
+    # deprecated alias of autoDeployTrigger: commit.
+    autoDeployTrigger: commit
     envVars:
+      # Values come from the Neon console or a gitignored local .env.
+      # sync: false prompts at Blueprint creation and never stores the secret here.
+      - key: DENT_STAGE21_DSN
+        sync: false
       - key: DENT_STAGING_DSN
-        fromDatabase:
-          name: dent-db
-          property: connectionString
-      - key: DENT_PREVIEW_ADMIN_TOKEN   # needed for POST /api/staging/reset; keep private
-        generateValue: true
-      - key: DENT_STAGING_TOKEN         # defence in depth between the two local processes
-        generateValue: true
-      - key: DENT_TRUST_PROXY           # Render sets X-Forwarded-For; needed for per-client rate limits
+        sync: false
+      - key: DENT_DEPLOYMENT_MODE
+        value: development
+      - key: DENT_CUTOVER_AUTHORISED
+        value: "false"
+      - key: DENT_S3_EMBEDDED
+        value: "0"
+      - key: DENT_TRUST_PROXY
         value: "1"
-      # Optional:
-      # - key: DENT_PREVIEW_POLL_MS     # live-update interval, 1000-60000, 0 = off (default 4000)
-      #   value: "4000"
+      # Do not set DENT_STAGING_ALLOW_RESET.
+      # Do not set DENT_DEPLOYMENT_MODE=production.
+      # Do not enable snapshot workers or Neon Object Storage from this file.
