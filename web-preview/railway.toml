@@ -1,5 +1,7 @@
-# Preview-only Railway config. Do not apply to the production `dent` service.
-# Used when deploying with: railway up ./web-preview --path-as-root
+# Legacy preview-only Railway config. Railway is not the live preview host.
+# Current public website: https://dent-rock.onrender.com
+# Historical deploy: railway up ./web-preview --path-as-root
+# Do not apply to a restored Railway `dent` service. Do not restore Railway.
 # Build context is the web-preview folder itself.
 [build]
 builder = "DOCKERFILE"

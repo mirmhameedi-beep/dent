@@ -123,7 +123,7 @@ def _staging_headers(content_type: str | None = None) -> dict[str, str]:
 def _client_key(request: Request) -> str:
     """Best-effort client identity for rate limiting.
 
-    Behind a trusted reverse proxy (Railway) set DENT_TRUST_PROXY=1 to key on the
+    Behind a trusted reverse proxy (Render, historically Railway) set DENT_TRUST_PROXY=1 to key on the
     last X-Forwarded-For hop (the one our own proxy appended). Otherwise key on
     the socket peer, so a client cannot dodge limits by forging the header.
 

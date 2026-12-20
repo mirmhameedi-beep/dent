@@ -1,6 +1,8 @@
-# Railway config for dent-snapshot-workers (production environment).
-# Dedicated cron service linked to production DSN + S3 — NOT rock-preview prep.
-# Does NOT flip the public URL of service `dent` (Subagent A owns traffic cutover).
+# Legacy Railway config for dent-snapshot-workers (production environment).
+# Railway is not the live host. Snapshots stay OFF this wave. Do not restore Railway.
+# Current public website: https://dent-rock.onrender.com
+# Historical dedicated cron linked to production DSN + S3 — NOT rock-preview prep.
+# Does NOT flip the public URL. Production cutover remains unauthorised.
 #
 # Deploy (from repo root, after railway link -p Dent -e production):
 #   python deploy/workers/bundle.py /tmp/dent-workers-prod-bundle --prod

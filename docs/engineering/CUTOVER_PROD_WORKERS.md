@@ -1,8 +1,14 @@
-# Production snapshot workers (Wave 8)
+# Production snapshot workers (Wave 8) — historical / legacy
 
-**Status:** Wave 8 — production cron `dent-snapshot-workers` live on DSN + external object store.  
-**Owns:** Railway cron `dent-snapshot-workers` in environment `production`, live claim→capture→upload.  
-**Does not own:** public URL / DNS flip (Subagent A / parent).  
+**Current status:** Snapshots stay **OFF** this wave. Railway is **not** the live
+host. Do not restore Railway. Production cutover remains **unauthorised**.
+Current public website: https://dent-rock.onrender.com
+
+**Historical status (Wave 8, past):** production cron `dent-snapshot-workers` was
+recorded live on Railway DSN + external object store. Those notes below are
+past evidence only.  
+**Historical owns:** Railway cron `dent-snapshot-workers` in environment `production`.  
+**Does not own:** public URL / DNS flip.  
 **Not equivalent:** rock-preview `dent-snapshot-workers-prep` (removed in Wave 8 to free the Railway slot) ≠ production workers.
 
 ## Wave 8 evidence (2026-12-18 UTC)

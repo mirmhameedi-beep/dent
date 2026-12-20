@@ -12,10 +12,17 @@ The **iOS app + `backend/main.py` SQLite sphere** path below is the **legacy pro
 (spherical stone, SQLite dents). It is **not** the physical-rock staging preview.
 
 The **physical rock** (72³ density asset, raymarch viewer, staging strikes) lives under
-`web-preview/` on preview/staging branches. Physics genesis for that asset is
+`web-preview/`. The **current public website** is
+https://dent-rock.onrender.com. Physics genesis for that asset is
 **founder-frozen** (Tripo rock 2, 2026-12-12; see
 `backend/physics/assets/ASSET_FREEZE_RECORD.json`), but **production cutover and `main`
-merge are still not authorised** — staging only. See `web-preview/README.md`.
+merge are still not authorised**. The live Render website is the physical-rock
+preview, not a completed production cutover. See `web-preview/README.md`.
+
+Railway hosts (`dent-production-eecd0f14.up.railway.app` and
+`dent-rock-rock-preview.up.railway.app`) are **legacy / dead**. Do not restore
+Railway. Production mode stays OFF. Snapshots stay OFF this wave. Keep current
+dents; do not reset the rock.
 
 ## Repo layout
 
@@ -27,16 +34,18 @@ web-preview/  Physical-rock browser preview (staging only; not production cutove
 
 ## ⚠️ Before running the app
 
-`app/Dent/DentStore.swift` ends with a **placeholder backend URL**:
+`app/Dent/DentStore.swift` still uses the **legacy Railway sphere URL**:
 
 ```swift
 enum API {
-    static let baseURL = URL(string: "https://your-backend.example.com")!
+    static let baseURL = URL(string: "https://dent-production-eecd0f14.up.railway.app")!
 }
 ```
 
-Point it at your deployed backend before building — until you do, every network call fails
-(taps still work and queue up locally, then send once a backend is reachable).
+That client talks to `/stone`, `/tap`, and `/wall` only. Leave that URL in place
+until the physical-rock iOS rewrite. Do **not** point it at
+https://dent-rock.onrender.com — those sphere routes 404 on Render. The Railway
+host is dead for the public website; the iOS sphere client has not been rewritten.
 
 ## iOS app
 
@@ -89,8 +98,13 @@ validation, rate limiting, docs-off, site serving).
 
 ## Deploying
 
-Any container host works (Fly.io, Railway, Render) — one process serves the API, the SQLite
-store, and the public website. For launch-scale traffic on `/tap`, front it with Redis `INCR`
+The **legacy SQLite sphere** prototype can run on a container host — one process
+serves the API, the SQLite store, and the sphere website. That path is not the
+live public product. The live physical-rock website is
+https://dent-rock.onrender.com. Railway is not the live host. Production cutover
+is not authorised.
+
+For launch-scale traffic on `/tap`, front it with Redis `INCR`
 and flush batches; the SQLite fallback here is deliberately simple for a first deploy.
 
 ## CI
