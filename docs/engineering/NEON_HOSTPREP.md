@@ -1,9 +1,19 @@
-# Neon host-prep (link only)
+# Neon host-prep and live Render host
 
-**Status:** Project linked. Local DSN names mapped. Durability probe uses the
-fail-closed Neon profile. This is not a cutover, Render deploy, or Railway restore.
+**Status:** Neon project linked. Password rotated. Local DSN names remapped.
+Render is deployed at https://dent-rock.onrender.com (`dent-rock`). Public
+website URL is that Render URL until a custom domain exists.
 
-## Linked project
+This is not production cutover. Production mode stays off. Cutover stays off.
+Snapshot workers stay off this wave. Keep current dents; do not reset the rock.
+
+Railway dump restore is not the path. Do not restore Railway. Do not create
+Render Postgres.
+
+Recreate steps for the Render web service:
+[RENDER_HOST.md](RENDER_HOST.md). Blueprint: `deploy/render.yaml`.
+
+## Linked Neon project
 
 | Field | Value |
 |---|---|
@@ -16,32 +26,46 @@ fail-closed Neon profile. This is not a cutover, Render deploy, or Railway resto
 | Postgres | 18 |
 | Services | Postgres only. Do not enable Better Auth, Functions, Object storage, AI Gateway, or Realtime. |
 
-## Local env names
+## Local and Render env names
 
-Map the Neon DSN into these gitignored names (values never belong in git, PRs, or chat):
+Map the Neon DSN into these names (values never belong in git, PRs, docs, or
+chat):
 
 - `DENT_STAGE21_DSN`
 - `DENT_STAGING_DSN`
 
 `.env` and `.env.*` are gitignored. Do not commit them.
 
-## Durability (fail-closed)
+DSN values come from the gitignored local `.env` or the Neon console. The Neon
+password has been rotated; older local copies are stale. Remap names after a
+rotation. Never paste the new password into git or chat.
+
+On Render, the same two names are dashboard secrets. The Blueprint marks them
+`sync: false` so recreate prompts for values instead of storing them.
+
+Non-secret Render names for this wave: `DENT_DEPLOYMENT_MODE=development`,
+`DENT_CUTOVER_AUTHORISED=false`, `DENT_S3_EMBEDDED=0`, `DENT_TRUST_PROXY=1`.
+Leave `DENT_STAGING_ALLOW_RESET` unset.
+
+## Durability (fail-closed, PASS on Neon)
 
 Product path `SHOW` values (never `SET` to chase a pass):
 
 - `synchronous_commit=on`
-- `wal_level` ∈ {`replica`,`logical`}
-- Classic Postgres: `fsync=on`
-- Neon profile: `fsync=off` **only** when `synchronous_standby_names=walproposer`
-  (safekeeper quorum). `fsync=off` without walproposer fails closed.
+- `fsync=off`
+- `wal_level=replica`
+- `synchronous_standby_names=walproposer`
 
 Neon documents `fsync=off` and `synchronous_standby_names='walproposer'` as
 platform settings: compute streams WAL to safekeepers instead of local fsync.
-Dent does not weaken `synchronous_commit` or `wal_level`.
+`fsync=off` without walproposer fails closed. Dent does not weaken
+`synchronous_commit` or `wal_level`.
 
 ## Free-tier limits (honest)
 
-Free plan, per [Neon plans](https://neon.com/docs/introduction/plans):
+### Neon Free
+
+Per [Neon plans](https://neon.com/docs/introduction/plans):
 
 - 100 CU-hours/project/month; autoscale up to 2 CU
 - Scale to zero after 5 minutes; cannot disable on Free
@@ -50,10 +74,26 @@ Free plan, per [Neon plans](https://neon.com/docs/introduction/plans):
 - History window 6 hours
 - No uptime SLA
 
-These limits are not production capacity.
+### Render Free
 
-## Still blocked
+The live web service is on Render Free. It spins down after idle time, uses an
+ephemeral filesystem, and has no production SLA. Details:
+[RENDER_HOST.md](RENDER_HOST.md).
 
-- Railway dump restore still needs Railway compute.
-- No Render deploy. No cutover. Concurrent same-stone p95 remains PARKED.
-- This machine’s ISP DNS may not resolve Neon compute hostnames.
+These Free/Hobby limits are not production capacity.
+
+## This machine: Neon DNS
+
+This machine’s ISP DNS may fail to resolve Neon compute hostnames. Local
+Postgres clients may need a public DNS resolver and `PGHOSTADDR` for the
+resolved address. Keep resolved addresses and DSN values out of git, docs, and
+chat.
+
+## Still blocked / not this wave
+
+- Production mode off. Cutover off. Snapshots off.
+- Concurrent same-stone p95 &lt; 15 ms is **REOPENED** for a later wave. Do not
+  chase it. Do not claim MET.
+- Full CI remains required, including `launch-slo` and durability. Do not skip
+  or soften those gates.
+- Custom domain is not in place; use the Render URL.
