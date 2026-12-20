@@ -671,7 +671,7 @@ final class DentStoreTests: XCTestCase {
     }
 
     func testStopBackgroundWorkCancelsScheduledRetry() async {
-        store.retryDelayStart = 0.1
+        store.retryDelayStart = 1.0
         MockURLProtocol.requestHandler = rockHandler { request in
             request.url?.path == "/api/staging/strike_aim" ? .status(429, ["detail": "Slow down."]) : nil
         }
