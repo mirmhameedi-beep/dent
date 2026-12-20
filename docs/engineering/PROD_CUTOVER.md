@@ -1,52 +1,75 @@
-# Production cutover (Wave 7) — data plane + traffic flip
+# Production cutover — not authorised
 
-**Status:** Wave 7 authorises a deliberate production traffic flip after
-prechecks. Concurrent same-stone p95 &lt; 15 ms remains **PARKED / OPEN**
-(~18.7 ms median under load) and is **not** claimed met.
+**Status:** Production cutover is **not authorised**. Production mode stays **OFF**.
+Snapshots stay **OFF** this wave. Do not treat this file as a completed flip.
 
-**Not equivalent:** `rock-preview` / `dent-rock` ≠ production cutover.
+**Current public website:** `https://dent-rock.onrender.com`
 
-## Before / after
+**Railway:** legacy / dead. The old Railway hosts
+(`dent-production-eecd0f14.up.railway.app` and
+`dent-rock-rock-preview.up.railway.app`) are not the live product URL.
+Do not restore Railway. Do not reset the rock. Keep current dents.
 
-| | Before (SQLite MVP) | After (Stage-2 physical rock) |
+Concurrent same-stone p95 &lt; 15 ms remains **PARKED / OPEN** and is **not**
+claimed met.
+
+**Not equivalent:** a Render preview URL, a historical Railway `dent` service,
+or `rock-preview` / `dent-rock` ≠ authorised production cutover.
+
+## Current public host
+
+| | Now (live website) | After a future authorised cutover |
 |---|---|---|
-| Public URL | `https://dent-production-eecd0f14.up.railway.app` | same URL |
+| Public URL | `https://dent-rock.onrender.com` | Only after founder authorisation; do not invent a completed cutover |
+| Host | Render (physical-rock preview) | Unauthorised |
+| Production mode | OFF | `DENT_DEPLOYMENT_MODE=production` only after authorisation |
+| Snapshots | OFF this wave | Not this wave |
+| Railway | Dead / legacy | Do not restore |
+| Flag | `DENT_CUTOVER_AUTHORISED=false` | `true` only after prechecks and founder approval |
+
+## Legacy Railway (dead)
+
+Historical Wave 7 notes below describe a Railway `dent` SQLite MVP and a planned
+flip onto the same Railway URL. Those URLs are no longer live. Keep the notes as
+**past/legacy** procedure only.
+
+| | Before (legacy SQLite MVP on Railway) | Intended after (Stage-2 physical rock) |
+|---|---|---|
+| Public URL (legacy, dead) | `https://dent-production-eecd0f14.up.railway.app` | same Railway URL was the plan; that host is dead |
 | Process | `uvicorn main:app` (Nixpacks `/backend`) | `deploy/run.py` (Dockerfile: staging + proxy [+ embedded MinIO]) |
 | DB | `DENT_DB=/data/dent.db` (SQLite volume) | `DENT_STAGING_DSN` / `DENT_STAGE21_DSN` → production Postgres |
-| Object store | n/a | `DENT_OBJECT_STORAGE=s3` (external S3/R2/Railway bucket with `DENT_S3_EMBEDDED=0`; optional embedded MinIO only via `DENT_S3_EMBEDDED=1`) |
-| Flag | `DENT_CUTOVER_AUTHORISED=false` | `true` only after prechecks |
+| Object store | n/a | `DENT_OBJECT_STORAGE=s3` (external S3/R2 with `DENT_S3_EMBEDDED=0`; optional embedded MinIO only via `DENT_S3_EMBEDDED=1`) |
+| Flag | `DENT_CUTOVER_AUTHORISED=false` | `true` only after prechecks **and** founder authorisation |
 
-## Prechecks (must be green)
+## Prechecks (must be green — cutover still unauthorised)
 
 1. Production Postgres durability: `synchronous_commit=on`, `fsync=on`,
    `wal_level` ∈ {`replica`,`logical`} (probed via tunnel/`cutover-check`).
+   Neon fail-closed profile is documented in `NEON_HOSTPREP.md`; this file does
+   not authorise a cutover.
 2. `DENT_OBJECT_STORAGE=s3` + reachable endpoint/bucket/keys. Prefer external
-   Railway bucket / R2 / S3 with `DENT_S3_EMBEDDED=0` (loopback
-   `127.0.0.1`/`localhost` is refused). Embedded MinIO only when
-   `DENT_S3_EMBEDDED=1` and the MinIO binary is in the image.
+   R2 / S3 with `DENT_S3_EMBEDDED=0` (loopback `127.0.0.1`/`localhost` is
+   refused). Embedded MinIO only when `DENT_S3_EMBEDDED=1` and the MinIO binary
+   is in the image.
 3. `python -m persistence.snapshot_workers cutover-check` (or `lockin-check`)
    exits 0 with contracts satisfied.
 4. Migrations apply on boot (`staging_api` durable path).
 5. HTTP smoke on the public URL after deploy: `/api/preview-meta` → 200,
    fingerprint matches frozen canonical, strikes enabled.
 
-## Railway variables (production `dent`)
+## Historical Railway variables (production `dent`) — not current
+
+These names are leftover Wave 7 Railway notes. Railway is not the live host.
+Do not paste secrets or DSNs into git.
 
 ```text
 DENT_DEPLOYMENT_MODE=production
-DENT_CUTOVER_AUTHORISED=false          # flip to true only at cutover moment
-DENT_STAGING_DSN=${{Postgres-anLs.DATABASE_URL}}
-DENT_STAGE21_DSN=${{Postgres-anLs.DATABASE_URL}}
+DENT_CUTOVER_AUTHORISED=false          # stay false; cutover is not authorised
+DENT_STAGING_DSN=<production Postgres DSN — never commit the value>
+DENT_STAGE21_DSN=<production Postgres DSN — never commit the value>
 DENT_OBJECT_STORAGE=s3
 DENT_S3_EMBEDDED=0
-# Railway bucket (preferred Wave 8) — use variable references, not pasted secrets:
-# DENT_S3_ENDPOINT_URL=${{dent-snapshots.ENDPOINT}}   # e.g. https://t3.storageapi.dev
-# DENT_S3_BUCKET=${{dent-snapshots.BUCKET}}           # e.g. dent-snapshots-<hash>
-# DENT_S3_ACCESS_KEY_ID=${{dent-snapshots.ACCESS_KEY_ID}}
-# DENT_S3_SECRET_ACCESS_KEY=${{dent-snapshots.SECRET_ACCESS_KEY}}
-# DENT_S3_REGION=${{dent-snapshots.REGION}}           # e.g. iad / auto
-# DENT_S3_ADDRESSING_STYLE=virtual
-# Or external R2/S3:
+# External R2/S3:
 # DENT_S3_ENDPOINT_URL=https://<account>.r2.cloudflarestorage.com
 # DENT_S3_BUCKET=dent-snapshots
 # DENT_S3_ACCESS_KEY_ID=<secret>
@@ -62,29 +85,35 @@ DENT_S3_EMBEDDED=0
 ```
 
 
-## Flip procedure
+## Flip procedure (unauthorised — do not run)
 
 1. Land code PR (CI green). Parent serializes merge to `vibe/dent-mvp-a7e03e`.
-2. Ensure production Postgres (`Postgres-anLs`) is healthy; durability probe green.
-3. Set production `dent` variables above with `DENT_CUTOVER_AUTHORISED=false`
-   (`railway variable set ... --skip-deploys` until ready).
-4. Bundle + deploy Stage-2 image onto production `dent`:
-
-   ```bash
-   python deploy/bundle.py /tmp/dent-prod-cutover-w7
-   railway up /tmp/dent-prod-cutover-w7 --path-as-root \
-     --service dent --environment production --ci
-   ```
-
-5. Verify `/api/preview-meta` and proxied staging health (200 + fingerprint).
-6. Set `DENT_CUTOVER_AUTHORISED=true` (redeploy/restart). Confirm health JSON
-   reports `"cutover_authorised": true`, `"production": true`.
+2. Founder authorisation is still required. This document does not grant it.
+3. Keep `DENT_CUTOVER_AUTHORISED=false` and production mode OFF until that
+   authorisation exists.
+4. Do not restore Railway. Do not point the public website back at the dead
+   Railway URLs.
+5. After a future authorised deploy, verify `/api/preview-meta` and proxied
+   staging health (200 + fingerprint).
+6. Set `DENT_CUTOVER_AUTHORISED=true` only at an authorised flip moment.
 7. Critical smoke: preview loads; one strike via public API path succeeds.
+   Do not reset the rock; keep current dents.
 
-## Rollback (SQLite MVP)
+Historical Wave 7 Railway deploy (legacy only; do not execute to restore Railway):
+
+```bash
+python deploy/bundle.py /tmp/dent-prod-cutover-w7
+railway up /tmp/dent-prod-cutover-w7 --path-as-root \
+  --service dent --environment production --ci
+```
+
+## Rollback notes (legacy Railway SQLite MVP)
+
+These steps are historical. The Railway URL is dead. Do not use them to restore
+Railway as the live host.
 
 1. Set `DENT_CUTOVER_AUTHORISED=false`.
-2. Restore production `dent` start command to SQLite MVP:
+2. Historical SQLite MVP start command on Railway `dent`:
 
    ```text
    /bin/sh -c "exec uvicorn main:app --host 0.0.0.0 --port $PORT"
@@ -94,20 +123,23 @@ DENT_S3_EMBEDDED=0
    `DENT_DB=/data/dent.db` — the volume file is not deleted by Stage-2.
 3. Unset or leave idle: `DENT_DEPLOYMENT_MODE`, `DENT_STAGING_DSN`,
    `DENT_STAGE21_DSN`, `DENT_OBJECT_STORAGE`, `DENT_S3_*`, `DENT_S3_EMBEDDED`.
-4. Redeploy the previous SQLite image/commit; confirm
-   `https://dent-production-eecd0f14.up.railway.app/` returns HTTP 200 HTML.
+4. The legacy Railway URL
+   `https://dent-production-eecd0f14.up.railway.app/` is dead. Do not treat
+   HTTP 200 on that host as a current health check.
 5. Production Postgres + `/data/minio` may remain for a later retry; they are
    unused by the SQLite path.
 
 ## Notes
 
-- Free-plan Railway could not add Postgres until the mesh-only
-  `dent-rock-preview` service was removed; full Stage-2 preview remains on
-  `dent-rock` (`rock-preview` env only).
-- External object store (Railway bucket / R2 / S3) is the production default:
+- Free-plan Railway historically could not add Postgres until the mesh-only
+  `dent-rock-preview` service was removed; full Stage-2 preview later moved off
+  Railway. Those Railway preview URLs are dead.
+- External object store (R2 / S3) is the production default:
   `DENT_S3_EMBEDDED=0` and a non-loopback endpoint. Production contracts refuse
   `127.0.0.1`/`localhost` unless embedded MinIO is explicitly enabled.
   Embedded MinIO remains an optional fallback when the binary is in the image —
   no durability knob softening.
 - Concurrent launch-slo residual stays **OPEN**; do not soften
   `synchronous_commit` or launch-slo gates.
+- Production mode stays OFF. Snapshots stay OFF this wave. Cutover remains
+  unauthorised.

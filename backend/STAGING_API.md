@@ -3,7 +3,8 @@
 FastAPI surface over the **frozen** `dent_stone_v1.bin`.
 
 - **Not** production SQLite (`main.py`)
-- **Not** Railway production cutover
+- **Not** production cutover (unauthorised). Live public website: https://dent-rock.onrender.com
+- Railway hosts are legacy / dead
 - Two modes: in-memory (default) or durable Postgres via `StrikeService`
 
 ## Modes

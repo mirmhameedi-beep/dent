@@ -1,4 +1,4 @@
-# Keep Railway preview image lean: serve static mesh + server only.
+# Keep the preview image lean: serve static mesh + server only.
 modeling/
 references/
 review/

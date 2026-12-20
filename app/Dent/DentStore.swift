@@ -27,6 +27,11 @@ struct WallEntry: Decodable, Identifiable, Equatable {
 }
 
 enum API {
+    // Legacy sphere client only: `/stone`, `/tap`, `/wall`.
+    // Do not point this URL at Render (https://dent-rock.onrender.com) until the
+    // physical-rock iOS rewrite. Those sphere routes 404 on Render. The Railway
+    // host in this string is a leftover from the old sphere backend and is not
+    // the live public website.
     static let baseURL = URL(string: "https://dent-production-eecd0f14.up.railway.app")!
 }
 

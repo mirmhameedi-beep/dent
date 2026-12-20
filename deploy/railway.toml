@@ -1,7 +1,9 @@
-# Railway config for the combined Dent container (proxy public, staging on localhost).
+# Legacy Railway config for the combined Dent container (proxy public, staging on localhost).
+# Railway is not the live host. Current public website: https://dent-rock.onrender.com
+# Do not restore Railway. Do not use this file as a current live-host claim.
 # Do not use it for the production `dent` service or the read-only preview (root railway.toml).
 #
-# How the staging service is deployed (no git push involved; the repo root is never uploaded):
+# Historical staging deploy (legacy only; Railway URLs are dead):
 #   python deploy/bundle.py <tempdir>
 #   railway up <tempdir> --path-as-root --service dent-rock --environment rock-preview --ci
 # The bundle puts the Dockerfile at its root and this file as its railway.toml.

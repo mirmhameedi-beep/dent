@@ -1,11 +1,15 @@
 # Cutover prep — snapshot workers (infra only)
 
 **Status:** Wave 4–5 prep/lock-in docs retained as historical contract.  
+Railway is **not** the live host. Snapshots stay **OFF** this wave. Production
+cutover remains **unauthorised**. Current public website:
+https://dent-rock.onrender.com  
 Wave 8 **removed** rock-preview Railway service `dent-snapshot-workers-prep` to free a
 free-plan slot for production `dent-snapshot-workers` (see
 [`CUTOVER_PROD_WORKERS.md`](./CUTOVER_PROD_WORKERS.md)). This file is **reference only** —
-do not treat prep cron as production live proof.  
-Wave 7 **production traffic flip** is documented in [`PROD_CUTOVER.md`](./PROD_CUTOVER.md).  
+do not treat prep cron as production live proof. Do not restore Railway.  
+Wave 7 Railway cutover notes are historical and remain **unauthorised**; see
+[`PROD_CUTOVER.md`](./PROD_CUTOVER.md).  
 **Not equivalent:** rock-preview ≠ production cutover.  
 **Lock-in / prep flag:** `DENT_CUTOVER_AUTHORISED=false` on rock-preview workers
 (truthy refused in prep). Production may set truthy only after S3 + DSN
@@ -46,7 +50,7 @@ python -m persistence.snapshot_workers prep-pass \
 
 `--no-publish` stops after durable upload and leaves the job for `recover-publication`.
 
-## Railway prep service (rock-preview)
+## Railway prep service (rock-preview) — historical / removed
 
 **Service name:** `dent-snapshot-workers-prep`  
 **Service id:** `5dbd0fd8-2c6d-4ab5-a6c9-29e82e35fd9e`  
@@ -85,7 +89,7 @@ railway cron list --service dent-snapshot-workers-prep --environment rock-previe
 - Deployment id: `d49f85c8-ce6d-406f-b8db-86e048e555b9` (SUCCESS, exited)
 - Logs: `prep-pass` with `"cutover_authorised": false`, `"dry_run": true`
 - rock-preview DSN durability probe: `synchronous_commit=on`, `fsync=on`, `wal_level=replica`
-- Production `dent` service / public URL **unchanged**
+- Wave 4 historical: Railway production `dent` service / public URL **unchanged** (Railway is now dead; current public website is https://dent-rock.onrender.com)
 
 ### Wave 5 lock-in (no traffic flip)
 

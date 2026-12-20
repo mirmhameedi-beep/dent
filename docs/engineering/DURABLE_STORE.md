@@ -1,7 +1,9 @@
 # Durable completion / idempotency store (production path)
 
 **Status:** Production-path store **hardened** on Stage 2.1 PostgreSQL (`StrikeService` + `strike_idempotency` + `stones`).  
-**Not authorised:** Railway / production cutover, pointing live traffic at physical rock, claiming concurrent p95 &lt; 15 ms met.
+**Not authorised:** production cutover, claiming concurrent p95 &lt; 15 ms met.  
+**Live public website:** https://dent-rock.onrender.com (physical-rock preview; not an authorised production cutover).  
+Railway hosts are legacy / dead. Do not restore Railway.
 
 ## What the store guarantees
 

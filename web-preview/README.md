@@ -4,7 +4,8 @@ Isolated browser preview of the **physics-genesis-frozen** Tripo rock 2 asset
 (`dent_stone_v1.bin`, status `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`, freeze
 2026-12-12). This is **staging / preview only** — founder decisions still record
 `production_cutover: not_authorised` and `main_merge: not_authorised`
-(`backend/physics/assets/ASSET_FREEZE_RECORD.json`).
+(`backend/physics/assets/ASSET_FREEZE_RECORD.json`). The current public website
+is https://dent-rock.onrender.com. Railway preview hosts are legacy / dead.
 
 This package is separate from the legacy SQLite sphere prototype (`backend/main.py`)
 and does not open that database. It loads the frozen canonical physics asset through
@@ -77,7 +78,7 @@ The proxy is the only thing a browser talks to, so it carries the guards. Stagin
 | --- | --- | --- |
 | Restore genesis (`POST /api/staging/reset`) | Not public. Allowed for a direct loopback request (local dev), or with `X-Dent-Admin-Token`, or if you opt in. The page hides the button unless the server says this client may use it. | `DENT_PREVIEW_ADMIN_TOKEN` (when set, the token is always required), `DENT_PREVIEW_PUBLIC_RESET=1` |
 | Rate limits (per client, token bucket) | Strikes 20 burst / 8 per s, density 30 / 8 per s, reads 40 / 10 per s, reset 3 / 20 s. Excess gets `429` with `Retry-After`; nothing is spent. | `DENT_PREVIEW_<STRIKE\|DENSITY\|READ\|RESET>_BURST` and `_PER_SEC` (`BURST=0` turns a limit off) |
-| Client identity behind a reverse proxy | Keyed on the socket peer by default so a forged `X-Forwarded-For` cannot dodge limits. Behind Railway set `DENT_TRUST_PROXY=1` to key on the last forwarded hop. | `DENT_TRUST_PROXY` |
+| Client identity behind a reverse proxy | Keyed on the socket peer by default so a forged `X-Forwarded-For` cannot dodge limits. Behind a trusted reverse proxy (Render, and historically Railway) set `DENT_TRUST_PROXY=1` to key on the last forwarded hop. | `DENT_TRUST_PROXY` |
 | Request size | Strike bodies are capped at 4 KB, reset at 1 KB (`413`). | |
 | Information leaks | `/api/staging/health` is a whitelisted projection (no asset path, stone or principal ids). Upstream failures return a generic 502. | |
 | Browser | CSP (the import map is allowed by hash, no `unsafe-inline` for scripts), `nosniff`, no-referrer, same-origin framing. three.js is vendored under `static/vendor/three` instead of loaded from a CDN. | |
@@ -219,13 +220,18 @@ Rendering cost: the raymarch is the heavy part, so while nobody is interacting (
 in flight or strike effects) the viewer renders at most 30 frames per second; any interaction returns
 it to the display's full rate. The pixel ratio and the look are unchanged. Hidden tabs already pause.
 
-## Railway (isolated preview only)
+## Live preview (Render)
 
-Deploy **only** as a separate service (suggested name `dent-rock-preview`) with:
+The live physical-rock website is https://dent-rock.onrender.com.
 
-- Root directory / watch path aimed at `web-preview/`
-- Start command that serves this preview entrypoint
-- No production DB variables
-- No changes to the existing `dent` production service
+That host is the current public preview. It is **not** an authorised production
+cutover. Production mode stays OFF. Snapshots stay OFF this wave. Keep current
+dents; do not reset the rock.
 
-See `Dockerfile` and `railway.toml` in this folder.
+## Railway (legacy / historical)
+
+Railway preview deploys are **legacy**. The old Railway URLs are dead. Do not
+restore Railway as the live preview.
+
+See `RAILWAY_PREVIEW.md` for the historical Railway notes, and `Dockerfile` /
+`railway.toml` in this folder for leftover Railway config only.

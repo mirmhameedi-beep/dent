@@ -2,9 +2,10 @@
 """Strike latency probe. Standard library only, so it runs inside the container as well as locally.
 
     # inside the deployed container (no network in the numbers):
-    railway ssh --service dent-rock --environment rock-preview -- python web-preview/tools/strike_latency.py
+    # historical Railway: railway ssh --service dent-rock --environment rock-preview -- python web-preview/tools/strike_latency.py
     # from anywhere, against a public URL (includes the network):
-    python web-preview/tools/strike_latency.py --base https://example.up.railway.app --no-direct
+    python web-preview/tools/strike_latency.py --base https://dent-rock.onrender.com --no-direct
+    # generic example host (not live): https://example.up.railway.app
 
 Measures, with the public rate limits untouched (it paces itself under them):
   - strike through the proxy        POST {base}/api/staging/strike_aim
