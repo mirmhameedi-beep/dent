@@ -1,5 +1,4 @@
 import XCTest
-import simd
 @testable import Dent
 
 @MainActor
@@ -256,6 +255,16 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(store.pendingCount, 0)
         XCTAssertEqual(store.marks.count, 1)
         XCTAssertEqual(store.lifeRemaining, 999_999_999)
+    }
+
+    func testStrikeWithoutWorldRayIsRejectedLocally() async {
+        MockURLProtocol.requestHandler = rockHandler()
+        store.enqueueStrike(
+            StrikeAim(u: 0.5, v: 0.5, w: 0.5, toolK: 1, originWorld: [], dirWorld: [])
+        )
+        XCTAssertEqual(store.pendingCount, 0)
+        XCTAssertEqual(queue.strikes().count, 0)
+        XCTAssertFalse(MockURLProtocol.sentPaths().contains("/api/staging/strike_aim"))
     }
 
     func testStrikeAimBodyIncludesRequiredUUIDAndFrozenRay() async {
@@ -808,42 +817,6 @@ final class RockCodecTests: XCTestCase {
     }
 }
 
-final class ModelTests: XCTestCase {
-    func testDentCodableRoundTrip() throws {
-        let dent = Dent(position: CGPoint(x: 0.25, y: 0.75), mac: "abc-1234", at: Date(timeIntervalSince1970: 1_234))
-        let data = try JSONEncoder().encode(dent)
-        let decoded = try JSONDecoder().decode(Dent.self, from: data)
-        XCTAssertEqual(decoded.position.x, dent.position.x, accuracy: 0.0001)
-        XCTAssertEqual(decoded.position.y, dent.position.y, accuracy: 0.0001)
-        XCTAssertEqual(decoded.mac, dent.mac)
-        XCTAssertEqual(decoded.at.timeIntervalSince1970, 1_234, accuracy: 0.001)
-    }
-
-    func testGlobalRoundTrip() {
-        for (u, v) in [(0.13, 0.77), (0.0, 0.5), (0.999, 0.02), (0.5, 1.0), (0.25, 0.999)] {
-            let point = Globe.spherePoint(u: u, v: v)
-            let back = Globe.globe(from: point)
-            XCTAssertEqual(back.u, u, accuracy: 1e-9, "u failed for (\(u), \(v))")
-            XCTAssertEqual(back.v, v, accuracy: 1e-9, "v failed for (\(u), \(v))")
-        }
-    }
-
-    func testRotateInvertsUnrotate() {
-        let point = Globe.spherePoint(u: 0.31, v: 0.64)
-        let rotated = Globe.rotate(point, yaw: 1.234, pitch: -0.432)
-        let back = Globe.unrotate(rotated, yaw: 1.234, pitch: -0.432)
-        XCTAssertLessThan(simd_length(point - back), 1e-9)
-        XCTAssertEqual(simd_length(rotated), 1, accuracy: 1e-12)
-    }
-
-    func testGlobeRejectsOffSphereInput() {
-        let scaled = Globe.spherePoint(u: 0.4, v: 0.6) * 17.0
-        let coordinates = Globe.globe(from: scaled)
-        let standard = Globe.spherePoint(u: 0.4, v: 0.6)
-        XCTAssertEqual(coordinates.u, Globe.globe(from: standard).u, accuracy: 1e-12)
-        XCTAssertEqual(coordinates.v, Globe.globe(from: standard).v, accuracy: 1e-12)
-    }
-}
 
 final class MockURLProtocol: URLProtocol {
     static var requestHandler: ((URLRequest) -> MockResponse?)?

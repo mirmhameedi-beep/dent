@@ -55,9 +55,14 @@ open Dent.xcodeproj
 # Cmd+U to run the unit tests
 ```
 
-Features in this store layer:
+Features:
 - Physical-rock client for https://dent-rock.onrender.com: live 72³ density,
+  Option A ISO 120 volume raymarch, display-only colour volume and `detail.png`,
   serialized delta sync, shared marks, and `POST /api/staging/strike_aim`.
+- The stone is the frozen physical rock, not a SceneKit sphere. Density is the
+  geometry source. Display scars do not mutate density.
+- Tap picking uses a camera ray against ISO 120, then sends that same
+  `origin_world` / `dir_world` with the strike. A miss does not strike.
 - Life is `life_remaining` / `L0` from the server. Pending strikes never spend
   life or paint a scar until the payload says `applied`.
 - Every strike persists `client_strike_uuid` and the original aim
@@ -66,11 +71,11 @@ Features in this store layer:
 - Offline queue, 429 backoff, 422 reject, and completed-stone stop stay in place.
 - Tools: Chisel `1` (default), Hammer `100`, Drill `1000`.
 - Device identity still survives uninstall via Keychain.
-- The physical-rock host has no `/wall`. Unit tests mock the API and never POST
-  `strike_aim` to production.
+- The physical-rock host has no `/wall`. The Wall tab says the shared Wall is
+  not on this host yet. Unit tests mock the API and never POST `strike_aim` to
+  production.
 
-Drawing / SceneKit wiring for the rock lives with the view layer; this README
-section describes the store contract only. Production cutover is not authorised.
+Production cutover is not authorised. Free Render + Neon Free is preview capacity.
 
 ## Backend
 

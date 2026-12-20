@@ -56,7 +56,7 @@ struct Stone3DView: UIViewRepresentable {
 
         func attach(view: MTKView) {
             mtkView = view
-            let meta = RockClientBridge.displayMeta(store)
+            let meta = RockGenesisAssets.displayMeta(store)
             guard let renderer = RockVolumeRenderer(meta: meta) else { return }
             self.renderer = renderer
             view.device = renderer.device
@@ -65,13 +65,13 @@ struct Stone3DView: UIViewRepresentable {
 
         func syncFromStore() {
             guard let renderer else { return }
-            let meta = RockClientBridge.displayMeta(store)
-            let density = RockClientBridge.displayDensity(store)
-            let stamp = "\(RockClientBridge.densityEpoch(store)):\(density.count):\(density.first ?? 0)"
+            let meta = RockGenesisAssets.displayMeta(store)
+            let density = RockGenesisAssets.displayDensity(store)
+            let stamp = "\(store.stateVersion):\(store.densityEpoch ?? ""):\(density.count):\(store.densityReady)"
             renderer.setDensity(density, stamp: stamp, meta: meta)
-            renderer.setColorVolume(RockClientBridge.displayColor(store))
-            renderer.setDetailPNG(RockClientBridge.displayDetail(store))
-            renderer.setMarks(RockClientBridge.marks(store))
+            renderer.setColorVolume(RockGenesisAssets.displayColor(store))
+            renderer.setDetailPNG(RockGenesisAssets.displayDetail(store))
+            renderer.setMarks(store.marks)
         }
 
         @objc func onPan(_ gesture: UIPanGestureRecognizer) {
@@ -121,22 +121,24 @@ struct Stone3DView: UIViewRepresentable {
 
         @objc func onTap(_ gesture: UITapGestureRecognizer) {
             guard let mtkView, let renderer else { return }
+            guard store.densityReady, store.density.count == renderer.meta.densityCount else {
+                store.strikeStatus = "Rock is still loading. Nothing was spent."
+                return
+            }
             let location = gesture.location(in: mtkView)
             let ray = renderer.camera.ray(viewSize: mtkView.bounds.size, tap: location)
             let hit = RockVolumePicker.pickIsoHit(
                 rayOrigin: ray.origin,
                 rayDirection: ray.direction,
-                density: renderer.density,
+                density: store.density,
                 meta: renderer.meta
             )
-            guard let aim = RockVolumePicker.strikeAim(
-                from: hit,
-                toolK: RockSessionState.shared.selectedToolK
-            ) else { return }
-            UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-            // Miss already returned. Adapter keeps strikes off so this branch never hits the live rock.
-            guard RockClientBridge.strikesEnabled(store) else { return }
-            RockClientBridge.enqueueStrike(store, aim)
+            guard let aim = RockVolumePicker.strikeAim(from: hit, toolK: store.selectedToolK) else { return }
+            let before = store.pendingCount
+            store.enqueueStrike(aim)
+            if store.pendingCount > before {
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            }
         }
     }
 }

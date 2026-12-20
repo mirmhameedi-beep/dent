@@ -18,7 +18,12 @@ struct RootView: View {
         .tint(.white)
         .task {
             await store.refresh()
-            await RockClientBridge.syncDensity(store)
+            while !Task.isCancelled {
+                let delay = max(store.pollMs, 1000)
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard !Task.isCancelled else { break }
+                await store.pollSharedRock()
+            }
         }
     }
 }

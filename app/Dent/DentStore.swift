@@ -23,6 +23,8 @@ final class DentStore: ObservableObject {
     @Published var coolingDown = false
     @Published var strikeStatus: String?
     @Published var strikesEnabled = false
+    @Published var pollMs: Int = 4000
+    @Published var densityReady = false
 
     var displayLifeSpent: Int64 {
         if let spent = lifeSpentFromServer { return max(0, spent) }
@@ -47,6 +49,7 @@ final class DentStore: ObservableObject {
     private var colorAssetHash: String?
     private var detailAssetHash: String?
     private var lifeSpentFromServer: Int64?
+    private var previewMetaLoaded = false
 
     init(
         baseURL: URL = API.baseURL,
@@ -70,6 +73,14 @@ final class DentStore: ObservableObject {
         await flushPending()
     }
 
+    func pollSharedRock() async {
+        await loadPreviewMeta()
+        await loadStone()
+        await syncDensity()
+        await loadMarks()
+        await flushPending()
+    }
+
     func setTool(_ k: Int) {
         guard RockGrid.permittedTools.contains(k) else { return }
         selectedToolK = k
@@ -77,15 +88,18 @@ final class DentStore: ObservableObject {
 
     func enqueueStrike(_ aim: StrikeAim) {
         guard !stoneComplete else { return }
+        if previewMetaLoaded && !strikesEnabled {
+            strikeStatus = "Strikes are paused on this host. Nothing was spent."
+            return
+        }
         pendingCount = pendingStore.count
         var frozen = aim
         if !RockGrid.permittedTools.contains(frozen.toolK) {
             frozen.toolK = selectedToolK
         }
-        let originEmpty = frozen.originWorld.isEmpty
-        let dirEmpty = frozen.dirWorld.isEmpty
-        guard (originEmpty && dirEmpty) || frozen.hasPairedWorldRay else {
+        guard frozen.hasPairedWorldRay else {
             rejection = "Strike aim needs origin_world and dir_world together"
+            strikeStatus = "Tap the visible rock surface. Nothing was spent."
             return
         }
         let pending = PendingStrike(aim: frozen)
@@ -186,7 +200,9 @@ final class DentStore: ObservableObject {
             reachable = true
             if meta.ok {
                 strikesEnabled = meta.strikesEnabled
+                previewMetaLoaded = true
             }
+            if meta.pollMs > 0 { pollMs = meta.pollMs }
             if meta.l0 > 0 { l0 = meta.l0 }
             if let remaining = meta.lifeRemaining {
                 applyLife(remaining: remaining, spent: nil, l0: meta.l0, version: meta.stateVersion, completed: remaining <= 0)
@@ -235,12 +251,7 @@ final class DentStore: ObservableObject {
             reachable = true
         } catch {
             if volumeMeta == nil {
-                volumeMeta = VolumeMeta(
-                    gridL: RockGrid.densityL,
-                    origin: RockGrid.defaultOrigin,
-                    span: RockGrid.defaultSpan,
-                    isoLevel: RockGrid.defaultISO
-                )
+                volumeMeta = .frozenGenesis
             }
         }
     }
@@ -315,6 +326,7 @@ final class DentStore: ObservableObject {
             loadedDensityVersion = live.version
             densityEpoch = live.epoch
             densityLoaded = true
+            densityReady = true
             if let remaining = live.lifeRemaining {
                 applyLife(remaining: remaining, spent: nil, l0: l0, version: live.version, completed: remaining <= 0)
             }
@@ -328,6 +340,7 @@ final class DentStore: ObservableObject {
             if let fallback = try? await api.staticDensity() {
                 density = fallback
                 densityLoaded = true
+                densityReady = true
             }
         }
     }
@@ -449,9 +462,7 @@ final class DentStore: ObservableObject {
 
     private func post(_ pending: PendingStrike) async -> Submission {
         guard UUID(uuidString: pending.id.uuidString) != nil else { return .rejected }
-        let originEmpty = pending.aim.originWorld.isEmpty
-        let dirEmpty = pending.aim.dirWorld.isEmpty
-        guard (originEmpty && dirEmpty) || pending.aim.hasPairedWorldRay else { return .rejected }
+        guard pending.aim.hasPairedWorldRay else { return .rejected }
         do {
             let response = try await api.strikeAim(pending)
             switch response.status {

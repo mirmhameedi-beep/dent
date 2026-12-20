@@ -1,7 +1,7 @@
 import Foundation
 
 /// Bundled frozen Option A display assets. Density here is genesis fallback only;
-/// live play uses the store density once Subagent A publishes it.
+/// live play uses the store density after the physical-rock host responds.
 enum RockGenesisAssets {
     static let densityName = "dent_density_f32"
     static let colorName = "dent_color_rgba8"
@@ -25,6 +25,29 @@ enum RockGenesisAssets {
 
     static func detailPNG() -> Data? {
         data(name: detailName, ext: "png")
+    }
+
+    @MainActor
+    static func displayMeta(_ store: DentStore) -> VolumeMeta {
+        if let meta = store.volumeMeta, meta.isUsable { return meta }
+        return .frozenGenesis
+    }
+
+    @MainActor
+    static func displayDensity(_ store: DentStore) -> [Float] {
+        let meta = displayMeta(store)
+        if store.density.count == meta.densityCount { return store.density }
+        return densityFloats()
+    }
+
+    @MainActor
+    static func displayColor(_ store: DentStore) -> Data? {
+        store.colorVolume ?? colorVolume()
+    }
+
+    @MainActor
+    static func displayDetail(_ store: DentStore) -> Data? {
+        store.detailPNG ?? detailPNG()
     }
 
     private static func data(name: String, ext: String) -> Data? {

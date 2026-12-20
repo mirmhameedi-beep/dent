@@ -52,7 +52,7 @@ struct StoneView: View {
                             Text("\(store.pendingCount) queued strikes sending...")
                                 .font(.caption2)
                                 .foregroundColor(.gray)
-                        } else if let status = RockClientBridge.strikeStatus(store) {
+                        } else if let status = store.strikeStatus {
                             Text(status)
                                 .font(.caption2)
                                 .foregroundColor(.gray)
@@ -68,14 +68,12 @@ struct StoneView: View {
         }
         .onAppear {
             withAnimation(.easeIn(duration: 0.6)) { pulse = true }
-            Task { await RockClientBridge.syncDensity(store) }
         }
     }
 }
 
 struct ToolRow: View {
     @EnvironmentObject private var store: DentStore
-    @ObservedObject private var session = RockSessionState.shared
 
     private let tools: [(name: String, k: Int)] = [
         ("Chisel", 1),
@@ -86,10 +84,9 @@ struct ToolRow: View {
     var body: some View {
         HStack(spacing: 10) {
             ForEach(tools, id: \.k) { tool in
-                let selected = session.selectedToolK == tool.k
+                let selected = store.selectedToolK == tool.k
                 Button {
-                    session.setTool(tool.k)
-                    RockClientBridge.setTool(store, tool.k)
+                    store.setTool(tool.k)
                 } label: {
                     Text("\(tool.name) · \(tool.k)")
                         .font(.system(.caption, design: .monospaced))
@@ -112,8 +109,8 @@ struct ProgressHeader: View {
     @EnvironmentObject private var store: DentStore
 
     var body: some View {
-        let remaining = RockClientBridge.lifeRemaining(store)
-        let cap = max(RockClientBridge.l0(store), 1)
+        let remaining = store.lifeRemaining
+        let cap = max(store.l0, 1)
         VStack(spacing: 6) {
             Text(human(remaining))
                 .font(.system(size: 34, weight: .bold, design: .monospaced))

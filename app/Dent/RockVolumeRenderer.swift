@@ -50,7 +50,7 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     var marks: [RockMarkPaint.PaintMark] = []
     var densityStamp: String = ""
     private var uploadedDensityStamp = ""
-    private var uploadedMarkCount = -1
+    private var uploadedMarkStamp = ""
     private var uploadedColorBytes = -1
     private var uploadedDetailBytes = -1
 
@@ -200,7 +200,7 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
         if densityStamp != uploadedDensityStamp || densityTex == nil {
             uploadDensity()
         }
-        if marks.count != uploadedMarkCount {
+        if markStamp() != uploadedMarkStamp {
             uploadMarks()
         }
     }
@@ -238,7 +238,11 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
                 bytesPerRow: RockMarkPaint.maxMarks * 4 * MemoryLayout<Float>.size
             )
         }
-        uploadedMarkCount = marks.count
+        uploadedMarkStamp = markStamp()
+    }
+
+    private func markStamp() -> String {
+        marks.map { "\($0.x),\($0.y),\($0.z),\($0.rd)" }.joined(separator: ";")
     }
 
     private func buildPipeline() {
