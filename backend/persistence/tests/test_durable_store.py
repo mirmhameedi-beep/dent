@@ -53,6 +53,7 @@ def test_session_durability_contract_on_product_path(clean_db):
         settings = assert_session_durability(conn)
     assert settings["synchronous_commit"] == REQUIRED_SYNCHRONOUS_COMMIT
     assert settings["fsync"] == REQUIRED_FSYNC
+    assert "synchronous_standby_names" in settings
     close_all_pools()
 
 

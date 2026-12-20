@@ -1057,7 +1057,8 @@ def _parser() -> argparse.ArgumentParser:
         description=(
             "Fail-closed check for production/prep env contracts. Production "
             "requires DENT_OBJECT_STORAGE=s3 and a DSN with "
-            "synchronous_commit=on, fsync=on, wal_level replica|logical. "
+            "synchronous_commit=on, wal_level replica|logical, and either "
+            "fsync=on or Neon fsync=off with walproposer. "
             "Prep refuses a truthy DENT_CUTOVER_AUTHORISED. Wave 7 production "
             "may emit cutover_authorised=true when the deliberate flip flag is "
             "set after those contracts pass. Does not mutate stores or flip "

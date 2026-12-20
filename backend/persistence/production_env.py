@@ -20,7 +20,8 @@ a truthy flag so preview workers cannot declare production cutover.
 - ``production`` / ``prod`` — live cutover target. Object storage defaults
   to requiring ``s3`` (unset is refused). Memory is never allowed. DSN must
   pass ``durability.assert_session_durability`` (synchronous_commit=on,
-  fsync=on, wal_level replica|logical). Truthy ``DENT_CUTOVER_AUTHORISED``
+  wal_level replica|logical; fsync=on **or** Neon fsync=off with
+  synchronous_standby_names=walproposer). Truthy ``DENT_CUTOVER_AUTHORISED``
   is accepted only after those contracts pass.
 """
 from __future__ import annotations
@@ -235,7 +236,8 @@ def assert_production_dsn_durability(dsn: str) -> dict[str, str]:
     """Connect and fail closed unless Wave 3 durability settings hold.
 
     Matches ``persistence/durability.py``:
-    ``synchronous_commit=on``, ``fsync=on``, ``wal_level`` ∈ {replica, logical}.
+    ``synchronous_commit=on``, ``wal_level`` ∈ {replica, logical}, and either
+    ``fsync=on`` or Neon ``fsync=off`` with ``synchronous_standby_names=walproposer``.
     Never weakens settings.
     """
     if not (dsn or "").strip():
@@ -320,7 +322,8 @@ def production_env_contract_doc() -> str:
         "DENT_S3_ACCESS_KEY_ID / DENT_S3_SECRET_ACCESS_KEY\n"
         "  DENT_STAGE21_DSN=<postgres url with "
         f"synchronous_commit={REQUIRED_SYNCHRONOUS_COMMIT}, "
-        f"fsync={REQUIRED_FSYNC}, "
+        f"fsync={REQUIRED_FSYNC} or Neon fsync=off+"
+        "synchronous_standby_names=walproposer, "
         f"wal_level in {sorted(ALLOWED_WAL_LEVELS)}>\n"
         "  DENT_STAGING_ALLOW_RESET must stay unset/off\n"
         "Prep workers (rock-preview): "

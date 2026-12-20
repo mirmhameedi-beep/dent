@@ -9,7 +9,7 @@
 |---|---|
 | PostgreSQL is authoritative | In-memory `StoneState` is a hot cache only |
 | Evaluate → persist → `COMMIT` → apply | Failed TX never advances memory |
-| Durable COMMIT | Session must keep `synchronous_commit=on`, `fsync=on`, `wal_level` ∈ {`replica`,`logical`} (`persistence/durability.py`; enforced on pool configure + direct sessions) |
+| Durable COMMIT | Session must keep `synchronous_commit=on`, `wal_level` ∈ {`replica`,`logical`}, and either `fsync=on` or Neon `fsync=off` + `synchronous_standby_names=walproposer` (`persistence/durability.py`; enforced on pool configure + direct sessions) |
 | Exactly-once scoped UUID | PK `(stone_id, principal_id, client_strike_uuid)`; retries replay; payload mismatch → 409 |
 | D3 permanent UUID retention | Compaction **tombstones** full responses after grace; product code never `DELETE`s `strike_idempotency` rows |
 | Terminal completion | `stones.completed` / `completed_at` durable; further strikes record `outcome_kind=completed` (no new event) |
