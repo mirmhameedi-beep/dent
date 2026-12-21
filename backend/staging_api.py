@@ -72,6 +72,13 @@ from staging_mark_store import (
     ensure_postgres_schema,
 )
 from staging_marks import MarkLog
+from staging_wall import (
+    WALL_DEFAULT_LIMIT,
+    MemoryWallStore,
+    PostgresWallStore,
+    WallStore,
+    clamp_wall_limit,
+)
 
 _ASSET_DEFAULT = Path(__file__).resolve().parent / "physics" / "assets" / "dent_stone_v1.bin"
 _DEFAULT_STONE_ID = uuid.UUID("00000000-0000-4000-8000-000000000001")
@@ -112,6 +119,8 @@ class _Runtime:
     delta_log: Any = field(default_factory=lambda: DeltaLog(GRID_L, DFIX) if DeltaLog is not None else None)
     mark_log: MarkLog = field(default_factory=MarkLog)
     mark_store: MarkStore | None = None
+    wall_store: WallStore | None = None
+    memory_idempotency: dict[uuid.UUID, dict[str, Any]] = field(default_factory=dict)
     connectivity_cache: tuple[tuple[int, int], tuple[int, int]] | None = None
 
 
@@ -355,6 +364,7 @@ def _boot_durable(asset: LoadedStoneAsset) -> None:
 
     _RT.svc = StrikeService(_RT.dsn, asset, _RT.asset_path, cache=StoneCache())
     _RT.mark_store = PostgresMarkStore(_RT.svc.connection)
+    _RT.wall_store = PostgresWallStore(_RT.svc.connection)
     _RT.svc.bootstrap_stone(_RT.stone_id)
     _hydrate_cache_to_tip()
     _hydrate_marks()
@@ -367,6 +377,8 @@ def _boot_memory() -> None:
     _RT.mode = "staging_in_memory"
     _RT.state = _load_genesis_memory()
     _RT.mark_store = FileMarkStore()
+    _RT.wall_store = MemoryWallStore()
+    _RT.memory_idempotency = {}
     _hydrate_marks()
 
 
@@ -374,6 +386,8 @@ def _delete_durable_stone() -> None:
     """Remove staging stone row + dependents (child tables first)."""
     assert _RT.svc is not None
     tables = (
+        "wall_strike_contributors",
+        "wall_contributors",
         "staging_display_marks",
         "snapshot_jobs",
         "stone_snapshots",
@@ -477,6 +491,9 @@ class StrikeIn(BaseModel):
         default=None,
         description="Required for durable idempotency; optional tracing in memory mode",
     )
+    contributor_id: uuid.UUID = Field(
+        description="Required Wall contributor UUID. Missing or invalid => 422.",
+    )
     origin_fix: tuple[int, int, int]
     dir_fix: tuple[int, int, int]
     tool_k: int = Field(description="Permitted tools: 1, 100, or 1000")
@@ -500,6 +517,9 @@ class AimNormIn(BaseModel):
     w: float = Field(ge=0.0, le=1.0)
     tool_k: int = 1
     client_strike_uuid: str | None = None
+    contributor_id: uuid.UUID = Field(
+        description="Required Wall contributor UUID. Missing or invalid => 422.",
+    )
     origin_world: tuple[float, float, float] | None = Field(
         default=None,
         description="Optional camera/world origin so a viewer click can strike the visible face",
@@ -871,6 +891,37 @@ def marks(
     return snap
 
 
+def _wall_store() -> WallStore:
+    if _RT.wall_store is None:
+        raise HTTPException(status_code=503, detail="staging wall not loaded")
+    return _RT.wall_store
+
+
+def _record_wall_contribution(
+    *,
+    contributor_id: uuid.UUID,
+    event_seq: int,
+    client_strike_uuid: uuid.UUID,
+) -> None:
+    """Map an accepted applied strike to a contributor. Replay is a no-op insert."""
+    _wall_store().record_accepted(
+        stone_id=_RT.stone_id,
+        contributor_id=contributor_id,
+        event_seq=int(event_seq),
+        client_strike_uuid=client_strike_uuid,
+    )
+
+
+@app.get("/staging/wall")
+def wall(
+    limit: int = Query(default=WALL_DEFAULT_LIMIT, ge=1),
+    x_dent_staging_token: str | None = Header(default=None, alias="X-Dent-Staging-Token"),
+) -> dict[str, Any]:
+    """Ranked physical-rock Wall. Public ids only; no raw contributor UUID."""
+    _require_staging_auth(x_dent_staging_token)
+    return _wall_store().snapshot(_RT.stone_id, limit=clamp_wall_limit(limit))
+
+
 def _record_display_mark(
     *,
     hit_point_fix: Any,
@@ -916,6 +967,9 @@ def reset(
             _RT.delta_log.reset(_epoch(_RT.density_gen))
         _RT.mark_log.reset(_epoch(_RT.density_gen))
         _clear_persisted_marks()
+        if _RT.wall_store is not None:
+            _RT.wall_store.clear(_RT.stone_id)
+        _RT.memory_idempotency.clear()
         if _RT.svc is not None:
             _delete_durable_stone()
             _RT.svc.bootstrap_stone(_RT.stone_id)
@@ -987,11 +1041,19 @@ def _apply_strike_memory(
     dir_fix: tuple[int, int, int],
     tool_k: int,
     client_strike_uuid: str | None,
+    contributor_id: uuid.UUID,
 ) -> dict[str, Any]:
     if tool_k not in PERMITTED_TOOLS:
         raise HTTPException(status_code=422, detail=f"tool_k must be one of {PERMITTED_TOOLS}")
 
+    cuid = _parse_client_uuid(client_strike_uuid, required=False)
     with _RT.lock:
+        prior = _RT.memory_idempotency.get(cuid)
+        if prior is not None:
+            replay = dict(prior)
+            replay["applied"] = False
+            replay["idempotent_replay"] = True
+            return replay
         st = _stone_memory()
         version_before = st.state_version
         prop = st.evaluate_strike(origin_fix, dir_fix, tool_k)
@@ -1008,14 +1070,19 @@ def _apply_strike_memory(
                 k_eff=prop.k_eff,
                 state_version=st.state_version,
             )
+            _record_wall_contribution(
+                contributor_id=contributor_id,
+                event_seq=st.state_version,
+                client_strike_uuid=cuid,
+            )
 
         # The changed cells are not echoed here: viewers fetch them from GET /staging/delta.
-        return {
+        body = {
             "ok": prop.ok,
             "applied": applied,
             "reason": prop.reason,
             "detail": prop.detail,
-            "client_strike_uuid": client_strike_uuid or str(uuid.uuid4()),
+            "client_strike_uuid": str(cuid),
             "k_req": prop.k_req,
             "k_eff": prop.k_eff,
             "allowance_dfix": prop.allowance_dfix,
@@ -1031,6 +1098,8 @@ def _apply_strike_memory(
             "idempotent_replay": False,
             "display_marks": display_marks,
         }
+        _RT.memory_idempotency[cuid] = dict(body)
+        return body
 
 
 def _apply_strike_durable(
@@ -1038,6 +1107,7 @@ def _apply_strike_durable(
     dir_fix: tuple[int, int, int],
     tool_k: int,
     client_strike_uuid: str | None,
+    contributor_id: uuid.UUID,
 ) -> Response:
     from persistence.contracts import AuthenticatedPrincipal, StrikeRequest
 
@@ -1069,6 +1139,15 @@ def _apply_strike_durable(
             k_eff=result.k_eff,
             state_version=int(after.get("state_version") or 0),
         )
+    # Record contributor only on newly applied accepted strikes.
+    # Replay must not double-count, and must not backfill identity onto
+    # pre-contributor events that used only the shared staging principal.
+    if applied and result.event_seq is not None:
+        _record_wall_contribution(
+            contributor_id=contributor_id,
+            event_seq=int(result.event_seq),
+            client_strike_uuid=cuid,
+        )
     body: dict[str, Any] = {
         "ok": bool(result.payload.get("ok", result.outcome_kind == "accepted")),
         "applied": applied,
@@ -1098,10 +1177,15 @@ def _apply_strike(
     dir_fix: tuple[int, int, int],
     tool_k: int,
     client_strike_uuid: str | None,
+    contributor_id: uuid.UUID,
 ) -> Any:
     if _RT.svc is not None:
-        return _apply_strike_durable(origin_fix, dir_fix, tool_k, client_strike_uuid)
-    return _apply_strike_memory(origin_fix, dir_fix, tool_k, client_strike_uuid)
+        return _apply_strike_durable(
+            origin_fix, dir_fix, tool_k, client_strike_uuid, contributor_id
+        )
+    return _apply_strike_memory(
+        origin_fix, dir_fix, tool_k, client_strike_uuid, contributor_id
+    )
 
 
 @app.post("/staging/strike")
@@ -1115,6 +1199,7 @@ def strike(
         payload.dir_fix,
         payload.tool_k,
         payload.client_strike_uuid,
+        payload.contributor_id,
     )
 
 
@@ -1137,14 +1222,18 @@ def strike_aim(
     if payload.origin_world is not None and payload.dir_world is not None:
         origin = _world_vec_to_fix(payload.origin_world)
         direction = _dir_world_to_fix(payload.dir_world)
-        return _apply_strike(origin, direction, payload.tool_k, payload.client_strike_uuid)
+        return _apply_strike(
+            origin, direction, payload.tool_k, payload.client_strike_uuid, payload.contributor_id
+        )
     target = _world_from_uvw(payload.u, payload.v, payload.w)
     # Approach from +Y outside the volume.
     origin = (target[0], int(ORIGIN_FIX - SPAN_FIX // 2), target[2])
     direction = (target[0] - origin[0], target[1] - origin[1], target[2] - origin[2])
     if direction == (0, 0, 0):
         direction = (0, FIX, 0)
-    return _apply_strike(origin, direction, payload.tool_k, payload.client_strike_uuid)
+    return _apply_strike(
+        origin, direction, payload.tool_k, payload.client_strike_uuid, payload.contributor_id
+    )
 
 
 @app.get("/")
@@ -1159,5 +1248,6 @@ def root() -> dict[str, Any]:
         "strike_aim": "POST /staging/strike_aim",
         "density": "GET /staging/density",
         "marks": "GET /staging/marks",
+        "wall": "GET /staging/wall",
         "reset": "POST /staging/reset",
     }

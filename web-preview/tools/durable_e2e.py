@@ -38,6 +38,7 @@ DSN = os.environ.get(
 )
 STG_PORT, WEB_PORT = 8091, 8081
 STONE_ID, PRINCIPAL_ID = str(uuid.uuid4()), str(uuid.uuid4())
+CONTRIBUTOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 failures: list[str] = []
 
@@ -102,6 +103,8 @@ def cleanup_stone() -> None:
     import psycopg
 
     tables = (
+        "wall_strike_contributors",
+        "wall_contributors",
         "staging_display_marks",
         "snapshot_jobs",
         "stone_snapshots",
@@ -153,15 +156,44 @@ def main() -> int:
         # 1. a few real strikes through the proxy.
         spent = 0
         first_uuid = str(uuid.uuid4())
-        first_body = {"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1000, "client_strike_uuid": first_uuid}
+        first_body = {
+            "u": 0.5,
+            "v": 0.45,
+            "w": 0.55,
+            "tool_k": 1000,
+            "client_strike_uuid": first_uuid,
+            "contributor_id": CONTRIBUTOR_ID,
+        }
         for i, (u, w) in enumerate([(0.5, 0.55), (0.35, 0.5), (0.6, 0.4)]):
-            body = first_body if i == 0 else {"u": u, "v": 0.45, "w": w, "tool_k": 100, "client_strike_uuid": str(uuid.uuid4())}
+            body = first_body if i == 0 else {
+                "u": u,
+                "v": 0.45,
+                "w": w,
+                "tool_k": 100,
+                "client_strike_uuid": str(uuid.uuid4()),
+                "contributor_id": CONTRIBUTOR_ID,
+            }
             st, raw, _ = http("POST", f"{base}/strike_aim", body)
             pl = json.loads(raw)
             if st == 200 and pl.get("applied"):
                 spent += int(pl["k_eff"])
         stone = jget(f"{base}/stone")
         check("strikes accepted and ledger exact", stone["life_spent"] == spent and spent > 0, f"spent={spent}")
+        public_id = hashlib.sha256(CONTRIBUTOR_ID.encode("utf-8")).hexdigest()[:8]
+        wall = jget(f"{base}/wall")
+        wall_blob = json.dumps(wall)
+        check(
+            "accepted strikes appear on the public Wall",
+            wall.get("ok") is True
+            and wall.get("contributor_count") == 1
+            and wall.get("entries")
+            and wall["entries"][0].get("public_id") == public_id
+            and int(wall["entries"][0].get("strike_count") or 0) >= 1
+            and CONTRIBUTOR_ID not in wall_blob
+            and STONE_ID not in wall_blob,
+            wall_blob,
+        )
+        wall_strikes = int(wall["entries"][0]["strike_count"])
 
         # 1b. delta: patch the baseline with what the strikes changed; must equal the full density.
         st, raw, hdr = http("GET", f"{base}/delta?since={v0}&epoch={epoch0}")
@@ -187,6 +219,13 @@ def main() -> int:
             st == 200 and pl.get("idempotent_replay") is True and after["life_spent"] == before["life_spent"],
             f"replay={pl.get('idempotent_replay')}",
         )
+        wall_after_replay = jget(f"{base}/wall")
+        check(
+            "idempotent replay does not double-count the Wall",
+            wall_after_replay.get("contributor_count") == 1
+            and int(wall_after_replay["entries"][0]["strike_count"]) == wall_strikes,
+            json.dumps(wall_after_replay),
+        )
 
         # 3. restart survival.
         v_before = after["state_version"]
@@ -207,7 +246,18 @@ def main() -> int:
         st, _, _ = http("GET", f"{base}/delta?since={v_before}&epoch={epoch0}")
         check("delta after a staging restart asks the viewer to resync (410)", st == 410, str(st))
         # strike again after restart: continues the same ledger.
-        st, raw, _ = http("POST", f"{base}/strike_aim", {"u": 0.5, "v": 0.45, "w": 0.5, "tool_k": 1, "client_strike_uuid": str(uuid.uuid4())})
+        st, raw, _ = http(
+            "POST",
+            f"{base}/strike_aim",
+            {
+                "u": 0.5,
+                "v": 0.45,
+                "w": 0.5,
+                "tool_k": 1,
+                "client_strike_uuid": str(uuid.uuid4()),
+                "contributor_id": CONTRIBUTOR_ID,
+            },
+        )
         pl = json.loads(raw)
         cont = jget(f"{base}/stone")
         check(
@@ -222,6 +272,14 @@ def main() -> int:
         check("refused reset left the stone intact", guard["life_spent"] == cont["life_spent"])
         st, raw, _ = http("POST", f"{base}/reset", None)
         check("local reset restores genesis", st == 200 and json.loads(raw)["state"]["life_spent"] == 0, str(st))
+        wall_after_reset = jget(f"{base}/wall")
+        check(
+            "local reset clears the throwaway Wall",
+            wall_after_reset.get("ok") is True
+            and wall_after_reset.get("contributor_count") == 0
+            and wall_after_reset.get("entries") == [],
+            json.dumps(wall_after_reset),
+        )
     finally:
         for p in procs:
             p.kill()

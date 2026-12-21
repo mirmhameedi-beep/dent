@@ -36,8 +36,9 @@ web-preview/  Physical-rock browser preview (staging only; not production cutove
 
 The iOS store talks to the **physical-rock preview** at
 https://dent-rock.onrender.com (`/api/preview-meta`, `/api/staging/*`, `/mesh/*`).
-Sphere routes `/stone`, `/tap`, and `/wall` are not used. This is the staging
-preview host, **not** a production cutover. Keep current dents; do not reset the rock.
+The shared Wall is `GET /api/staging/wall` on that host. Sphere routes `/stone`,
+`/tap`, and `/wall` are not used. This is the staging preview host, **not** a
+production cutover. Keep current dents; do not reset the rock.
 
 Render Free can sleep for about 15 minutes and take about a minute to wake.
 The client uses generous timeouts (90s request / 180s resource) so a wake delay
@@ -70,9 +71,16 @@ Features:
   pose cannot rewrite a queued ray. Idempotent replay does not spend a second dent.
 - Offline queue, 429 backoff, 422 reject, and completed-stone stop stay in place.
 - Tools: Chisel `1` (default), Hammer `100`, Drill `1000`.
-- Device identity still survives uninstall via Keychain.
-- The physical-rock host has no `/wall`. The Wall tab says the shared Wall is
-  not on this host yet. Unit tests mock the API and never POST `strike_aim` to
+- Device identity still survives uninstall via Keychain. That Keychain
+  `DeviceID` is sent as `contributor_id` on every `POST /api/staging/strike_aim`.
+  Queued strikes persist the same `contributor_id` and `client_strike_uuid`.
+- The shared Wall lives on the physical-rock host
+  https://dent-rock.onrender.com via `GET /api/staging/wall`. The Wall tab
+  lists public contributor ids (`public_id`), strike/dent counts, and last
+  contribution time. If earlier dents have no contributor identity, the Wall
+  says so. It does not invent names and does not call the legacy SQLite `/wall`.
+  Bundled genesis density may still draw the rock, but taps stay blocked until
+  live density is ready. Unit tests mock the API and never POST `strike_aim` to
   production.
 
 Production cutover is not authorised. Free Render + Neon Free is preview capacity.

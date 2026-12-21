@@ -636,6 +636,27 @@ def proxy_marks(request: Request):
     return _shared_response(entry, False)
 
 
+_WALL_LIMIT_RE = re.compile(r"^[0-9]{1,3}$")
+
+
+@app.get("/api/staging/wall")
+def proxy_wall(request: Request):
+    """Public physical-rock Wall. Read-rate-limited. Reset/recover stay off this proxy."""
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
+    raw_limit = request.query_params.get("limit")
+    path = "/staging/wall"
+    cache_key: tuple = ("wall",)
+    if raw_limit is not None and raw_limit != "":
+        if not _WALL_LIMIT_RE.fullmatch(raw_limit):
+            return JSONResponse({"ok": False, "reason": "bad_query"}, status_code=422)
+        path = f"/staging/wall?limit={int(raw_limit)}"
+        cache_key = ("wall", int(raw_limit))
+    entry = _READS.fetch(cache_key, lambda: _staging_request("GET", path))
+    return _shared_response(entry, False)
+
+
 @app.post("/api/staging/strike_aim")
 async def proxy_strike_aim(request: Request):
     limited = _rate_limited(request, "strike")

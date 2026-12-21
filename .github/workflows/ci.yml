@@ -314,7 +314,7 @@ jobs:
           curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/
           curl -fsS -X POST http://127.0.0.1:8080/api/staging/strike_aim \
             -H 'Content-Type: application/json' \
-            -d '{"u":0.5,"v":0.45,"w":0.55,"tool_k":100}' | grep -q ordinary_carve
+            -d '{"u":0.5,"v":0.45,"w":0.55,"tool_k":100,"contributor_id":"11111111-1111-4111-8111-111111111111"}' | grep -q ordinary_carve
           # the compiled fast core must be the one in use (not the pure-Python fallback)
           docker exec -w /app/backend dent python -c \
             "from physics.carving import HAS_FAST_CORE; assert HAS_FAST_CORE; print('fast core active')"
@@ -324,7 +324,7 @@ jobs:
           import json, time, urllib.request
           lat = []
           for i in range(30):
-              body = json.dumps({"u": 0.2 + 0.02 * i, "v": 0.45, "w": 0.55, "tool_k": 1}).encode()
+              body = json.dumps({"u": 0.2 + 0.02 * i, "v": 0.45, "w": 0.55, "tool_k": 1, "contributor_id": "11111111-1111-4111-8111-111111111111"}).encode()
               req = urllib.request.Request("http://127.0.0.1:8080/api/staging/strike_aim", body,
                                            {"Content-Type": "application/json"})
               t = time.perf_counter(); urllib.request.urlopen(req).read(); lat.append((time.perf_counter() - t) * 1000)

@@ -111,6 +111,23 @@ struct MarksSnapshot: Equatable {
     var marks: [RockMark]
 }
 
+struct WallEntry: Equatable, Identifiable {
+    var publicId: String
+    var strikeCount: Int
+    var dentCount: Int
+    var lastContributionAt: String
+
+    var id: String { publicId }
+}
+
+struct WallSnapshot: Equatable {
+    var ok: Bool
+    var limit: Int
+    var contributorCount: Int
+    var unattributedStrikes: Int
+    var entries: [WallEntry]
+}
+
 struct DensityVolume: Equatable {
     var values: [Float]
     var version: Int64

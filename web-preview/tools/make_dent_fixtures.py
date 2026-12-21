@@ -36,7 +36,16 @@ def main() -> int:
         for name, (k, (u, v, w)) in AIMS.items():
             client.post("/staging/reset")
             before = density(client)
-            res = client.post("/staging/strike_aim", json={"u": u, "v": v, "w": w, "tool_k": k}).json()
+            res = client.post(
+                "/staging/strike_aim",
+                json={
+                    "u": u,
+                    "v": v,
+                    "w": w,
+                    "tool_k": k,
+                    "contributor_id": "11111111-1111-4111-8111-111111111111",
+                },
+            ).json()
             after = density(client)
             idx = np.flatnonzero(before != after)
             out[name] = {
