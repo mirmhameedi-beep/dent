@@ -1,0 +1,34 @@
+{
+  "format": "dent_normal_rgba8_v1",
+  "band_density_cells": 3,
+  "band_voxels": 1707048,
+  "grid_l": 192,
+  "dtype": "uint8_rgba",
+  "order": "three_data3d_xyz_x_fastest",
+  "channels": "rgb=world_normal_physics_xyz_encoded, a=roughness",
+  "origin": [
+    -1.05,
+    -1.05,
+    -1.05
+  ],
+  "span": [
+    2.1,
+    2.1,
+    2.1
+  ],
+  "byte_length": 28311552,
+  "source_glb": "web-preview/modeling/current_rock/dent_rock.glb",
+  "normal_texture": {
+    "name": "NormalGL_81a6a25a-f84e-43be-a4dc-18ea64599dbe",
+    "w": 4096,
+    "h": 4096
+  },
+  "orm_texture": {
+    "name": "ORM_81a6a25a-f84e-43be-a4dc-18ea64599dbe",
+    "w": 4096,
+    "h": 4096
+  },
+  "baked_mean_roughness_near_surface": 0.8394,
+  "note": "Display-only world normals and roughness from the original Tripo maps. Never read by physics. Shading only; hit surface remains ISO=120.",
+  "elapsed_sec": 618.3
+}

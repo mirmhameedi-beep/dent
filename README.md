@@ -58,7 +58,7 @@ open Dent.xcodeproj
 
 Features:
 - Physical-rock client for https://dent-rock.onrender.com: live 72³ density,
-  Option A ISO 120 volume raymarch, display-only colour volume and `detail.png`,
+  Option A ISO 120 volume raymarch, display-only colour and normal/roughness volumes,
   serialized delta sync, shared marks, and `POST /api/staging/strike_aim`.
 - The stone is the frozen physical rock, not a SceneKit sphere. Density is the
   geometry source. Display scars do not mutate density.

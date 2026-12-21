@@ -474,7 +474,7 @@ def test_vendored_three_is_served(srv):
 # ---------------------------------------------------------------------------
 
 MESH = ROOT / "static" / "mesh"
-FIRST_LOAD_BUDGET_BYTES = 6 * 1024 * 1024  # wire bytes for a cold first load (excl. live density)
+FIRST_LOAD_BUDGET_BYTES = 10 * 1024 * 1024  # wire bytes for a cold first load (excl. live density); colour+normal volumes measured 8.9 MB
 
 
 def test_big_binary_is_gzipped_and_roundtrips(srv):
@@ -536,13 +536,14 @@ def test_preview_meta_publishes_content_hashes(srv):
     r = client(srv).get("/api/preview-meta")
     assert r.status_code == 200
     assets = r.json()["assets"]
-    assert set(assets) == {"color", "detail"}
+    assert set(assets) == {"color", "normal", "detail"}
     for v in assets.values():
         assert v is None or (len(v) == 12 and int(v, 16) >= 0)
     # the hash is the real content hash (so the URL changes iff the bytes change)
     import hashlib
 
     assert assets["color"] == hashlib.sha256((MESH / "dent_color_rgba8.bin").read_bytes()).hexdigest()[:12]
+    assert assets["normal"] == hashlib.sha256((MESH / "dent_normal_rgba8.bin").read_bytes()).hexdigest()[:12]
 
 
 def test_cold_first_load_stays_inside_budget(srv):
@@ -561,8 +562,9 @@ def test_cold_first_load_stays_inside_budget(srv):
         "/fonts/cormorant-garamond-600-latin.woff2?v=1",
         "/mesh/volume_meta.json",
         "/mesh/color_meta.json",
+        "/mesh/normal_meta.json",
         f"/mesh/dent_color_rgba8.bin?v={ver['color']}",
-        f"/mesh/detail.png?v={ver['detail']}",
+        f"/mesh/dent_normal_rgba8.bin?v={ver['normal']}",
     ]
     total = 0
     for u in urls:

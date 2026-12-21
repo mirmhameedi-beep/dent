@@ -106,7 +106,7 @@ It strikes through the proxy, checks the exact life ledger and idempotent replay
 **Option A volume raymarch** at density ISO=120 on the frozen canonical `72³` field.
 Visual appearance must be judged against
 `references/current-rock-reference.png` / `modeling/current_rock/`, not against obsolete competing rock-design images.
-**Physics genesis frozen 2026-12-12:** the canonical physics asset `dent_stone_v1.bin` is the Tripo rock 2 72³ bake (fingerprint `0deede75…4b6a13`, L0 = 1e9; manifest `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`). Production cutover and `main` merge remain **not authorised**. The previous canonical (Tripo v2, `9efc8783…`) and its freeze record/tool are archived in `backend/physics/assets/archive/`; its site mesh is in `static/mesh_archive_tripo_v2/`. The site's default `/mesh` is rock 2 (density from `generate_mesh.py`, plus the display-only 192³ colour volume `dent_color_rgba8.bin` and `detail.png`, which physics never reads). Look controls via URL: `ccon`, `csat`, `ulift`, `damp`, `dbump`, `dscale`, `detail=0`.
+**Physics genesis frozen 2026-12-12:** the canonical physics asset `dent_stone_v1.bin` is the Tripo rock 2 72³ bake (fingerprint `0deede75…4b6a13`, L0 = 1e9; manifest `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`). Production cutover and `main` merge remain **not authorised**. The previous canonical (Tripo v2, `9efc8783…`) and its freeze record/tool are archived in `backend/physics/assets/archive/`; its site mesh is in `static/mesh_archive_tripo_v2/`. The site's default `/mesh` is rock 2 (density from `generate_mesh.py`, plus display-only 192³ volumes `dent_color_rgba8.bin` and `dent_normal_rgba8.bin` baked from the original 4096 Tripo albedo / normal / roughness maps; physics never reads them). Look controls via URL: `ccon`, `csat`, `ulift`, `cgamma`, `cgain`, `sharp`. `detail=1` restores the old synthetic grain overlay. Zoomed-out views restore colour contrast with a footprint-aware unsharp (`sharp=0` turns it off). Orbit zoom is limited to about `(R*1.05)/1.3` to `R*2.45`, with `R` the rock span: 30% more close-in zoom than the first clear-band clamp, and a far stop before the rock shrinks into a muddy silhouette.
 
 **Authenticity rules (locked for this preview):**
 - Sample the exported density volume directly — **no display-only geometry sculpt**.
@@ -159,22 +159,22 @@ Measured with the browser's Resource Timing (wire bytes):
 
 | | before | now |
 |---|---|---|
-| Cold first load | about 33 MB | about 4.4 MB |
+| Cold first load | about 33 MB | about 8.9 MB |
 | Reload with warm cache | about 29 MB | about 0.12 MB |
 | After each strike | about 1.5 MB | chisel about 1.6 KB, hammer about 10 KB, drill about 18 KB; a refused strike adds nothing |
 
 How: big assets under `/mesh` are gzipped once per file version and served from memory (colour volume
-27.6 MB to 3.1 MB); text and the density endpoint are gzipped on the fly; the page requests the colour
-volume and detail texture as `?v=<content hash>` (from `/api/preview-meta` `assets`) and the server marks
+28.3 MB to 3.0 MB, normal/roughness volume 28.3 MB to 5.6 MB); text and the density endpoint are gzipped on the fly; the page requests the colour
+and normal volumes as `?v=<content hash>` (from `/api/preview-meta` `assets`) and the server marks
 those `immutable`, everything else `no-cache` (ETag revalidation, 304); the live density is fetched once
-instead of static then live; the colour and detail downloads run in parallel; three.js is the minified
+instead of static then live; the colour and normal downloads run in parallel; three.js is the minified
 build. After a strike the viewer asks `GET /api/staging/delta?since=<version>&epoch=<epoch>` and
 patches only the changed cells (8 bytes each: u32 volume index + f32 density; 204 = already current,
 410 = fetch the full density again, which happens after a reset, a staging restart, or when the viewer
 is too far behind). The strike response already carries the new life and version, so there is no
 separate `/stone` call. The server builds the delta by diffing consecutive density snapshots
-(`backend/staging_delta.py`), so it is identical for in-memory and durable staging. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 6 MB first-load
-budget regress. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
+(`backend/staging_delta.py`), so it is identical for in-memory and durable staging. `tests/test_proxy_hardening.py` (egress section) fails if gzip, caching or the 10 MB first-load
+budget regress. The budget rose from 6 MB because the original Tripo normal/roughness volume is now on the first-load path. `static/mesh_archive_tripo_v2/` and the genesis GLB are excluded from the deploy image.
 
 Client identity for rate limits: with `DENT_TRUST_PROXY=1` the last `X-Forwarded-For` hop is used. If a CDN
 such as Cloudflare sits in front, that hop is the CDN edge and every visitor would share one bucket, so
