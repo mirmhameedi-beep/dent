@@ -41,7 +41,13 @@ def _clean_env():
     os.environ.pop("DENT_STAGING_TOKEN", None)
 
 
-AIM = {"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1}
+AIM = {
+    "u": 0.5,
+    "v": 0.45,
+    "w": 0.55,
+    "tool_k": 1,
+    "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+}
 
 
 @pytest.mark.parametrize(
@@ -67,6 +73,7 @@ def test_non_finite_world_vectors_are_rejected_not_500(bad):
     with TestClient(api.app) as client:
         body = (
             '{"u":0.5,"v":0.45,"w":0.55,"tool_k":1,'
+            '"contributor_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",'
             f'"origin_world":[0.0,2.4,{bad}],"dir_world":[0.0,-1.0,0.0]}}'
         )
         r = client.post(
@@ -82,12 +89,22 @@ def test_out_of_range_fixed_point_strike_is_rejected():
         big = 2**62
         r = client.post(
             "/staging/strike",
-            json={"origin_fix": [big, 0, 0], "dir_fix": [0, -65536, 0], "tool_k": 1},
+            json={
+                "origin_fix": [big, 0, 0],
+                "dir_fix": [0, -65536, 0],
+                "tool_k": 1,
+                "contributor_id": AIM["contributor_id"],
+            },
         )
         assert r.status_code == 422
         r = client.post(
             "/staging/strike",
-            json={"origin_fix": [0, 0, 0], "dir_fix": [-big, 0, 0], "tool_k": 1},
+            json={
+                "origin_fix": [0, 0, 0],
+                "dir_fix": [-big, 0, 0],
+                "tool_k": 1,
+                "contributor_id": AIM["contributor_id"],
+            },
         )
         assert r.status_code == 422
 
@@ -97,7 +114,8 @@ def test_numpy_density_pack_matches_reference_loop():
     with TestClient(api.app) as client:
         for u, w in ((0.5, 0.55), (0.3, 0.4)):
             assert client.post(
-                "/staging/strike_aim", json={"u": u, "v": 0.45, "w": w, "tool_k": 1000}
+                "/staging/strike_aim",
+                json={"u": u, "v": 0.45, "w": w, "tool_k": 1000, "contributor_id": AIM["contributor_id"]},
             ).status_code == 200
         st = api._stone_memory()
         ref = api._density_f32_bytes(st)
@@ -168,7 +186,10 @@ def test_delta_patch_equals_full_density_over_many_strikes():
     with TestClient(api.app) as client:
         local, version, epoch = _full(client)
         for (u, w, tool) in ((0.5, 0.55, 1), (0.5, 0.55, 100), (0.3, 0.4, 1000), (0.7, 0.5, 100)):
-            client.post("/staging/strike_aim", json={"u": u, "v": 0.45, "w": w, "tool_k": tool})
+            client.post(
+                "/staging/strike_aim",
+                json={"u": u, "v": 0.45, "w": w, "tool_k": tool, "contributor_id": AIM["contributor_id"]},
+            )
             r, version, epoch = _apply(client, local, version, epoch)
             assert r.status_code == 200 and int(r.headers["X-Dent-Delta-Count"]) > 0
             assert len(r.content) < 200_000  # vs a 1.5 MB full volume
@@ -185,7 +206,10 @@ def test_delta_spanning_several_strikes_and_a_stale_viewer():
         a, va, ea = _full(client)
         b, vb, eb = _full(client)
         for u in (0.3, 0.5, 0.7):
-            client.post("/staging/strike_aim", json={"u": u, "v": 0.45, "w": 0.5, "tool_k": 100})
+            client.post(
+                "/staging/strike_aim",
+                json={"u": u, "v": 0.45, "w": 0.5, "tool_k": 100, "contributor_id": AIM["contributor_id"]},
+            )
             _, va, ea = _apply(client, a, va, ea)  # viewer A follows every strike
         # Viewer B slept through all three strikes: one request catches it up.
         r, vb, eb = _apply(client, b, vb, eb)

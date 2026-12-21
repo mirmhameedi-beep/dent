@@ -132,7 +132,13 @@ async def striker(client: httpx.AsyncClient, base: str, stats: Stats, rate: floa
         return
     interval = 1.0 / rate
     while not stop.is_set():
-        body = {"u": random.uniform(0.3, 0.7), "v": 0.45, "w": random.uniform(0.4, 0.6), "tool_k": 1}
+        body = {
+            "u": random.uniform(0.3, 0.7),
+            "v": 0.45,
+            "w": random.uniform(0.4, 0.6),
+            "tool_k": 1,
+            "contributor_id": "11111111-1111-4111-8111-111111111111",
+        }
         t0 = time.perf_counter()
         try:
             r = await client.post(f"{base}/api/staging/strike_aim", json=body)

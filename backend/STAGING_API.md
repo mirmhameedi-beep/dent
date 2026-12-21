@@ -52,6 +52,15 @@ On boot: apply migrations → `bootstrap_stone` → hydrate cache to tip.
 
 Durable strikes **require** `client_strike_uuid` (idempotency key).
 
+Every memory and durable strike **requires** `contributor_id` (UUID). Missing or
+invalid `contributor_id` fails closed with 422. `DENT_STAGING_PRINCIPAL_ID` stays
+the StrikeService / event-chain principal; it is not the Wall key.
+
+Replay of the same `client_strike_uuid` does not increment Wall counts twice.
+Accepted events from before contributor identity existed are omitted from named
+Wall rows and counted in `unattributed_strikes`. Public rows show `public_id` =
+first 8 lowercase hex chars of SHA-256(`contributor_id`). No PII, no login.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -61,6 +70,7 @@ Durable strikes **require** `client_strike_uuid` (idempotency key).
 | POST | `/staging/strike` | Evaluate+apply (`origin_fix`, `dir_fix`, `tool_k`) |
 | POST | `/staging/strike_aim` | Aim with `u,v,w` in `[0,1]` + `tool_k`. Optional `origin_world` + `dir_world` use a camera ray. |
 | GET | `/staging/density` | Current tip density as preview float32 volume |
+| GET | `/staging/wall` | Ranked physical-rock Wall (`?limit=` default 50, max 100) |
 | POST | `/staging/reset` | Reload genesis (durable needs allow flag) |
 | POST | `/staging/recover` | Durable only. Body `{ "stone_id": "<uuid>" }` (omit to use the staging stone). Calls `recover_stone_state`. Response includes `stone_id`, `outcome`, and the other recovery result fields. `X-Dent-Staging-Token` when `DENT_STAGING_TOKEN` is set. Not on the public preview proxy. Not a cutover. |
 | GET | `/staging/docs` | OpenAPI |
@@ -71,7 +81,31 @@ Durable strikes **require** `client_strike_uuid` (idempotency key).
 curl -s http://127.0.0.1:8090/staging/health
 curl -s -X POST http://127.0.0.1:8090/staging/strike_aim ^
   -H "Content-Type: application/json" ^
-  -d "{\"u\":0.5,\"v\":0.45,\"w\":0.55,\"tool_k\":1,\"client_strike_uuid\":\"11111111-1111-4111-8111-111111111111\"}"
+  -d "{\"u\":0.5,\"v\":0.45,\"w\":0.55,\"tool_k\":1,\"client_strike_uuid\":\"11111111-1111-4111-8111-111111111111\",\"contributor_id\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\"}"
+curl -s "http://127.0.0.1:8090/staging/wall?limit=50"
 ```
 
 Repeat the same UUID → `idempotent_replay: true`, tip unchanged.
+
+`GET /staging/wall` payload:
+
+```json
+{
+  "ok": true,
+  "limit": 50,
+  "contributor_count": 1,
+  "unattributed_strikes": 0,
+  "entries": [
+    {
+      "public_id": "a1b2c3d4",
+      "strike_count": 3,
+      "dent_count": 3,
+      "last_contribution_at": "2026-12-21T08:00:00Z"
+    }
+  ]
+}
+```
+
+Rank: `strike_count` DESC, then `last_contribution_at` ASC, then `public_id` ASC.
+The preview proxy exposes the same Wall at `GET /api/staging/wall` (read bucket).
+Legacy SQLite `GET /wall` in `main.py` is not the physical-rock Wall.

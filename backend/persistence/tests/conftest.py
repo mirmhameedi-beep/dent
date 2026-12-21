@@ -105,6 +105,7 @@ def clean_db(migrated_db: str) -> str:
         with conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE snapshot_cleanup_intents, snapshot_jobs, stone_snapshots, "
+                "wall_strike_contributors, wall_contributors, "
                 "strike_idempotency, strike_events, stones CASCADE"
             )
         conn.commit()

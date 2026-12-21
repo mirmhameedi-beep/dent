@@ -18,6 +18,8 @@ DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/
 
 pytestmark = pytest.mark.postgres
 
+CONTRIBUTOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
 
 def _dsn() -> str:
     return os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)
@@ -81,7 +83,13 @@ def test_durable_health_strike_idempotency_and_reset(durable_client):
 
     missing = client.post(
         "/staging/strike_aim",
-        json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1},
+        json={
+            "u": 0.5,
+            "v": 0.45,
+            "w": 0.55,
+            "tool_k": 1,
+            "contributor_id": CONTRIBUTOR_ID,
+        },
     )
     assert missing.status_code == 422
 
@@ -93,6 +101,7 @@ def test_durable_health_strike_idempotency_and_reset(durable_client):
             "w": 0.55,
             "tool_k": 1,
             "client_strike_uuid": cuid,
+            "contributor_id": CONTRIBUTOR_ID,
         },
     )
     assert hit.status_code == 200
@@ -113,6 +122,7 @@ def test_durable_health_strike_idempotency_and_reset(durable_client):
             "w": 0.55,
             "tool_k": 1,
             "client_strike_uuid": cuid,
+            "contributor_id": CONTRIBUTOR_ID,
         },
     )
     assert replay.status_code == 200
@@ -150,6 +160,7 @@ def test_durable_marks_survive_reload_and_reset_clears(durable_client):
             "w": 0.55,
             "tool_k": 100,
             "client_strike_uuid": cuid,
+            "contributor_id": CONTRIBUTOR_ID,
             "origin_world": [0.0, 2.4, 0.0],
             "dir_world": [0.0, -1.0, 0.0],
         },
