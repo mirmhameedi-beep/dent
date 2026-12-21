@@ -393,6 +393,9 @@ function pushDensity(changedIdx) {
 /** Paint the authoritative scar list every viewer syncs from staging. */
 function applyDisplayMarks(marks) {
   if (!dentField) return;
+  // Shown density is the physics tip. DentField.display starts empty, so marks alone
+  // would leave the raymarch and picker looking at a blank volume.
+  if (volumeData) dentField.setDensity(volumeData);
   dentField.setAuthoritativeMarks(marks);
   if (densityTexture) {
     densityTexture.image.data = dentField.display;
@@ -748,6 +751,9 @@ async function main() {
     dentField = new DentField(genesis, L);
     // Prefer the shared server scar list; peak-detect only if staging has no marks yet.
     await syncMarks({ allowPeakFallback: true });
+    // Cold load must copy the live tip into the shown field. Existing shared marks take
+    // the setAuthoritativeMarks path, which does not fill display by itself.
+    dentField.setDensity(volumeData);
   }
 
   const texture = new THREE.Data3DTexture(dentField ? dentField.display : data, L, L, L);

@@ -265,3 +265,22 @@ test("a reset applied as a whole-volume rebuild also clears the dents", () => {
   assert.deepEqual(field.display, genesis);
   assert.equal(field.marks.length, 0);
 });
+
+test("shared marks do not fill shown density; the viewer must copy the physics tip", () => {
+  const field = new DentField(genesis, L);
+  assert.ok(field.display.every((v) => v === 0));
+  field.setAuthoritativeMarks([
+    { x: 35.5, y: 8.56, z: 35.5, rd: 0.25 },
+    { x: 43.3, y: 40.6, z: 60.1, rd: 0.25 },
+  ]);
+  assert.equal(field.marks.length, 2);
+  assert.ok(field.display.every((v) => v === 0));
+  field.setDensity(genesis);
+  assert.deepEqual(field.display, genesis);
+  const viewer = fs.readFileSync(path.join(root, "web-preview", "static", "js", "viewer.js"), "utf8");
+  assert.match(
+    viewer,
+    /dentField = new DentField\(genesis, L\);[\s\S]*await syncMarks\(\{ allowPeakFallback: true \}\);[\s\S]*dentField\.setDensity\(volumeData\);/,
+  );
+  assert.match(viewer, /if \(volumeData\) dentField\.setDensity\(volumeData\);/);
+});
