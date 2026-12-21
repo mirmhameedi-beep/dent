@@ -6,7 +6,7 @@
   <title>Dent — Physical Rock Preview</title>
   <link rel="preload" href="/fonts/ibm-plex-sans-400-500-latin.woff2?v=1" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/cormorant-garamond-600-latin.woff2?v=1" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="/css/preview.css?v=fonts1">
+  <link rel="stylesheet" href="/css/preview.css?v=wall1">
 </head>
 <body>
   <div class="page">
@@ -44,6 +44,14 @@
       <div class="meta" id="meta">Life remaining: …</div>
       <div class="meta" id="strikeStatus" aria-live="polite"></div>
     </footer>
+
+    <section class="wall" id="wall" aria-labelledby="wallTitle">
+      <h2 id="wallTitle">Wall</h2>
+      <p class="wall-summary" id="wallSummary">Loading Wall…</p>
+      <p class="wall-note" id="wallUnattributed" hidden></p>
+      <ol class="wall-list" id="wallList"></ol>
+      <p class="wall-status" id="wallStatus" aria-live="polite"></p>
+    </section>
   </div>
 
   <script type="importmap">
@@ -54,6 +62,6 @@
     }
   }
   </script>
-  <script type="module" src="/js/viewer.js?v=dent23"></script>
+  <script type="module" src="/js/viewer.js?v=dent25"></script>
 </body>
 </html>

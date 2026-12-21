@@ -636,6 +636,24 @@ def proxy_marks(request: Request):
     return _shared_response(entry, False)
 
 
+@app.get("/api/staging/wall")
+def proxy_wall(request: Request):
+    """Public contributor Wall. Forwards only a validated optional limit."""
+    limited = _rate_limited(request, "read")
+    if limited:
+        return limited
+    raw_limit = request.query_params.get("limit")
+    path = "/staging/wall"
+    cache_key: tuple = ("wall",)
+    if raw_limit is not None:
+        if not re.fullmatch(r"[0-9]{1,3}", raw_limit):
+            return JSONResponse({"ok": False, "reason": "bad_query"}, status_code=422)
+        path = f"/staging/wall?limit={raw_limit}"
+        cache_key = ("wall", raw_limit)
+    entry = _READS.fetch(cache_key, lambda: _staging_request("GET", path))
+    return _shared_response(entry, False)
+
+
 @app.post("/api/staging/strike_aim")
 async def proxy_strike_aim(request: Request):
     limited = _rate_limited(request, "strike")

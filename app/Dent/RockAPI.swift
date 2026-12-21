@@ -255,6 +255,40 @@ final class RockAPI: @unchecked Sendable {
         )
     }
 
+    func wall() async throws -> WallSnapshot {
+        let response = try await get("api/staging/wall")
+        guard (200...299).contains(response.status), let json = RockJSON.object(response.data) else {
+            throw RockAPIError.httpStatus(response.status)
+        }
+        guard RockJSON.bool(json["ok"]) ?? false else {
+            throw RockAPIError.malformed
+        }
+        let rawEntries = json["entries"] as? [Any] ?? []
+        var entries: [WallEntry] = []
+        entries.reserveCapacity(rawEntries.count)
+        for item in rawEntries {
+            guard let dict = item as? [String: Any],
+                  let publicId = dict["public_id"] as? String else { continue }
+            let trimmed = publicId.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            entries.append(
+                WallEntry(
+                    publicId: trimmed,
+                    strikeCount: RockJSON.int(dict["strike_count"]) ?? 0,
+                    dentCount: RockJSON.int(dict["dent_count"]) ?? 0,
+                    lastContributionAt: dict["last_contribution_at"] as? String ?? ""
+                )
+            )
+        }
+        return WallSnapshot(
+            ok: true,
+            limit: RockJSON.int(json["limit"]) ?? 50,
+            contributorCount: RockJSON.int(json["contributor_count"]) ?? entries.count,
+            unattributedStrikes: RockJSON.int(json["unattributed_strikes"]) ?? 0,
+            entries: entries
+        )
+    }
+
     func marks() async throws -> MarksSnapshot {
         let response = try await get("api/staging/marks")
         guard (200...299).contains(response.status) else {
@@ -343,6 +377,8 @@ final class RockAPI: @unchecked Sendable {
             body["origin_world"] = pending.aim.originWorld
             body["dir_world"] = pending.aim.dirWorld
         }
+        let contributor = pending.contributorId.isEmpty ? DeviceID.load() : pending.contributorId
+        body["contributor_id"] = contributor.lowercased()
         return try await postJSON("api/staging/strike_aim", body: body)
     }
 

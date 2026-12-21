@@ -117,6 +117,26 @@ final class DentStoreTests: XCTestCase {
         .json(["marks": marks, "mark_count": marks.count])
     }
 
+    private func wallJSON(
+        contributorCount: Int = 1,
+        unattributed: Int = 0,
+        entries: [[String: Any]]? = nil
+    ) -> MockURLProtocol.MockResponse {
+        let rows = entries ?? [[
+            "public_id": "a1b2c3d4",
+            "strike_count": 3,
+            "dent_count": 3,
+            "last_contribution_at": "2026-12-21T08:00:00Z",
+        ]]
+        return .json([
+            "ok": true,
+            "limit": 50,
+            "contributor_count": contributorCount,
+            "unattributed_strikes": unattributed,
+            "entries": rows,
+        ])
+    }
+
     private func volumeMetaJSON() -> MockURLProtocol.MockResponse {
         .json([
             "grid_l": 72,
@@ -168,6 +188,8 @@ final class DentStoreTests: XCTestCase {
                 return self.stoneJSON(life: 1_000_000_000, version: 0)
             case "/api/staging/marks":
                 return self.marksJSON()
+            case "/api/staging/wall":
+                return self.wallJSON()
             case "/api/staging/density":
                 return self.densityResponse(version: 0)
             case "/api/staging/delta":
@@ -228,6 +250,7 @@ final class DentStoreTests: XCTestCase {
         XCTAssertFalse(MockURLProtocol.sentPaths().contains("/wall"))
         XCTAssertFalse(MockURLProtocol.sentPaths().contains("/stone"))
         XCTAssertFalse(MockURLProtocol.sentPaths().contains("/tap"))
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/api/staging/wall"))
     }
 
     func testStoneSnapshotUpdatesLifeWithoutOptimisticSpend() async {
@@ -255,13 +278,23 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(store.marks.first?.x ?? 0, 12.5, accuracy: 0.0001)
     }
 
-    func testRefreshNeverRequestsWall() async {
-        MockURLProtocol.requestHandler = rockHandler()
+    func testRefreshRequestsPhysicalWallNotLegacyWall() async {
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/api/staging/wall"
+                ? self.wallJSON(contributorCount: 2, unattributed: 4)
+                : nil
+        }
         await store.refresh()
-        XCTAssertFalse(MockURLProtocol.sentPaths().contains { $0.contains("wall") })
+        XCTAssertFalse(MockURLProtocol.sentPaths().contains("/wall"))
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/api/staging/wall"))
         XCTAssertTrue(MockURLProtocol.sentPaths().contains("/api/preview-meta"))
         XCTAssertTrue(MockURLProtocol.sentPaths().contains("/api/staging/stone"))
         XCTAssertTrue(MockURLProtocol.sentPaths().contains("/api/staging/marks"))
+        XCTAssertEqual(store.wall?.contributorCount, 2)
+        XCTAssertEqual(store.wall?.unattributedStrikes, 4)
+        XCTAssertEqual(store.wall?.entries.first?.publicId, "a1b2c3d4")
+        XCTAssertEqual(store.wall?.entries.first?.dentCount, 3)
+        XCTAssertNil(store.wallError)
     }
 
     func testEnqueueDoesNotPaintScarUntilApplied() async {
@@ -317,9 +350,12 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(RockJSON.double(body["w"]), 0.4)
         XCTAssertEqual(RockJSON.int(body["tool_k"]), 100)
         XCTAssertEqual(body["client_strike_uuid"] as? String, persisted?.id.uuidString.lowercased())
+        XCTAssertEqual(body["contributor_id"] as? String, persisted?.contributorId)
+        XCTAssertEqual(body["contributor_id"] as? String, store.mac.lowercased())
         XCTAssertEqual(RockJSON.doubles(body["origin_world"]), [0.0, 2.4, 0.0])
         XCTAssertEqual(RockJSON.doubles(body["dir_world"]), [0.0, -1.0, 0.0])
         XCTAssertNotNil(UUID(uuidString: body["client_strike_uuid"] as? String ?? ""))
+        XCTAssertNotNil(UUID(uuidString: body["contributor_id"] as? String ?? ""))
     }
 
     func testQueuedAimIsNotRewrittenByALaterCall() async {
@@ -332,6 +368,7 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(queue.strikes().first?.aim.u, 0.11)
         XCTAssertEqual(queue.strikes().first?.aim.toolK, 1)
         XCTAssertEqual(queue.strikes().first?.id, original?.id)
+        XCTAssertEqual(queue.strikes().first?.contributorId, original?.contributorId)
         XCTAssertEqual(queue.strikes().first?.aim.originWorld, [0.0, 2.4, 0.0])
     }
 
@@ -467,7 +504,9 @@ final class DentStoreTests: XCTestCase {
         firstStore.enqueueStrike(sampleAim())
         await firstStore.flushPending()
         let originalID = restartQueue.strikes().first?.id
+        let originalContributor = restartQueue.strikes().first?.contributorId
         XCTAssertNotNil(originalID)
+        XCTAssertEqual(originalContributor, firstStore.mac.lowercased())
         firstStore.stopBackgroundWork()
 
         let restartedStore = await DentStore(
@@ -483,6 +522,7 @@ final class DentStoreTests: XCTestCase {
         }
         await restartedStore.flushPending()
         XCTAssertEqual(strikeUUIDs().first, originalID?.uuidString.lowercased())
+        XCTAssertEqual(strikeBodies().first?["contributor_id"] as? String, originalContributor)
         restartedStore.stopBackgroundWork()
     }
 
@@ -746,6 +786,39 @@ final class DentStoreTests: XCTestCase {
         await store.syncDensity()
         XCTAssertEqual(store.density.count, RockGrid.densityCount)
         XCTAssertTrue(MockURLProtocol.sentPaths().contains("/mesh/dent_density_f32.bin"))
+        XCTAssertFalse(store.densityReady)
+        XCTAssertNil(store.densityEpoch)
+    }
+
+    func testLiveDensityReadyAfterGenesisFallback() async {
+        var liveAvailable = false
+        MockURLProtocol.requestHandler = rockHandler { request in
+            if request.url?.path == "/api/staging/density" {
+                return liveAvailable ? self.densityResponse(version: 3, epoch: "live99") : .status(503, ["detail": "waking"])
+            }
+            return nil
+        }
+        await store.syncDensity()
+        XCTAssertFalse(store.densityReady)
+        liveAvailable = true
+        await store.syncDensity()
+        XCTAssertTrue(store.densityReady)
+        XCTAssertEqual(store.densityEpoch, "live99")
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+    }
+
+    func testQueuedStrikeResendsPersistedContributorAfterRelaunch() async {
+        let frozenContributor = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+        let pending = PendingStrike(aim: sampleAim(), contributorId: frozenContributor)
+        queue.append(pending)
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/api/staging/strike_aim"
+                ? self.strikeJSON(applied: true, life: 999_999_999, version: 1)
+                : nil
+        }
+        await store.flushPending()
+        XCTAssertEqual(strikeBodies().first?["contributor_id"] as? String, frozenContributor)
+        XCTAssertEqual(strikeUUIDs().first, pending.id.uuidString.lowercased())
     }
 
     func testVolumeMetaLoadsPhysicalRockFrame() async {
@@ -771,12 +844,30 @@ final class PendingStrikeStoreTests: XCTestCase {
 
     func testPersistAcrossInstancesKeepsUUIDAndAim() {
         let first = PendingStrikeStore(defaults: defaults)
-        let pending = PendingStrike(aim: aim())
+        let pending = PendingStrike(aim: aim(), contributorId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
         first.append(pending)
         let second = PendingStrikeStore(defaults: defaults)
         XCTAssertEqual(second.count, 1)
         XCTAssertEqual(second.strikes().first?.id, pending.id)
         XCTAssertEqual(second.strikes().first?.aim, pending.aim)
+        XCTAssertEqual(second.strikes().first?.contributorId, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+    }
+
+    func testLegacyQueuedStrikeBindsDeviceIDOnce() {
+        struct LegacyPending: Codable {
+            let id: UUID
+            let aim: StrikeAim
+        }
+        let pending = LegacyPending(id: UUID(), aim: aim())
+        let data = try! JSONEncoder().encode([pending])
+        defaults.set(data, forKey: "dent.pendingStrikes")
+        let store = PendingStrikeStore(defaults: defaults)
+        let firstRead = store.strikes().first
+        XCTAssertEqual(firstRead?.id, pending.id)
+        XCTAssertEqual(firstRead?.contributorId, DeviceID.load().lowercased())
+        let secondRead = PendingStrikeStore(defaults: defaults).strikes().first
+        XCTAssertEqual(secondRead?.contributorId, firstRead?.contributorId)
+        XCTAssertEqual(secondRead?.id, pending.id)
     }
 
     func testRemoveByIds() {

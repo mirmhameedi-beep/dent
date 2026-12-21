@@ -11,6 +11,7 @@ struct RootView: View {
                     Label("Stone", systemImage: "cube.fill")
                 }
             WallView()
+                .environmentObject(store)
                 .tabItem {
                     Label("Wall", systemImage: "text.bubble")
                 }
