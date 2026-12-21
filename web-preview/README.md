@@ -11,6 +11,8 @@ This package is separate from the legacy SQLite sphere prototype (`backend/main.
 and does not open that database. It loads the frozen canonical physics asset through
 the existing physics asset loader, converts ISO density occupancy into mesh/volume
 exports, and serves a Three.js viewer (optionally proxying strikes to durable staging).
+The shared Wall is `GET /api/staging/wall` on the physical-rock host. Strikes send a
+persistent browser `contributor_id`; the Wall lists short public ids, not raw secrets.
 
 ## Authoritative rock-design reference
 
@@ -81,6 +83,7 @@ The proxy is the only thing a browser talks to, so it carries the guards. Stagin
 | Client identity behind a reverse proxy | Keyed on the socket peer by default so a forged `X-Forwarded-For` cannot dodge limits. Behind a trusted reverse proxy (Render, and historically Railway) set `DENT_TRUST_PROXY=1` to key on the last forwarded hop. | `DENT_TRUST_PROXY` |
 | Request size | Strike bodies are capped at 4 KB, reset at 1 KB (`413`). | |
 | Information leaks | `/api/staging/health` is a whitelisted projection (no asset path, stone or principal ids). Upstream failures return a generic 502. | |
+| Shared Wall | `GET /api/staging/wall` is public and uses the read rate-limit bucket. Reset and recover stay off the proxy. | |
 | Browser | CSP (the import map is allowed by hash, no `unsafe-inline` for scripts), `nosniff`, no-referrer, same-origin framing. three.js is vendored under `static/vendor/three` instead of loaded from a CDN. | |
 | Staging inputs | Strike vectors must be finite and within ±1000 world units; `NaN`/`Infinity` bodies now return 422 instead of 500. Density packing is numpy-fast and cached per state version. The staging token is compared in constant time. | |
 

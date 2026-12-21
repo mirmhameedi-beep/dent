@@ -179,6 +179,21 @@ def main() -> int:
                 spent += int(pl["k_eff"])
         stone = jget(f"{base}/stone")
         check("strikes accepted and ledger exact", stone["life_spent"] == spent and spent > 0, f"spent={spent}")
+        public_id = hashlib.sha256(CONTRIBUTOR_ID.encode("utf-8")).hexdigest()[:8]
+        wall = jget(f"{base}/wall")
+        wall_blob = json.dumps(wall)
+        check(
+            "accepted strikes appear on the public Wall",
+            wall.get("ok") is True
+            and wall.get("contributor_count") == 1
+            and wall.get("entries")
+            and wall["entries"][0].get("public_id") == public_id
+            and int(wall["entries"][0].get("strike_count") or 0) >= 1
+            and CONTRIBUTOR_ID not in wall_blob
+            and STONE_ID not in wall_blob,
+            wall_blob,
+        )
+        wall_strikes = int(wall["entries"][0]["strike_count"])
 
         # 1b. delta: patch the baseline with what the strikes changed; must equal the full density.
         st, raw, hdr = http("GET", f"{base}/delta?since={v0}&epoch={epoch0}")
@@ -203,6 +218,13 @@ def main() -> int:
             "idempotent replay spends nothing",
             st == 200 and pl.get("idempotent_replay") is True and after["life_spent"] == before["life_spent"],
             f"replay={pl.get('idempotent_replay')}",
+        )
+        wall_after_replay = jget(f"{base}/wall")
+        check(
+            "idempotent replay does not double-count the Wall",
+            wall_after_replay.get("contributor_count") == 1
+            and int(wall_after_replay["entries"][0]["strike_count"]) == wall_strikes,
+            json.dumps(wall_after_replay),
         )
 
         # 3. restart survival.
@@ -250,6 +272,14 @@ def main() -> int:
         check("refused reset left the stone intact", guard["life_spent"] == cont["life_spent"])
         st, raw, _ = http("POST", f"{base}/reset", None)
         check("local reset restores genesis", st == 200 and json.loads(raw)["state"]["life_spent"] == 0, str(st))
+        wall_after_reset = jget(f"{base}/wall")
+        check(
+            "local reset clears the throwaway Wall",
+            wall_after_reset.get("ok") is True
+            and wall_after_reset.get("contributor_count") == 0
+            and wall_after_reset.get("entries") == [],
+            json.dumps(wall_after_reset),
+        )
     finally:
         for p in procs:
             p.kill()

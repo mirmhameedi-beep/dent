@@ -3,6 +3,8 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent6";
 import { DentField, DENT_MAX_MARKS } from "./dents.js?v=dent22";
 import { StrikeFx } from "./strikefx.js?v=fx8";
+import { contributorId, uuid4 } from "./contributor.js?v=wall2";
+import { refreshWall, startWallPolling } from "./wall.js?v=wall2";
 
 const canvas = document.getElementById("viewer");
 const loadingEl = document.getElementById("loading");
@@ -641,17 +643,6 @@ function strikeMessage(payload, tool, applied) {
   }
 }
 
-function uuid4() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  bytes[6] = (bytes[6] & 0x0f) | 0x40;
-  bytes[8] = (bytes[8] & 0x3f) | 0x80;
-  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-
-
 async function strikeAim(aim) {
   if (!strikesEnabled || strikeBusy || !aim) return null;
   strikeBusy = true;
@@ -672,6 +663,7 @@ async function strikeAim(aim) {
         w: aim.w,
         tool_k: selectedTool,
         client_strike_uuid: uuid4(),
+        contributor_id: contributorId(),
         origin_world: aim.origin_world,
         dir_world: aim.dir_world,
       }),
@@ -717,6 +709,7 @@ async function strikeAim(aim) {
         await syncMarks();
       }
     }
+    if (landed) await refreshWall();
     window.__dentPreview.lastStrike = payload;
     return payload;
   } catch (err) {
@@ -1040,6 +1033,13 @@ async function main() {
   }
   tick();
   startLivePolling();
+  if (geometryOnly) {
+    const wall = document.getElementById("wall");
+    if (wall) wall.hidden = true;
+  } else {
+    contributorId();
+    startWallPolling();
+  }
 }
 
 main().catch((err) => {

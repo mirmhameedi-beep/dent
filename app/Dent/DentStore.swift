@@ -25,6 +25,8 @@ final class DentStore: ObservableObject {
     @Published var strikesEnabled = false
     @Published var pollMs: Int = 4000
     @Published var densityReady = false
+    @Published var wall: WallSnapshot?
+    @Published var wallError: String?
 
     var displayLifeSpent: Int64 {
         if let spent = lifeSpentFromServer { return max(0, spent) }
@@ -69,6 +71,7 @@ final class DentStore: ObservableObject {
         await loadVolumeMeta()
         await syncDensity()
         await loadMarks()
+        await loadWall()
         await loadDisplayAssets()
         await flushPending()
     }
@@ -78,6 +81,7 @@ final class DentStore: ObservableObject {
         await loadStone()
         await syncDensity()
         await loadMarks()
+        await loadWall()
         await flushPending()
     }
 
@@ -102,7 +106,7 @@ final class DentStore: ObservableObject {
             strikeStatus = "Tap the visible rock surface. Nothing was spent."
             return
         }
-        let pending = PendingStrike(aim: frozen)
+        let pending = PendingStrike(aim: frozen, contributorId: mac)
         guard pendingStore.append(pending) else {
             queueIsFull = true
             return
@@ -256,6 +260,18 @@ final class DentStore: ObservableObject {
         }
     }
 
+    func loadWall() async {
+        do {
+            wall = try await api.wall()
+            wallError = nil
+            reachable = true
+        } catch {
+            if wall == nil {
+                wallError = "The Wall is unavailable right now."
+            }
+        }
+    }
+
     private func loadMarks() async {
         do {
             let snapshot = try await api.marks()
@@ -340,9 +356,11 @@ final class DentStore: ObservableObject {
 
         if !densityLoaded {
             if let fallback = try? await api.staticDensity() {
+                // Genesis may draw the rock, but taps stay blocked until live density is ready.
                 density = fallback
                 densityLoaded = true
-                densityReady = true
+                densityReady = false
+                densityEpoch = nil
             }
         }
     }
@@ -413,10 +431,12 @@ final class DentStore: ObservableObject {
                 await loadMarks()
             }
             await syncDensity()
+            await loadWall()
             strikeStatus = "Strike landed"
         } else if payload.idempotentReplay {
             await loadMarks()
             await syncDensity()
+            await loadWall()
             strikeStatus = "Already recorded — nothing extra was spent"
         } else {
             let reason = payload.reason?.replacingOccurrences(of: "_", with: " ") ?? "no change"

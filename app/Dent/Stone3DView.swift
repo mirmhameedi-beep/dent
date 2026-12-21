@@ -121,7 +121,10 @@ struct Stone3DView: UIViewRepresentable {
 
         @objc func onTap(_ gesture: UITapGestureRecognizer) {
             guard let mtkView, let renderer else { return }
-            guard store.densityReady, store.density.count == renderer.meta.densityCount else {
+            // Bundled / static genesis may be on screen, but a tap must pick live density only.
+            guard store.densityReady,
+                  store.density.count == renderer.meta.densityCount,
+                  let epoch = store.densityEpoch, !epoch.isEmpty else {
                 store.strikeStatus = "Rock is still loading. Nothing was spent."
                 return
             }

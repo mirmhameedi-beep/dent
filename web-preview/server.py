@@ -645,14 +645,16 @@ def proxy_wall(request: Request):
     limited = _rate_limited(request, "read")
     if limited:
         return limited
-    raw = request.query_params.get("limit")
-    if raw is None or raw == "":
-        path = "/staging/wall"
-    else:
-        if not _WALL_LIMIT_RE.fullmatch(raw):
+    raw_limit = request.query_params.get("limit")
+    path = "/staging/wall"
+    cache_key: tuple = ("wall",)
+    if raw_limit is not None and raw_limit != "":
+        if not _WALL_LIMIT_RE.fullmatch(raw_limit):
             return JSONResponse({"ok": False, "reason": "bad_query"}, status_code=422)
-        path = f"/staging/wall?limit={int(raw)}"
-    return _staging_request("GET", path)
+        path = f"/staging/wall?limit={int(raw_limit)}"
+        cache_key = ("wall", int(raw_limit))
+    entry = _READS.fetch(cache_key, lambda: _staging_request("GET", path))
+    return _shared_response(entry, False)
 
 
 @app.post("/api/staging/strike_aim")

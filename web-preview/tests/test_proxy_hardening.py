@@ -253,6 +253,35 @@ def test_viewers_share_one_upstream_delta_answer(srv, monkeypatch):
     assert len(calls) == 2
 
 
+def test_viewers_share_one_upstream_wall_answer(srv, monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    body = {
+        "ok": True,
+        "limit": 50,
+        "contributor_count": 1,
+        "unattributed_strikes": 0,
+        "entries": [
+            {
+                "public_id": "a1b2c3d4",
+                "strike_count": 3,
+                "dent_count": 3,
+                "last_contribution_at": "2026-12-21T00:00:00Z",
+            }
+        ],
+    }
+    calls = _counting_upstream(srv, monkeypatch, lambda m, p: JSONResponse(body))
+    c = client(srv)
+    answers = [c.get("/api/staging/wall").json() for _ in range(6)]
+    assert len(calls) == 1
+    assert calls[0] == ("GET", "/staging/wall")
+    assert all(a["entries"][0]["public_id"] == "a1b2c3d4" for a in answers)
+    limited = c.get("/api/staging/wall", params={"limit": "10"})
+    assert limited.status_code == 200
+    assert ("GET", "/staging/wall?limit=10") in calls
+    assert c.get("/api/staging/wall", params={"limit": "nope"}).status_code == 422
+
+
 def test_viewers_share_one_upstream_marks_answer(srv, monkeypatch):
     from fastapi.responses import JSONResponse
 
