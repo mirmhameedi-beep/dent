@@ -26,7 +26,8 @@ def test_required_tables_exist(clean_db: str):
                 WHERE table_schema = 'public'
                   AND table_name IN (
                     'stones','strike_events','strike_idempotency',
-                    'stone_snapshots','schema_migrations'
+                    'stone_snapshots','schema_migrations',
+                    'wall_contributors','wall_strike_contributors'
                   )
                 ORDER BY 1
                 """
@@ -38,6 +39,8 @@ def test_required_tables_exist(clean_db: str):
         "stones",
         "strike_events",
         "strike_idempotency",
+        "wall_contributors",
+        "wall_strike_contributors",
     }.issubset(names)
 
 

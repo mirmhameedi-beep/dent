@@ -61,6 +61,31 @@ def test_recover_is_not_on_the_public_proxy(srv):
     assert srv._calls == []
 
 
+def test_proxy_wall_is_200_and_read_rate_limited(srv, monkeypatch):
+    monkeypatch.setenv("DENT_PREVIEW_READ_BURST", "2")
+    monkeypatch.setenv("DENT_PREVIEW_READ_PER_SEC", "0.001")
+    c = client(srv)
+    first = c.get("/api/staging/wall")
+    assert first.status_code == 200
+    assert first.json()["ok"] is True
+    assert srv._calls == [("GET", "/staging/wall")]
+    assert c.get("/api/staging/wall", params={"limit": 25}).status_code == 200
+    assert srv._calls[-1] == ("GET", "/staging/wall?limit=25")
+    limited = c.get("/api/staging/wall")
+    assert limited.status_code == 429
+    assert limited.json()["reason"] == "rate_limited"
+    assert c.get("/api/wall").status_code == 404
+    assert c.post("/api/staging/reset").status_code == 403
+    assert c.post("/api/staging/recover", json={}).status_code == 404
+
+
+def test_proxy_wall_rejects_malformed_limit_without_upstream(srv):
+    c = client(srv)
+    assert c.get("/api/staging/wall?limit=abc").status_code == 422
+    assert c.get("/api/staging/wall?limit=-1").status_code == 422
+    assert srv._calls == []
+
+
 def test_reset_blocked_for_remote_clients_by_default(srv):
     c = client(srv)
     r = c.post("/api/staging/reset")
@@ -102,7 +127,13 @@ def test_strike_rate_limit_is_per_client_with_retry_after(srv, monkeypatch):
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "3")
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
     a, b = client(srv, "203.0.113.1"), client(srv, "203.0.113.2")
-    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+    body = {
+        "u": 0.5,
+        "v": 0.5,
+        "w": 0.5,
+        "tool_k": 1,
+        "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
     codes = [a.post("/api/staging/strike_aim", json=body).status_code for _ in range(5)]
     assert codes == [200, 200, 200, 429, 429]
     limited = a.post("/api/staging/strike_aim", json=body)
@@ -116,7 +147,13 @@ def test_forged_xff_cannot_dodge_limits_unless_proxy_trusted(srv, monkeypatch):
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "2")
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
     c = client(srv)
-    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+    body = {
+        "u": 0.5,
+        "v": 0.5,
+        "w": 0.5,
+        "tool_k": 1,
+        "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
     codes = [
         c.post("/api/staging/strike_aim", json=body, headers={"X-Forwarded-For": f"10.0.0.{i}"}).status_code
         for i in range(4)
@@ -129,7 +166,13 @@ def test_trusted_proxy_keys_on_last_hop(srv, monkeypatch):
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "1")
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
     c = client(srv, "10.1.1.1")
-    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+    body = {
+        "u": 0.5,
+        "v": 0.5,
+        "w": 0.5,
+        "tool_k": 1,
+        "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
     h1 = {"X-Forwarded-For": "1.1.1.1, 9.9.9.9"}  # attacker-supplied first hop is ignored
     h2 = {"X-Forwarded-For": "2.2.2.2, 8.8.8.8"}
     assert c.post("/api/staging/strike_aim", json=body, headers=h1).status_code == 200
@@ -144,7 +187,13 @@ def test_cdn_client_ip_header_gives_each_visitor_their_own_bucket(srv, monkeypat
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "1")
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
     c = client(srv, "10.1.1.1")
-    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+    body = {
+        "u": 0.5,
+        "v": 0.5,
+        "w": 0.5,
+        "tool_k": 1,
+        "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
 
     def post(visitor):
         return c.post(
@@ -161,7 +210,13 @@ def test_cdn_header_is_ignored_unless_proxy_trusted_and_must_be_an_ip(srv, monke
     monkeypatch.setenv("DENT_CLIENT_IP_HEADER", "cf-connecting-ip")
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_BURST", "1")
     monkeypatch.setenv("DENT_PREVIEW_STRIKE_PER_SEC", "0.001")
-    body = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1}
+    body = {
+        "u": 0.5,
+        "v": 0.5,
+        "w": 0.5,
+        "tool_k": 1,
+        "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    }
     c = client(srv)
     forged = lambda ip: {"cf-connecting-ip": ip}  # noqa: E731
     # Not trusted: a forged header changes nothing, the second request is still limited.
@@ -217,7 +272,16 @@ def test_strike_and_reset_drop_the_shared_answers(srv, monkeypatch):
     delta = lambda: c.get("/api/staging/delta", params={"since": 1, "epoch": "ab"})  # noqa: E731
     delta(); delta()
     assert len(calls) == 1
-    c.post("/api/staging/strike_aim", json={"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1})
+    c.post(
+        "/api/staging/strike_aim",
+        json={
+            "u": 0.5,
+            "v": 0.5,
+            "w": 0.5,
+            "tool_k": 1,
+            "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        },
+    )
     delta()  # the striker must never be answered from before its own strike
     assert [p for m, p in calls if m == "GET"].__len__() == 2
     monkeypatch.setenv("DENT_PREVIEW_ADMIN_TOKEN", "t0ken")
@@ -298,7 +362,14 @@ def test_shared_answers_do_not_bypass_rate_limits(srv, monkeypatch):
 
 def test_oversized_strike_body_rejected(srv):
     c = client(srv)
-    big = {"u": 0.5, "v": 0.5, "w": 0.5, "tool_k": 1, "pad": "x" * 10_000}
+    big = {
+        "u": 0.5,
+        "v": 0.5,
+        "w": 0.5,
+        "tool_k": 1,
+        "contributor_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "pad": "x" * 10_000,
+    }
     r = c.post("/api/staging/strike_aim", json=big)
     assert r.status_code == 413
     assert srv._calls == []

@@ -88,6 +88,7 @@ def strike_body() -> dict:
     return {
         "u": random.uniform(0.3, 0.7), "v": 0.45, "w": random.uniform(0.4, 0.6), "tool_k": 1,
         "client_strike_uuid": str(uuid.uuid4()),
+        "contributor_id": "11111111-1111-4111-8111-111111111111",
     }
 
 

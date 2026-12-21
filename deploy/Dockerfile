@@ -48,7 +48,7 @@ RUN pip install -r deploy/requirements.txt
 # boto3 remains for the S3 adapter + bucket bootstrap when MinIO is present.
 
 # Only what runs. Excluded paths are listed in deploy/Dockerfile.dockerignore.
-COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/
+COPY backend/staging_api.py backend/staging_delta.py backend/staging_marks.py backend/staging_mark_store.py backend/staging_wall.py backend/
 COPY backend/physics backend/physics
 COPY backend/persistence backend/persistence
 COPY --from=fastcore /out/ backend/physics/

@@ -34,6 +34,9 @@ def _memory_client(*, marks_dir: Path | None = None) -> TestClient:
     return TestClient(staging_api.app)
 
 
+CONTRIBUTOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+
+
 def test_staging_health_and_strike_aim_roundtrip():
     with _memory_client() as client:
         h = client.get("/staging/health")
@@ -54,7 +57,7 @@ def test_staging_health_and_strike_aim_roundtrip():
 
         hit = client.post(
             "/staging/strike_aim",
-            json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1},
+            json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1, "contributor_id": CONTRIBUTOR_ID},
         )
         assert hit.status_code == 200
         payload = hit.json()
@@ -67,7 +70,7 @@ def test_staging_health_and_strike_aim_roundtrip():
 
         bad = client.post(
             "/staging/strike_aim",
-            json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 7},
+            json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 7, "contributor_id": CONTRIBUTOR_ID},
         )
         assert bad.status_code == 422
 
@@ -85,6 +88,7 @@ def test_staging_health_and_strike_aim_roundtrip():
                 "tool_k": 1,
                 "origin_world": [0.0, 2.4, 0.0],
                 "dir_world": [0.0, -1.0, 0.0],
+                "contributor_id": CONTRIBUTOR_ID,
             },
         )
         assert aimed.status_code == 200
@@ -92,7 +96,14 @@ def test_staging_health_and_strike_aim_roundtrip():
 
         half = client.post(
             "/staging/strike_aim",
-            json={"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1, "origin_world": [0.0, 2.4, 0.0]},
+            json={
+                "u": 0.5,
+                "v": 0.45,
+                "w": 0.55,
+                "tool_k": 1,
+                "origin_world": [0.0, 2.4, 0.0],
+                "contributor_id": CONTRIBUTOR_ID,
+            },
         )
         assert half.status_code == 422
 
@@ -118,6 +129,7 @@ def test_shared_display_marks_identical_for_every_viewer():
                 "tool_k": 100,
                 "origin_world": [0.0, 2.4, 0.0],
                 "dir_world": [0.0, -1.0, 0.0],
+                "contributor_id": CONTRIBUTOR_ID,
             },
         )
         assert hit.status_code == 200
@@ -143,6 +155,7 @@ def test_shared_display_marks_identical_for_every_viewer():
                 "tool_k": 1,
                 "origin_world": [0.0, 2.4, 0.0],
                 "dir_world": [0.0, -1.0, 0.0],
+                "contributor_id": CONTRIBUTOR_ID,
             },
         )
         assert nearby.status_code == 200
@@ -170,6 +183,7 @@ def test_memory_marks_survive_process_reload_then_reset_clears_file():
                 "tool_k": 100,
                 "origin_world": [0.0, 2.4, 0.0],
                 "dir_world": [0.0, -1.0, 0.0],
+                "contributor_id": CONTRIBUTOR_ID,
             },
         )
         assert hit.status_code == 200

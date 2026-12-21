@@ -38,6 +38,7 @@ DSN = os.environ.get(
 )
 STG_PORT, WEB_PORT = 8091, 8081
 STONE_ID, PRINCIPAL_ID = str(uuid.uuid4()), str(uuid.uuid4())
+CONTRIBUTOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 failures: list[str] = []
 
@@ -102,6 +103,8 @@ def cleanup_stone() -> None:
     import psycopg
 
     tables = (
+        "wall_strike_contributors",
+        "wall_contributors",
         "staging_display_marks",
         "snapshot_jobs",
         "stone_snapshots",
@@ -153,9 +156,23 @@ def main() -> int:
         # 1. a few real strikes through the proxy.
         spent = 0
         first_uuid = str(uuid.uuid4())
-        first_body = {"u": 0.5, "v": 0.45, "w": 0.55, "tool_k": 1000, "client_strike_uuid": first_uuid}
+        first_body = {
+            "u": 0.5,
+            "v": 0.45,
+            "w": 0.55,
+            "tool_k": 1000,
+            "client_strike_uuid": first_uuid,
+            "contributor_id": CONTRIBUTOR_ID,
+        }
         for i, (u, w) in enumerate([(0.5, 0.55), (0.35, 0.5), (0.6, 0.4)]):
-            body = first_body if i == 0 else {"u": u, "v": 0.45, "w": w, "tool_k": 100, "client_strike_uuid": str(uuid.uuid4())}
+            body = first_body if i == 0 else {
+                "u": u,
+                "v": 0.45,
+                "w": w,
+                "tool_k": 100,
+                "client_strike_uuid": str(uuid.uuid4()),
+                "contributor_id": CONTRIBUTOR_ID,
+            }
             st, raw, _ = http("POST", f"{base}/strike_aim", body)
             pl = json.loads(raw)
             if st == 200 and pl.get("applied"):
@@ -207,7 +224,18 @@ def main() -> int:
         st, _, _ = http("GET", f"{base}/delta?since={v_before}&epoch={epoch0}")
         check("delta after a staging restart asks the viewer to resync (410)", st == 410, str(st))
         # strike again after restart: continues the same ledger.
-        st, raw, _ = http("POST", f"{base}/strike_aim", {"u": 0.5, "v": 0.45, "w": 0.5, "tool_k": 1, "client_strike_uuid": str(uuid.uuid4())})
+        st, raw, _ = http(
+            "POST",
+            f"{base}/strike_aim",
+            {
+                "u": 0.5,
+                "v": 0.45,
+                "w": 0.5,
+                "tool_k": 1,
+                "client_strike_uuid": str(uuid.uuid4()),
+                "contributor_id": CONTRIBUTOR_ID,
+            },
+        )
         pl = json.loads(raw)
         cont = jget(f"{base}/stone")
         check(
