@@ -4,13 +4,22 @@ import Security
 enum DeviceID {
     private static let service = "com.dent.app"
     private static let account = "device-id"
+    private static let lock = NSLock()
+    private static var cached: String?
 
     static func load() -> String {
-        if let existing = read() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let cached, !cached.isEmpty {
+            return cached
+        }
+        if let existing = read(), !existing.isEmpty {
+            cached = existing
             return existing
         }
         let generated = UUID().uuidString.lowercased()
         save(generated)
+        cached = generated
         return generated
     }
 
@@ -37,9 +46,13 @@ enum DeviceID {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(base as CFDictionary)
+        let data = Data(value.utf8)
+        let updated = SecItemUpdate(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if updated == errSecSuccess {
+            return
+        }
         var add = base
-        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecValueData as String] = data
         SecItemAdd(add as CFDictionary, nil)
     }
 }

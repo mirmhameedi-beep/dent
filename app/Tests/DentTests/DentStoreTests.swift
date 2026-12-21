@@ -864,6 +864,7 @@ final class PendingStrikeStoreTests: XCTestCase {
         let store = PendingStrikeStore(defaults: defaults)
         let firstRead = store.strikes().first
         XCTAssertEqual(firstRead?.id, pending.id)
+        XCTAssertNotNil(UUID(uuidString: firstRead?.contributorId ?? ""))
         XCTAssertEqual(firstRead?.contributorId, DeviceID.load().lowercased())
         let secondRead = PendingStrikeStore(defaults: defaults).strikes().first
         XCTAssertEqual(secondRead?.contributorId, firstRead?.contributorId)
