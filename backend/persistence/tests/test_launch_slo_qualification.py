@@ -14,7 +14,7 @@ concurrent p95 is always labeled SLO NOT MET / residual OPEN — reliability req
 the 12-run window (N=200 / 8 workers / warm pool) in
 research/w6_concurrent_reliability.py. Wave 7 campaign is REOPENED; residual stays
 OPEN until that window is honestly MET. Quiet one-shot <15 ms is never MET.
-This file does not cite Wave 7 after-fix p95 numbers.
+Wave 7 after 12-run median ~16.43 ms, met_count 3 — residual OPEN.
 """
 from __future__ import annotations
 

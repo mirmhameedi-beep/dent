@@ -11,9 +11,9 @@ Snapshots stay **OFF** this wave. Do not treat this file as a completed flip.
 Do not restore Railway. Do not reset the rock. Keep current dents.
 
 Concurrent same-stone p95 &lt; 15 ms campaign is **REOPENED** (Wave 7). Residual
-status remains **OPEN** / **SLO NOT MET** and is **not** claimed met. Accepted
-Wave 6 12-run baseline: min ~16.8 / median ~18.7 / max ~30 ms, met_count 0.
-REOPENED does **not** authorise production cutover.
+status remains **OPEN** / **SLO NOT MET** and is **not** claimed met. Wave 7
+after 12-run: min ~14.50 / median ~16.43 / p95 ~17.36 / max ~17.60 ms,
+met_count 3. REOPENED does **not** authorise production cutover.
 
 **Not equivalent:** a Render preview URL, a historical Railway `dent` service,
 or `rock-preview` / `dent-rock` ≠ authorised production cutover.

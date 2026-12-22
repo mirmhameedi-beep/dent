@@ -21,7 +21,7 @@ Settings applied (admin API, account `mirmhameedi-beep`):
 
 ## Required status check names
 
-These match job IDs in `.github/workflows/ci.yml` (workflow name `CI`). Names are case-sensitive.
+These match GitHub check names from `.github/workflows/ci.yml` (workflow name `CI`). Names are case-sensitive. Most required names match job IDs; `launch-slo` reports as `launch-slo (per-tool p95<15ms hard gate)`.
 
 PR-blocking jobs (required):
 
@@ -33,6 +33,7 @@ PR-blocking jobs (required):
 6. `container`
 7. `web`
 8. `app`
+9. `launch-slo (per-tool p95<15ms hard gate)`
 
 Not required (intentionally):
 
@@ -69,7 +70,8 @@ gh api -X PUT repos/mirmhameedi-beep/dent/branches/vibe/dent-mvp-a7e03e/protecti
       "web-preview",
       "container",
       "web",
-      "app"
+      "app",
+      "launch-slo (per-tool p95<15ms hard gate)"
     ]
   },
   "enforce_admins": true,
