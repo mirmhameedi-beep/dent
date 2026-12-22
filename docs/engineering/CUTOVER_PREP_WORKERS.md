@@ -132,4 +132,4 @@ Prep paths still call `assert_cutover_not_authorised`.
 1. Production S3 + DSN wired on live `dent` (see `PROD_CUTOVER.md`) — DSN done; live external S3/R2 still residual if embedded MinIO unavailable.
 2. Deliberate URL/process cutover off SQLite MVP onto Stage-2 (`deploy/run.py`) — Wave 7 data-plane owner.
 3. Workers against production DSN/object store — see [`CUTOVER_PROD_WORKERS.md`](./CUTOVER_PROD_WORKERS.md); rock-preview cron is not production cutover.
-4. Concurrent same-stone p95 campaign is **REOPENED** (Wave 7); residual remains **OPEN** / **SLO NOT MET**. Wave 7 after 12-run median ~16.43 ms (min ~14.50 / p95 ~17.36 / max ~17.60; met_count 3). Do not claim met; do not soften durability. REOPENED does not authorise production cutover.
+4. Concurrent same-stone p95 campaign is **REOPENED** (Wave 8); residual remains **OPEN** / **SLO NOT MET**. Last honest landed 12-run is Wave 7 AFTER (median ~16.43 ms; min ~14.50 / p95 ~17.36 / max ~17.60; met_count 3). Wave 8 before/after: **PLACEHOLDER**. Do not claim met; do not soften durability. REOPENED does not authorise production cutover.

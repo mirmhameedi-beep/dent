@@ -212,9 +212,10 @@ jobs:
     # hard-asserted. One-shot concurrent output is always SLO NOT MET / residual
     # OPEN (quiet one-shot <15 ms is not MET). Reliability evidence is the 12-run
     # harness (N=200 / 8 workers / warm pool; research/w6_concurrent_reliability.py),
-    # not this job. Wave 7 campaign is REOPENED; residual stays OPEN until that
-    # window is honestly MET. Wave 7 after 12-run: min ~14.50 / median ~16.43 /
-    # p95 ~17.36 / max ~17.60 ms, met_count 3 — residual OPEN, not a hard assert.
+    # not this job. Wave 8 campaign is REOPENED; residual stays OPEN until that
+    # window is honestly MET. Last honest landed 12-run: Wave 7 AFTER min ~14.50 /
+    # median ~16.43 / p95 ~17.36 / max ~17.60 ms, met_count 3 (w7 residual JSON).
+    # Wave 8 before/after PLACEHOLDER — residual OPEN, not a hard assert.
     # No continue-on-error. No chisel-only waiver. Does not authorise production
     # cutover. PR uses reduced N (same 15 ms threshold; higher variance).
     # Schedule / dispatch use full Gate 2.2.8 sample sizes.

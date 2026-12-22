@@ -119,4 +119,20 @@ depends on both Free tiers.
 - Not production cutover (`docs/engineering/PROD_CUTOVER.md` stays unauthorised)
 - Not a Railway restore
 - Not snapshot-worker hosting
-- Not a claim that concurrent same-stone p95 &lt; 15 ms is met (Wave 7 campaign **REOPENED**; residual **OPEN** / **SLO NOT MET**; Wave 7 after 12-run median ~16.43 ms, met_count 3)
+- Not a claim that concurrent same-stone p95 &lt; 15 ms is met (Wave 8 campaign **REOPENED**; residual **OPEN** / **SLO NOT MET**; last honest landed 12-run = Wave 7 AFTER median ~16.43 ms, met_count 3)
+
+## Live deploy revision (honest public check)
+
+Public JSON routes (`/api/preview-meta`, `/api/staging/health`, `/api/staging/wall`,
+`/api/staging/stone`, `/api/staging/marks`) do **not** expose `git_sha`. Use indirect
+signals only — never strike the live rock for measurement.
+
+| Check | Wave 8 Subagent B observation |
+|---|---|
+| `GET /` `Last-Modified` | `Tue, 22 Dec 2026 07:56:07 GMT` (~1 min after PR #38 merge `807c368`) |
+| PR #39 trunk merge `0365e95` time | `2026-12-22T10:25:24Z` — **no** matching public redeploy signal observed |
+| Inferred live image revision | **`807c368`** (Merge PR #38 rock PBR display) — consistent with founder report that Auto-Deploy did not run after PR #39 |
+| Manual Deploy | **Not performed** (parent deploys after integration) |
+
+When deploy catches up to trunk, re-check `Last-Modified` or add a non-secret build
+stamp in a future wave; do not infer MET concurrent SLO from deploy revision alone.
