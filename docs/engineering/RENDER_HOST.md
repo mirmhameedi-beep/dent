@@ -127,12 +127,10 @@ Public JSON routes (`/api/preview-meta`, `/api/staging/health`, `/api/staging/wa
 `/api/staging/stone`, `/api/staging/marks`) do **not** expose `git_sha`. Use indirect
 signals only — never strike the live rock for measurement.
 
-| Check | Wave 8 Subagent B observation |
+| Check | Observation |
 |---|---|
-| `GET /` `Last-Modified` | `Tue, 22 Dec 2026 07:56:07 GMT` (~1 min after PR #38 merge `807c368`) |
-| PR #39 trunk merge `0365e95` time | `2026-12-22T10:25:24Z` — **no** matching public redeploy signal observed |
-| Inferred live image revision | **`807c368`** (Merge PR #38 rock PBR display) — consistent with founder report that Auto-Deploy did not run after PR #39 |
-| Manual Deploy | **Not performed** (parent deploys after integration) |
+| `GET /` `Last-Modified` | `2026-12-22T17:58:50Z` |
+| Live revision | Manual Deploy of trunk **`e9b211f`** (`vibe/dent-mvp-a7e03e`) was performed |
+| Concurrent same-stone p95 | Residual **OPEN** / **SLO NOT MET**. A live deploy revision is not a concurrent MET claim |
 
-When deploy catches up to trunk, re-check `Last-Modified` or add a non-secret build
-stamp in a future wave; do not infer MET concurrent SLO from deploy revision alone.
+Do not infer MET concurrent SLO from deploy revision alone. Concurrent remains OPEN.

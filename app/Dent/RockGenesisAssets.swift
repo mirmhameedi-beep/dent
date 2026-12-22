@@ -53,11 +53,10 @@ enum RockGenesisAssets {
         store.colorVolume ?? colorVolume()
     }
 
-    /// Display-only Tripo normals. Store fetch is not wired yet; bundled genesis is the compile-safe path.
+    /// Live host normals first, then the bundled genesis volume. Same pattern as colour.
     @MainActor
     static func displayNormal(_ store: DentStore) -> Data? {
-        _ = store
-        return normalVolume()
+        store.normalVolume ?? normalVolume()
     }
 
     @MainActor

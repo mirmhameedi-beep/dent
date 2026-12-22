@@ -13,6 +13,7 @@ final class DentStore: ObservableObject {
     @Published var densityEpoch: String?
     @Published var volumeMeta: VolumeMeta?
     @Published var colorVolume: Data?
+    @Published var normalVolume: Data?
     @Published var detailPNG: Data?
     @Published var selectedToolK: Int = 1
     @Published var reachable = true
@@ -50,6 +51,7 @@ final class DentStore: ObservableObject {
     private var densityLoaded = false
     private var loadedDensityVersion: Int64 = 0
     private var colorAssetHash: String?
+    private var normalAssetHash: String?
     private var detailAssetHash: String?
     private var lifeSpentFromServer: Int64?
     private var previewMetaLoaded = false
@@ -223,6 +225,7 @@ final class DentStore: ObservableObject {
                 stateVersion = max(stateVersion, version)
             }
             colorAssetHash = meta.colorAsset
+            normalAssetHash = meta.normalAsset
             detailAssetHash = meta.detailAsset
         } catch {
             reachable = false
@@ -298,6 +301,13 @@ final class DentStore: ObservableObject {
             colorVolume = try await api.colorVolume(assetHash: colorAssetHash, expectedBytes: expected)
         } catch {
             // Display-only; physics continues without colour.
+        }
+        do {
+            let meta = try await api.normalMeta()
+            let expected = meta.byteLength > 0 ? meta.byteLength : RockGrid.normalBytes
+            normalVolume = try await api.normalVolume(assetHash: normalAssetHash, expectedBytes: expected)
+        } catch {
+            // Display-only; physics continues without normals. Do not blank density.
         }
         do {
             detailPNG = try await api.detailPNG(assetHash: detailAssetHash)
