@@ -350,10 +350,9 @@ jobs:
 
   app:
     if: github.event_name != 'schedule'
-    # macos-latest (arm64) repeatedly failed to acquire a hosted runner this wave
-    # ("not acquired… after multiple attempts"). Keep the gate required; use the
-    # Intel macos-13 pool so app actually runs.
-    runs-on: macos-13
+    # Required gate. Prefer macos-latest (same label as recent green trunk PRs).
+    # When arm64 capacity cancels acquisition, re-run — do not skip this job.
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
