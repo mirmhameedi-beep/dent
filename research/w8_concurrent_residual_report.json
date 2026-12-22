@@ -1,0 +1,98 @@
+{
+  "wave": 8,
+  "target_ms": 15.0,
+  "method": "research/w6_concurrent_reliability.py + research/w6_load_profile.py; N=200, 8 workers, warm pool min_size=max_size=8, 12-run reliability window.",
+  "n": 200,
+  "workers": 8,
+  "pool": "warm min_size=max_size=8",
+  "dsn": "local Postgres 127.0.0.1 dent_stage21; Neon live and https://dent-rock.onrender.com were not used",
+  "cython_available": true,
+  "durability_show": {
+    "synchronous_commit": "on",
+    "fsync": "on",
+    "full_page_writes": "on",
+    "wal_level": "replica",
+    "host": "127.0.0.1"
+  },
+  "root_cause": "Wave 8 BEFORE profile (trunk 0365e95, Cython) still showed sql_writes p95 typically ~6–9 ms plus sync COMMIT ~1–4 ms (host-tailed higher) inside a ~14–17 ms critical_section, with idempotency_lookup ~2 ms and row_lock ~1–2 ms. Multi-batch leaders held StoneCache.transition_lock across typed binary COPY and tip UPDATE, matching the snapshot-install rule against holding transition_lock over PostgreSQL I/O. Coalesce_wait added ~3–7 ms to follower e2e. A one-statement CTE A/B during development did not beat COPY on sql_writes and was not kept.",
+  "what_changed": [
+    "Release transition_lock after in-batch planning; durable writes run under stones FOR UPDATE only (lock order FOR UPDATE then transition_lock unchanged)",
+    "Retain Wave 7 typed binary COPY FROM STDIN + fenced tip UPDATE + synchronous COMMIT",
+    "Added test_coalesced_multi_batch_copy_outside_transition_lock",
+    "synchronous_commit, TX durability, idempotency, D3 UUID retention, and accounting unchanged; strike_idempotency not deleted"
+  ],
+  "before_reliability_12_run": {
+    "git_sha": "0365e9544cefe5b670ff10f2f28b157852d54984",
+    "min_p95_ms": 19.286699942313135,
+    "median_p95_ms": 52.42409999482334,
+    "p95_of_p95_ms": 105.0856999354437,
+    "max_p95_ms": 122.3147000418976,
+    "met_count": 0,
+    "p95_ms_per_run": [
+      52.42409999482334,
+      105.0856999354437,
+      26.968699996359646,
+      22.761099971830845,
+      25.370300048962235,
+      19.759900053031743,
+      57.10430000908673,
+      104.16030010674149,
+      92.92189998086542,
+      24.770100018940866,
+      19.286699942313135,
+      122.3147000418976
+    ],
+    "evidence": "research/w8_concurrent_before_reliability.json",
+    "note": "Shared-host tail spikes; not comparable quiet one-shot."
+  },
+  "before_profile_12_run": {
+    "min_p95_ms": 18.054299987852573,
+    "median_p95_ms": 22.65499997884035,
+    "max_p95_ms": 44.94459996931255,
+    "met_count": 0,
+    "sql_writes_p95_ms_typical": "about 6.7–8.2",
+    "evidence": "research/w8_concurrent_before_profile.json"
+  },
+  "after_reliability_12_run": {
+    "git_sha": "990763831c169fa4c05758dd94e564cdd230f356",
+    "min_p95_ms": 9.937599999830127,
+    "median_p95_ms": 15.838099992834032,
+    "p95_of_p95_ms": 18.09670007787645,
+    "max_p95_ms": 43.77380001824349,
+    "met_count": 6,
+    "p95_ms_per_run": [
+      10.857400018721819,
+      13.71059997472912,
+      18.09670007787645,
+      16.06090005952865,
+      16.302600037306547,
+      14.7568000247702,
+      10.305200004950166,
+      9.937599999830127,
+      15.838099992834032,
+      13.405799982137978,
+      43.77380001824349,
+      17.51710008829832
+    ],
+    "evidence": "research/w8_concurrent_after_reliability.json",
+    "note": "Six runs below 15 ms; six runs not. Quiet one-shot is never MET."
+  },
+  "after_profile_12_run": {
+    "min_p95_ms": 10.357200051657856,
+    "median_p95_ms": 15.965649916324764,
+    "max_p95_ms": 26.906999992206693,
+    "met_count": 5,
+    "sql_writes_p95_ms_typical": "about 5.4–10.2",
+    "evidence": "research/w8_concurrent_after_profile.json"
+  },
+  "ab_cte_vs_copy_note": "Multi-accept CTE (single round trip) was prototyped; sql_writes slice did not improve vs typed binary COPY on the same profile shape. COPY retained per Wave 6/7 evidence and harness rule.",
+  "concurrent_15ms_met": false,
+  "residual": "OPEN",
+  "concurrent_15ms_status": "SLO NOT MET",
+  "hard_assert_added": false,
+  "durability_unchanged": true,
+  "launch_slo_per_tool_gate_unchanged": true,
+  "production_cutover": "not authorised",
+  "neon_live_used": false,
+  "public_site_struck": false
+}
