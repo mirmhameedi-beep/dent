@@ -20,19 +20,19 @@
   "source_glb": "web-preview/modeling/current_rock/dent_rock.glb",
   "texture": {
     "name": "Color_81a6a25a-f84e-43be-a4dc-18ea64599dbe",
-    "w": 1024,
-    "h": 1024,
+    "w": 4096,
+    "h": 4096,
     "mean_rgb": [
-      0.4133,
-      0.3939,
-      0.3795
+      0.4421,
+      0.4179,
+      0.4019
     ]
   },
   "baked_mean_rgb_near_surface": [
-    0.4017,
-    0.3822,
-    0.3678
+    0.4016,
+    0.3821,
+    0.3676
   ],
-  "note": "Display-only colour. Never read by physics. Nearest-surface colour; whole volume filled so trilinear sampling never fades to black.",
-  "elapsed_sec": 267.4
+  "note": "Display-only colour from the original 4096 Tripo albedo. Never read by physics. Nearest-surface sample; whole volume filled so trilinear sampling never fades to black.",
+  "elapsed_sec": 618.1
 }

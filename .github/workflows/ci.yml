@@ -350,11 +350,32 @@ jobs:
 
   app:
     if: github.event_name != 'schedule'
-    runs-on: macos-latest
+    # Required gate. macos-latest/arm64 kept cancelling with
+    # "not acquired by Runner of type hosted". Intel hosted Macs are a
+    # different capacity pool; keep the job, switch runner, do not skip.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+      - name: Install XcodeGen (release binary; Homebrew Intel bottles are gone)
+        run: |
+          set -euo pipefail
+          VER=2.49.1
+          SUM=85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+          curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${VER}/xcodegen.zip"
+          echo "${SUM}  /tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          # Full tree required: SettingPresets live next to the binary.
+          # Do not symlink the binary into /usr/local/bin; XcodeGen looks up
+          # presets relative to the executable path.
+          sudo rm -rf /usr/local/xcodegen
+          sudo cp -R /tmp/xcodegen-dist/xcodegen /usr/local/xcodegen
+          sudo chmod +x /usr/local/xcodegen/bin/xcodegen
+          test -f /usr/local/xcodegen/share/xcodegen/SettingPresets/base.yml
+          echo "/usr/local/xcodegen/bin" >> "$GITHUB_PATH"
+          /usr/local/xcodegen/bin/xcodegen --version
+      - name: Install Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
       - name: Create simulator
         id: sim
         run: |
@@ -381,5 +402,5 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild test -project Dent.xcodeproj -scheme Dent \
-            -destination 'platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}' \
+            -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             CODE_SIGNING_ALLOWED=NO | xcbeautify

@@ -19,6 +19,8 @@ precision highp sampler3D;
 uniform sampler3D uDensity;
 uniform sampler3D uColor;    // optional display-only baked colour (rock 2)
 uniform float uHasColor;     // 1.0 = use uColor as albedo
+uniform sampler3D uNormal;   // display-only world normal (rgb) + roughness (a)
+uniform float uHasNormal;    // 1.0 = shade with baked Tripo normals / roughness
 uniform sampler2D uMarkList;  // display-only strike holes: RGBA32F rows (x,y,z,rd) in voxels
 uniform float uMarkCount;     // how many rows are live (0 = none)
 uniform float uGridL;         // density grid size (72): world→voxel uses the same mapping as dents.js
@@ -27,6 +29,7 @@ uniform float uColorGamma;   // sRGB-encoded colour -> albedo (2.2 = linearise)
 uniform float uColorGain;    // albedo multiplier for the baked-colour path
 uniform float uNormEps;       // normal sampling distance as a fraction of |span| (0.0018 = old)
 uniform float uEdgeAA;        // silhouette anti-aliasing strength (0 = off)
+uniform float uSharp;         // zoom-out colour unsharp amount (0 = off)
 uniform float uColorContrast; // <1 compresses tone variation (soften dark stains)
 uniform float uColorMean;     // luminance the compression pivots on
 uniform float uColorSat;      // colour saturation (1 = baked)
@@ -77,6 +80,10 @@ float hashNoise(vec3 p, float freq, float seed) {
 
 vec3 worldToTex(vec3 w) {
   return (w - uOrigin) / uSpan;
+}
+
+vec3 sampleAlbedo(vec3 w) {
+  return pow(texture(uColor, worldToTex(w)).rgb, vec3(uColorGamma)) * uColorGain;
 }
 
 float sampleDens(vec3 w) {
@@ -213,8 +220,26 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   // Baked-colour mode (rock 2): the colour already carries the rock's own detail, so skip the
   // procedural bump and use soft neutral studio light instead of the charcoal-tuned dramatic light.
   bool colorMode = (uHasColor > 0.5) && !geoOnly;
+  bool pbrMode = colorMode && (uHasNormal > 0.5);
   float detailV = 0.5;
-  if (!colorMode) {
+  float roughSample = 0.78;
+  if (pbrMode) {
+    vec4 nPack = texture(uNormal, worldToTex(w));
+    vec3 nTex = nPack.xyz * 2.0 - 1.0;
+    float nLen = length(nTex);
+    roughSample = clamp(nPack.a, 0.04, 1.0);
+    // Keep the hittable 72^3 ISO normal as the lighting base. The 192^3 Tripo
+    // normal volume is display detail only, and only when the trilinear sample
+    // is long and agrees with the density surface (mixed facets otherwise blotch).
+    if (nLen > 0.72) {
+      nTex /= nLen;
+      float agree = dot(nTex, n);
+      if (agree > 0.45) {
+        vec3 nDetail = nTex - n * agree;
+        n = normalize(n + 0.70 * nDetail);
+      }
+    }
+  } else if (!colorMode) {
     n = normalize(n - 0.028 * grad);
   } else if (uHasDetail > 0.5) {
     float de = 0.0022;
@@ -232,14 +257,39 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   if (geoOnly) {
     albedo = vec3(190.0, 187.0, 182.0) / 255.0;
   } else if (colorMode) {
-    albedo = pow(texture(uColor, worldToTex(w)).rgb, vec3(uColorGamma)) * uColorGain;
-    // Polish: compress the patchy dark stains toward the rock's mean tone and drop their blue cast.
-    float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
-    float lumT = uColorMean + (lum - uColorMean) * uColorContrast;
-    float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
-    vec3 grey = vec3(lum);
-    albedo = mix(grey, albedo, uColorSat) * ratio;
-    albedo *= 1.0 + uDetailAmp * (detailV - 0.5) * 2.0;
+    albedo = sampleAlbedo(w);
+    if (pbrMode && uSharp > 0.001) {
+      // Zoomed-out views minify the 192^3 colour volume into a soft wash. Restore
+      // local contrast from neighbouring voxels; close-ups stay unsharpened.
+      float px = max(length(dFdx(w)), length(dFdy(w)));
+      float voxel = length(uSpan) / 192.0;
+      float foot = px / max(voxel, 1e-5);
+      float sharp = clamp((foot - 0.08) * 1.45, 0.0, 0.85) * uSharp;
+      if (sharp > 0.01) {
+        float e = voxel * 0.90;
+        vec3 blur = (
+          sampleAlbedo(w + vec3(e, 0.0, 0.0)) + sampleAlbedo(w - vec3(e, 0.0, 0.0)) +
+          sampleAlbedo(w + vec3(0.0, e, 0.0)) + sampleAlbedo(w - vec3(0.0, e, 0.0)) +
+          sampleAlbedo(w + vec3(0.0, 0.0, e)) + sampleAlbedo(w - vec3(0.0, 0.0, e))
+        ) / 6.0;
+        albedo = clamp(albedo + sharp * (albedo - blur), 0.0, 1.0);
+      }
+    }
+    if (!pbrMode) {
+      // Legacy polish path: compress the patchy dark stains toward the rock's mean tone.
+      float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+      float lumT = uColorMean + (lum - uColorMean) * uColorContrast;
+      float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
+      vec3 grey = vec3(lum);
+      albedo = mix(grey, albedo, uColorSat) * ratio;
+      albedo *= 1.0 + uDetailAmp * (detailV - 0.5) * 2.0;
+    } else if (uColorContrast < 0.999 || uColorSat < 0.999) {
+      float lum = dot(albedo, vec3(0.299, 0.587, 0.114));
+      float lumT = uColorMean + (lum - uColorMean) * uColorContrast;
+      float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
+      vec3 grey = vec3(lum);
+      albedo = mix(grey, albedo, uColorSat) * ratio;
+    }
     albedo = clamp(albedo, 0.0, 1.0);
   } else {
     albedo = evalAlbedo(w, n, ao);
@@ -283,7 +333,7 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   vec3 h_rim = normalize(rimDir + viewDir);
   float ndotv = max(0.02, dot(n, viewDir));
   float fresnel = 0.04 + 0.42 * pow(1.0 - ndotv, 3.6);
-  float rough = clamp(0.74 + 0.16 * hashNoise(w, 24.0, 617.0), 0.56, 0.94);
+  float rough = pbrMode ? roughSample : clamp(0.74 + 0.16 * hashNoise(w, 24.0, 617.0), 0.56, 0.94);
   float spec_exp = clamp(2.0 / max(pow(rough, 4.0), 0.07) - 2.0, 5.0, 36.0);
   float spec_key = pow(max(0.0, dot(n, h_key)), spec_exp) * fresnel * (geoOnly ? 0.25 : 1.25);
   float spec_rim = pow(max(0.0, dot(n, h_rim)), spec_exp * 0.75) * fresnel * (geoOnly ? 0.16 : 0.95);
@@ -305,6 +355,18 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
       + (0.16 * ndotl_rim * rimCol) * ao
       + (0.55 * ndotl_under * underCol) * ao;
     spec = (0.08 * spec_key * keyCol);
+  } else if (pbrMode) {
+    vec3 sAmb = vec3(0.80, 0.81, 0.84);
+    vec3 sKey = vec3(1.12, 1.06, 0.98);
+    vec3 sFill = vec3(0.76, 0.80, 0.86);
+    diff =
+        (0.34 * sAmb) * mix(ao_deep, ao, 0.5 * uUnderLift)
+      + (0.98 * ndotl_key * sKey) * (0.24 + 0.76 * ao)
+      + (0.18 * ndotl_fill * sFill) * ao
+      + (0.22 * ndotl_rim * rimCol) * (0.30 + 0.70 * ao)
+      + (0.30 * (1.0 + 1.4 * uUnderLift) * ndotl_under * underCol) * (0.50 + 0.50 * ao)
+      + (0.06 * uUnderLift * sAmb);
+    spec = ((0.08 + 0.12 * (1.0 - roughSample)) * spec_key * keyCol) * (0.24 + 0.76 * ao);
   } else if (colorMode) {
     vec3 sAmb = vec3(0.86, 0.87, 0.90);
     vec3 sKey = vec3(1.06, 1.01, 0.95);
@@ -329,7 +391,7 @@ vec3 shadeStudio(vec3 w, vec3 n, vec3 rd, float tHit) {
   }
 
   vec3 rgb = albedo * diff + spec;
-  float depthCue = 1.05 - 0.10 * clamp(tHit / 4.0, 0.0, 1.0);
+  float depthCue = pbrMode ? 1.0 : (1.05 - 0.10 * clamp(tHit / 4.0, 0.0, 1.0));
   rgb *= depthCue;
 
   // ACES-ish tonemap (matches research renderer intent)

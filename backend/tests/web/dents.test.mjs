@@ -247,6 +247,17 @@ test("setAuthoritativeMarks replaces the list with the shared server tip", () =>
   assert.equal(f.marks.length, 0);
 });
 
+test("shared marks keep the physics density once it has been copied in", () => {
+  const f = new DentField(genesis, L);
+  f.setDensity(genesis);
+  f.setAuthoritativeMarks([
+    { x: 10.5, y: 20.25, z: 30.0, rd: 0.4 },
+    { x: 12.0, y: 21.0, z: 31.0, rd: 0.55 },
+  ]);
+  assert.deepEqual(f.display, genesis);
+  assert.equal(f.marks.length, 2);
+});
+
 test("restoring genesis removes every dent", () => {
   const field = new DentField(genesis, L);
   field.rebuildAll(new Float32Array(genesis));

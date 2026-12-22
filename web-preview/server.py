@@ -15,7 +15,7 @@ Hardening (all opt-out-safe by default; see README "Hardening"):
 
 Egress (see README "Egress budget"):
   * Big binary assets under /mesh are gzipped once per file version and served from memory
-    (the 27 MB colour volume goes out as ~3 MB); text and API responses are gzipped on the fly.
+    (the 28 MB colour volume goes out as ~3 MB; the normal volume as ~5.6 MB); text and API responses are gzipped on the fly.
   * Content-addressed URLs (?v=...) are cached as immutable, everything else revalidates (ETag).
 """
 from __future__ import annotations
@@ -567,6 +567,7 @@ def preview_meta(request: Request):
         # and re-downloaded only when the bytes actually change.
         "assets": {
             "color": _asset_version("dent_color_rgba8.bin"),
+            "normal": _asset_version("dent_normal_rgba8.bin"),
             "detail": _asset_version("detail.png"),
         },
     }

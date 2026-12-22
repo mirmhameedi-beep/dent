@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent6";
+import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent10";
 import { DentField, DENT_MAX_MARKS } from "./dents.js?v=dent22";
 import { StrikeFx } from "./strikefx.js?v=fx8";
 import { contributorId, uuid4 } from "./contributor.js?v=wall2";
@@ -17,8 +17,8 @@ const resetBtn = document.getElementById("resetBtn");
 
 const params = new URLSearchParams(window.location.search);
 const geometryOnly = params.get("mode") === "geometry";
-// Canonical rock = frozen Tripo rock 2 (2026-12-12). Its display-only colour volume + detail
-// map are always used (physics never reads them). ?rock=2 is kept as a harmless legacy alias.
+// Canonical rock = frozen Tripo rock 2 (2026-12-12). Display-only colour + normal/roughness
+// volumes are always used (physics never reads them). ?rock=2 is kept as a harmless legacy alias.
 const rock2 = true;
 const meshBase = "/mesh";
 
@@ -41,8 +41,9 @@ const camera = new THREE.PerspectiveCamera(32, 1, 0.05, 40);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.05;
-controls.minDistance = 1.15;
-controls.maxDistance = 8.0;
+// Placeholders until the volume span is known; then clamp to the clear band.
+controls.minDistance = 1.7;
+controls.maxDistance = 5.2;
 // Allow full orbit so the underside is reachable (was locked near the horizon).
 controls.minPolarAngle = 0;
 controls.maxPolarAngle = Math.PI;
@@ -165,14 +166,13 @@ async function loadStaticDensity(meta) {
   return new Float32Array(buf);
 }
 
-/** Optional display-only colour volume (RGBA8, sRGB albedo). Never read by physics. */
-async function loadColorVolume() {
+/** Optional display-only RGBA8 3D volume. Never read by physics. */
+async function loadRgbaVolume(metaName, binName, assetKey) {
   try {
-    const metaRes = await fetch(`${meshBase}/color_meta.json`, { cache: "no-cache" });
+    const metaRes = await fetch(`${meshBase}/${metaName}`, { cache: "no-cache" });
     if (!metaRes.ok) return null;
     const meta = await metaRes.json();
-    // Content-addressed + immutable: downloaded once per browser, gzipped on the wire (~3 MB).
-    const binRes = await fetch(assetUrl(`${meshBase}/dent_color_rgba8.bin`, "color"));
+    const binRes = await fetch(assetUrl(`${meshBase}/${binName}`, assetKey));
     if (!binRes.ok) return null;
     const buf = await binRes.arrayBuffer();
     const n = meta.grid_l;
@@ -184,12 +184,24 @@ async function loadColorVolume() {
     tex.magFilter = THREE.LinearFilter;
     tex.wrapS = tex.wrapT = tex.wrapR = THREE.ClampToEdgeWrapping;
     tex.unpackAlignment = 1;
+    // 192^3 mips can leave the sampler incomplete, and WebGL then skips the rock draw.
+    tex.generateMipmaps = false;
     tex.needsUpdate = true;
     return tex;
   } catch (err) {
-    console.warn("colour volume unavailable", err);
+    console.warn(`${binName} unavailable`, err);
     return null;
   }
+}
+
+/** Optional display-only colour volume (RGBA8, sRGB albedo). Never read by physics. */
+async function loadColorVolume() {
+  return loadRgbaVolume("color_meta.json", "dent_color_rgba8.bin", "color");
+}
+
+/** Optional display-only world-normal + roughness volume. Never read by physics. */
+async function loadNormalVolume() {
+  return loadRgbaVolume("normal_meta.json", "dent_normal_rgba8.bin", "normal");
 }
 
 /** Optional display-only fine-detail map taken from rock 2's own texture (mirrored repeat). */
@@ -394,7 +406,8 @@ function pushDensity(changedIdx) {
 function applyDisplayMarks(marks) {
   if (!dentField) return;
   // Shown density is the physics tip. DentField.display starts empty, so marks alone
-  // would leave the raymarch and picker looking at a blank volume.
+  // would leave the raymarch and picker looking at a blank volume. Shared scars are
+  // display-only overlays on that density tip.
   if (volumeData) dentField.setDensity(volumeData);
   dentField.setAuthoritativeMarks(marks);
   if (densityTexture) {
@@ -447,6 +460,23 @@ async function syncMarks({ allowPeakFallback = false } = {}) {
   }
 }
 
+/** Keep orbit zoom inside the distances where the 192³ colour volume still reads clearly. */
+function applyClearZoomLimits(span) {
+  const R = Math.max(span[0], span[1], span[2]);
+  // Closest stop is 30% more zoom than the first clear-band clamp (R*1.05 / 1.3).
+  // Farther than ~R*2.45 shrinks facets into a muddy silhouette.
+  controls.minDistance = (R * 1.05) / 1.3;
+  controls.maxDistance = R * 2.45;
+  const dist = camera.position.distanceTo(controls.target);
+  if (dist < controls.minDistance || dist > controls.maxDistance) {
+    const dir = camera.position.clone().sub(controls.target);
+    if (dir.lengthSq() < 1e-10) dir.set(0, 0, 1);
+    dir.setLength(THREE.MathUtils.clamp(dist, controls.minDistance, controls.maxDistance));
+    camera.position.copy(controls.target).add(dir);
+  }
+  controls.update();
+}
+
 /** Three-quarter elevated hero framing — broad base + off-centre peak visible. */
 function frameHero(origin, span) {
   const center = new THREE.Vector3(
@@ -483,7 +513,7 @@ function setNamedView(name, origin, span) {
     left: { azim: -90, elev, radius: R * 1.55 },
     right: { azim: 90, elev, radius: R * 1.55 },
     three_quarter: { azim: 36, elev: THREE.MathUtils.degToRad(18), radius: R * 1.48 },
-    closeup: { azim: 28, elev: THREE.MathUtils.degToRad(8), radius: R * 0.72 },
+    closeup: { azim: 28, elev: THREE.MathUtils.degToRad(8), radius: (R * 1.05) / 1.3 },
     top: { azim: 20, elev: THREE.MathUtils.degToRad(68), radius: R * 1.7 },
     bottom: { azim: 20, elev: THREE.MathUtils.degToRad(-78), radius: R * 1.75 },
   };
@@ -709,7 +739,19 @@ async function strikeAim(aim) {
       if (Array.isArray(payload.display_marks)) {
         applyDisplayMarks(payload.display_marks);
       } else {
+        const before = dentField.marks.length;
         await syncMarks();
+        // Older staging can accept the strike and omit the mark list. Stamp the
+        // confirmed hit so the hole still appears; a later shared tip replaces it.
+        if (dentField.marks.length <= before && volumeMeta) {
+          const hp = Array.isArray(payload.hit_point_fix) && payload.hit_point_fix.length === 3
+            ? payload.hit_point_fix.map((v) => v / FIX_SCALE)
+            : aim.point;
+          if (hp) {
+            dentField.addMarkAtWorld(hp, volumeMeta.origin, volumeMeta.span, payload.k_eff || toolAtClick);
+            applyDisplayMarks(dentField.marks);
+          }
+        }
       }
     }
     if (landed) await refreshWall();
@@ -740,7 +782,9 @@ async function main() {
   // Start the big optional downloads now so they overlap with the density fetch, instead of
   // running one after another (the page used to wait for the sum of all of them).
   const colorPromise = rock2 && !geometryOnly ? loadColorVolume() : Promise.resolve(null);
-  const detailPromise = rock2 && !geometryOnly && params.get("detail") !== "0"
+  const normalPromise = rock2 && !geometryOnly ? loadNormalVolume() : Promise.resolve(null);
+  // Original PBR normals replace the synthetic grain overlay. ?detail=1 keeps the old map.
+  const detailPromise = rock2 && !geometryOnly && params.get("detail") === "1"
     ? loadDetailTexture()
     : Promise.resolve(null);
   const { meta, data, genesis } = await loadVolume();
@@ -749,6 +793,7 @@ async function main() {
   const L = meta.grid_l;
   if (genesis && genesis.length === data.length) {
     dentField = new DentField(genesis, L);
+    dentField.setDensity(data);
     // Prefer the shared server scar list; peak-detect only if staging has no marks yet.
     await syncMarks({ allowPeakFallback: true });
     // Cold load must copy the live tip into the shown field. Existing shared marks take
@@ -763,15 +808,29 @@ async function main() {
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.unpackAlignment = 1;
+  texture.generateMipmaps = false;
   texture.needsUpdate = true;
 
-  const [colorTex, detailTex] = await Promise.all([colorPromise, detailPromise]);
+  const [colorTex, normalTex, detailTex] = await Promise.all([colorPromise, normalPromise, detailPromise]);
   const dummyDetail = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
   dummyDetail.needsUpdate = true;
   const dummyColor = new THREE.Data3DTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, 1);
   dummyColor.format = THREE.RGBAFormat;
   dummyColor.type = THREE.UnsignedByteType;
+  dummyColor.generateMipmaps = false;
+  dummyColor.minFilter = THREE.LinearFilter;
+  dummyColor.magFilter = THREE.LinearFilter;
   dummyColor.needsUpdate = true;
+  const dummyNormal = new THREE.Data3DTexture(new Uint8Array([128, 255, 128, 200]), 1, 1, 1);
+  dummyNormal.format = THREE.RGBAFormat;
+  dummyNormal.type = THREE.UnsignedByteType;
+  dummyNormal.generateMipmaps = false;
+  dummyNormal.minFilter = THREE.LinearFilter;
+  dummyNormal.magFilter = THREE.LinearFilter;
+  dummyNormal.needsUpdate = true;
+  const pbrReady = Boolean(colorTex && normalTex);
+  // Re-upload density after the large colour/normal volumes so the ISO surface stays bound.
+  texture.needsUpdate = true;
 
   // Strike holes as an RGBA32F list (x,y,z,rd). Not a 3D grid: nearby hits must not share one cell.
   markListTexture = new THREE.DataTexture(
@@ -794,18 +853,21 @@ async function main() {
     uHasDent: { value: dentField ? 1.0 : 0.0 },
     uColor: { value: colorTex || dummyColor },
     uHasColor: { value: colorTex ? 1.0 : 0.0 },
+    uNormal: { value: normalTex || dummyNormal },
+    uHasNormal: { value: pbrReady ? 1.0 : 0.0 },
     uDetail: { value: detailTex || dummyDetail },
     uHasDetail: { value: detailTex ? 1.0 : 0.0 },
     uDetailAmp: { value: params.get("damp") != null ? Number(params.get("damp")) : 0.10 },
     uDetailBump: { value: params.get("dbump") != null ? Number(params.get("dbump")) : 0.0035 },
     uDetailScale: { value: Number(params.get("dscale")) || 2.2 },
     uColorGamma: { value: Number(params.get("cgamma")) || 1.0 },
-    uColorGain: { value: Number(params.get("cgain")) || 0.8 },
+    uColorGain: { value: Number(params.get("cgain")) || (pbrReady ? 1.0 : 0.8) },
     uNormEps: { value: params.get("neps") != null ? Number(params.get("neps")) : 0.003 },
     uEdgeAA: { value: params.get("aa") != null ? Number(params.get("aa")) : 1.0 },
-    uColorContrast: { value: params.get("ccon") != null ? Number(params.get("ccon")) : 0.6 },
+    uSharp: { value: params.get("sharp") != null ? Number(params.get("sharp")) : 1.0 },
+    uColorContrast: { value: params.get("ccon") != null ? Number(params.get("ccon")) : (pbrReady ? 1.0 : 0.6) },
     uColorMean: { value: params.get("cmean") != null ? Number(params.get("cmean")) : 0.36 },
-    uColorSat: { value: params.get("csat") != null ? Number(params.get("csat")) : 0.85 },
+    uColorSat: { value: params.get("csat") != null ? Number(params.get("csat")) : (pbrReady ? 1.0 : 0.85) },
     uUnderLift: { value: params.get("ulift") != null ? Number(params.get("ulift")) : 0.6 },
     uDensity: { value: texture },
     uIso: { value: meta.iso_level },
@@ -846,6 +908,7 @@ async function main() {
   );
   scene.add(bg);
 
+  applyClearZoomLimits(span);
   pivot = frameHero(origin, span);
   resize();
   loadingEl.hidden = true;
@@ -881,6 +944,10 @@ async function main() {
       uniforms.uGeometryOnly.value = on ? 1.0 : 0.0;
     },
     captureDataUrl: () => canvas.toDataURL("image/png"),
+    camera,
+    target: controls.target,
+    minDistance: () => controls.minDistance,
+    maxDistance: () => controls.maxDistance,
     origin,
     span,
     lastStrike: null,
