@@ -60,6 +60,26 @@ Features:
 - Physical-rock client for https://dent-rock.onrender.com: live 72³ density,
   Option A ISO 120 volume raymarch, display-only colour and normal/roughness volumes,
   serialized delta sync, shared marks, and `POST /api/staging/strike_aim`.
+- iOS look: the store loads the same display-only 192³ PBR volumes as the website.
+  `GET /api/preview-meta` supplies `assets.color`, `assets.normal`, and `assets.detail`.
+  Colour stays `GET /mesh/color_meta.json` then
+  `GET /mesh/dent_color_rgba8.bin?v=<color hash>`. Normals are
+  `GET /mesh/normal_meta.json` then `GET /mesh/dent_normal_rgba8.bin?v=<normal hash>`.
+  `detail.png` still loads as the website legacy overlay when normals are missing.
+  Live repo hashes for those files are colour `0dc9628c44eb`, normal `7467f23294cd`,
+  detail `b0090f25cc06`. Each 192³ RGBA8 volume is **28,311,552** decoded bytes
+  (`normal_meta.json` / `color_meta.json` `grid_l` 192, `byte_length` 28311552).
+  Colour still requires the exact expected byte length. Normals require that length
+  and, when `assets.normal` is present, a SHA-256 prefix match, so a hash or length
+  mismatch is not applied. Missing colour or normals fail soft and do not blank
+  density. Taps stay blocked until live density is ready.
+- First-load bytes (honest): genesis bundles colour (`dent_color_rgba8.bin`,
+  28,311,552 bytes, hash `0dc9628c44eb`), normals (`dent_normal_rgba8.bin`,
+  28,311,552 bytes, hash `7467f23294cd`), and `detail.png` (844,573 bytes).
+  Live refresh still downloads `/mesh/dent_normal_rgba8.bin` (**28,311,552**
+  decoded bytes) and the live colour volume. This README does not claim an iOS
+  gzip wire measurement, a 10 MB website first-load budget pass on device, or
+  an on-device phone look pass.
 - The stone is the frozen physical rock, not a SceneKit sphere. Density is the
   geometry source. Display scars do not mutate density.
 - Tap picking uses a camera ray against ISO 120, then sends that same

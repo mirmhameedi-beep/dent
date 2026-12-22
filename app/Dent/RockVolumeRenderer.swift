@@ -30,6 +30,8 @@ struct RockUniformsCPU {
     var detailBump: Float
     var detailScale: Float
     var geometryOnly: Float
+    var hasNormal: Float
+    var sharp: Float
 }
 
 final class RockVolumeRenderer: NSObject, MTKViewDelegate {
@@ -38,9 +40,11 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     private var pipeline: MTLRenderPipelineState?
     private var densityTex: MTLTexture?
     private var colorTex: MTLTexture?
+    private var normalTex: MTLTexture?
     private var detailTex: MTLTexture?
     private var markTex: MTLTexture?
     private var dummyColor: MTLTexture?
+    private var dummyNormal: MTLTexture?
     private var dummyDetail: MTLTexture?
     private var dummyMarks: MTLTexture?
 
@@ -52,6 +56,7 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     private var uploadedDensityStamp = ""
     private var uploadedMarkStamp = ""
     private var uploadedColorBytes = -1
+    private var uploadedNormalBytes = -1
     private var uploadedDetailBytes = -1
 
     init?(meta: VolumeMeta) {
@@ -65,11 +70,25 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
         super.init()
         buildPipeline()
         dummyColor = make3D(format: .rgba8Unorm, size: 1)
+        dummyNormal = make3D(format: .rgba8Unorm, size: 1)
         dummyDetail = make2D(format: .rgba8Unorm, width: 1, height: 1)
         dummyMarks = make2D(format: .rgba32Float, width: RockMarkPaint.maxMarks, height: 1)
         if let dummyColor {
             var px: [UInt8] = [128, 128, 128, 255]
             dummyColor.replace(
+                region: MTLRegionMake3D(0, 0, 0, 1, 1, 1),
+                mipmapLevel: 0,
+                slice: 0,
+                withBytes: &px,
+                bytesPerRow: 4,
+                bytesPerImage: 4
+            )
+        }
+        if let dummyNormal {
+            // Website dummy: encoded +Y world normal and mid roughness. Never sampled for PBR
+            // until a real 192^3 volume is uploaded (hasNormal stays 0).
+            var px: [UInt8] = [128, 255, 128, 200]
+            dummyNormal.replace(
                 region: MTLRegionMake3D(0, 0, 0, 1, 1, 1),
                 mipmapLevel: 0,
                 slice: 0,
@@ -89,12 +108,14 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
         }
         markTex = dummyMarks
         uploadMarks()
+        camera.clampToClearBand(meta: meta)
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
         uploadIfNeeded()
+        camera.clampToClearBand(meta: meta)
         guard let pipeline,
               let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,
@@ -102,6 +123,7 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
         else { return }
 
+        let pbrReady = colorTex != nil && normalTex != nil
         let size = view.drawableSize
         let aspect = Float(max(size.width, 1) / max(size.height, 1))
         let tanHalf = tan(camera.fovYDegrees * .pi / 360)
@@ -120,17 +142,19 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
             hasDetail: detailTex == nil ? 0 : 1,
             hasDent: marks.isEmpty ? 0 : 1,
             colorGamma: 1,
-            colorGain: 0.8,
+            colorGain: pbrReady ? 1 : 0.8,
             normEps: 0.003,
             edgeAA: 1,
-            colorContrast: 0.6,
+            colorContrast: pbrReady ? 1 : 0.6,
             colorMean: 0.36,
-            colorSat: 0.85,
+            colorSat: pbrReady ? 1 : 0.85,
             underLift: 0.6,
             detailAmp: 0.10,
             detailBump: 0.0035,
             detailScale: 2.2,
-            geometryOnly: 0
+            geometryOnly: 0,
+            hasNormal: pbrReady ? 1 : 0,
+            sharp: pbrReady ? 1 : 0
         )
 
         encoder.setRenderPipelineState(pipeline)
@@ -139,6 +163,7 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
         encoder.setFragmentTexture(colorTex ?? dummyColor, index: 1)
         encoder.setFragmentTexture(detailTex ?? dummyDetail, index: 2)
         encoder.setFragmentTexture(markTex ?? dummyMarks, index: 3)
+        encoder.setFragmentTexture(normalTex ?? dummyNormal, index: 4)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
         buffer.present(drawable)
@@ -149,29 +174,16 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
         density = values
         densityStamp = stamp
         self.meta = meta
+        camera.clampToClearBand(meta: meta)
     }
 
     func setColorVolume(_ data: Data?) {
-        guard let data, data.count == RockGenesisAssets.colorByteCount else {
-            colorTex = nil
-            uploadedColorBytes = 0
-            return
-        }
-        if data.count == uploadedColorBytes, colorTex != nil { return }
-        let tex = make3D(format: .rgba8Unorm, size: RockGenesisAssets.colorGridL)
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            tex?.replace(
-                region: MTLRegionMake3D(0, 0, 0, 192, 192, 192),
-                mipmapLevel: 0,
-                slice: 0,
-                withBytes: base,
-                bytesPerRow: 192 * 4,
-                bytesPerImage: 192 * 192 * 4
-            )
-        }
-        colorTex = tex
-        uploadedColorBytes = data.count
+        colorTex = uploadRgbaVolume(data, expectedBytes: RockGenesisAssets.colorByteCount, previous: colorTex, uploadedBytes: &uploadedColorBytes)
+    }
+
+    /// Display-only 192^3 world-normal (rgb) + roughness (a). Wrong/missing bytes fail soft.
+    func setNormalVolume(_ data: Data?) {
+        normalTex = uploadRgbaVolume(data, expectedBytes: RockGenesisAssets.normalByteCount, previous: normalTex, uploadedBytes: &uploadedNormalBytes)
     }
 
     func setDetailPNG(_ data: Data?) {
@@ -194,6 +206,36 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     func setMarks(_ storeMarks: [RockMark]) {
         marks = RockMarkPaint.fromStoreMarks(storeMarks)
         uploadMarks()
+    }
+
+    private func uploadRgbaVolume(
+        _ data: Data?,
+        expectedBytes: Int,
+        previous: MTLTexture?,
+        uploadedBytes: inout Int
+    ) -> MTLTexture? {
+        guard let data, data.count == expectedBytes else {
+            uploadedBytes = 0
+            return nil
+        }
+        if data.count == uploadedBytes, previous != nil { return previous }
+        let L = RockGenesisAssets.colorGridL
+        let tex = make3D(format: .rgba8Unorm, size: L)
+        var uploaded = false
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            tex?.replace(
+                region: MTLRegionMake3D(0, 0, 0, L, L, L),
+                mipmapLevel: 0,
+                slice: 0,
+                withBytes: base,
+                bytesPerRow: L * 4,
+                bytesPerImage: L * L * 4
+            )
+            uploaded = tex != nil
+        }
+        uploadedBytes = uploaded ? data.count : 0
+        return uploaded ? tex : nil
     }
 
     private func uploadIfNeeded() {

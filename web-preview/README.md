@@ -108,6 +108,15 @@ Visual appearance must be judged against
 `references/current-rock-reference.png` / `modeling/current_rock/`, not against obsolete competing rock-design images.
 **Physics genesis frozen 2026-12-12:** the canonical physics asset `dent_stone_v1.bin` is the Tripo rock 2 72³ bake (fingerprint `0deede75…4b6a13`, L0 = 1e9; manifest `FROZEN_CANONICAL_V1_TRIPO_ROCK2_BAKE`). Production cutover and `main` merge remain **not authorised**. The previous canonical (Tripo v2, `9efc8783…`) and its freeze record/tool are archived in `backend/physics/assets/archive/`; its site mesh is in `static/mesh_archive_tripo_v2/`. The site's default `/mesh` is rock 2 (density from `generate_mesh.py`, plus display-only 192³ volumes `dent_color_rgba8.bin` and `dent_normal_rgba8.bin` baked from the original 4096 Tripo albedo / normal / roughness maps; physics never reads them). Look controls via URL: `ccon`, `csat`, `ulift`, `cgamma`, `cgain`, `sharp`. `detail=1` restores the old synthetic grain overlay. Zoomed-out views restore colour contrast with a footprint-aware unsharp (`sharp=0` turns it off). Orbit zoom is limited to about `(R*1.05)/1.3` to `R*2.45`, with `R` the rock span: 30% more close-in zoom than the first clear-band clamp, and a far stop before the rock shrinks into a muddy silhouette.
 
+**iOS look:** the iOS store loads those same display-only volumes. Colour remains
+`/mesh/color_meta.json` + `/mesh/dent_color_rgba8.bin?v=<assets.color>`. Normals are
+`/mesh/normal_meta.json` + `/mesh/dent_normal_rgba8.bin?v=<assets.normal>`.
+`detail.png` still loads as the legacy overlay. Each 192³ volume is 28,311,552 decoded
+bytes. iOS genesis bundles colour (hash `0dc9628c44eb`), normals (hash
+`7467f23294cd`), and `detail.png`. Live refresh still downloads the
+28,311,552-byte normal volume. Website gzip first-load figures above are
+browser wire bytes, not an iOS on-device measurement.
+
 **Authenticity rules (locked for this preview):**
 - Sample the exported density volume directly — **no display-only geometry sculpt**.
 - Do not invent peaks, ridges, or protrusions absent from the physical field.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 enum RockAPIError: Error {
@@ -219,6 +220,7 @@ final class RockAPI: @unchecked Sendable {
             stateVersion: RockJSON.int64(json["staging_state_version"]),
             pollMs: RockJSON.int(json["poll_ms"]) ?? 0,
             colorAsset: assets?["color"] as? String,
+            normalAsset: assets?["normal"] as? String,
             detailAsset: assets?["detail"] as? String
         )
     }
@@ -420,6 +422,34 @@ final class RockAPI: @unchecked Sendable {
         let response = try await get("mesh/dent_color_rgba8.bin", query: query, timeout: RockTimeout.resource)
         guard response.status == 200, response.data.count == expectedBytes else {
             throw RockAPIError.malformed
+        }
+        return response.data
+    }
+
+    func normalMeta() async throws -> NormalMeta {
+        let response = try await get("mesh/normal_meta.json")
+        guard (200...299).contains(response.status), let json = RockJSON.object(response.data) else {
+            throw RockAPIError.httpStatus(response.status)
+        }
+        let gridL = RockJSON.int(json["grid_l"]) ?? RockGrid.normalL
+        let bytes = RockJSON.int(json["byte_length"]) ?? (gridL * gridL * gridL * 4)
+        return NormalMeta(gridL: gridL, byteLength: bytes)
+    }
+
+    func normalVolume(assetHash: String?, expectedBytes: Int = RockGrid.normalBytes) async throws -> Data {
+        var query: [URLQueryItem] = []
+        if let assetHash, !assetHash.isEmpty {
+            query.append(URLQueryItem(name: "v", value: assetHash))
+        }
+        let response = try await get("mesh/dent_normal_rgba8.bin", query: query, timeout: RockTimeout.resource)
+        guard response.status == 200, response.data.count == expectedBytes else {
+            throw RockAPIError.malformed
+        }
+        if let assetHash, !assetHash.isEmpty {
+            let digest = SHA256.hash(data: response.data).map { String(format: "%02x", $0) }.joined()
+            guard digest.hasPrefix(assetHash.lowercased()) else {
+                throw RockAPIError.malformed
+            }
         }
         return response.data
     }

@@ -5,9 +5,12 @@ import Foundation
 enum RockGenesisAssets {
     static let densityName = "dent_density_f32"
     static let colorName = "dent_color_rgba8"
+    static let normalName = "dent_normal_rgba8"
     static let detailName = "detail"
     static let colorGridL = 192
     static let colorByteCount = 192 * 192 * 192 * 4
+    static let normalGridL = 192
+    static let normalByteCount = 192 * 192 * 192 * 4
 
     static func densityFloats() -> [Float] {
         guard let data = data(name: densityName, ext: "bin"),
@@ -20,6 +23,11 @@ enum RockGenesisAssets {
 
     static func colorVolume() -> Data? {
         guard let data = data(name: colorName, ext: "bin"), data.count == colorByteCount else { return nil }
+        return data
+    }
+
+    static func normalVolume() -> Data? {
+        guard let data = data(name: normalName, ext: "bin"), data.count == normalByteCount else { return nil }
         return data
     }
 
@@ -43,6 +51,12 @@ enum RockGenesisAssets {
     @MainActor
     static func displayColor(_ store: DentStore) -> Data? {
         store.colorVolume ?? colorVolume()
+    }
+
+    /// Live host normals first, then the bundled genesis volume. Same pattern as colour.
+    @MainActor
+    static func displayNormal(_ store: DentStore) -> Data? {
+        store.normalVolume ?? normalVolume()
     }
 
     @MainActor

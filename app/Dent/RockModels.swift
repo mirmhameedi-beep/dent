@@ -10,6 +10,8 @@ enum RockGrid {
     static let densityBytes = densityCount * 4
     static let colorL = 192
     static let colorBytes = colorL * colorL * colorL * 4
+    static let normalL = 192
+    static let normalBytes = normalL * normalL * normalL * 4
     static let defaultL0: Int64 = 1_000_000_000
     static let permittedTools = [1, 100, 1000]
     static let defaultISO = 120.0
@@ -82,6 +84,7 @@ struct PreviewMeta: Equatable {
     var stateVersion: Int64?
     var pollMs: Int
     var colorAsset: String?
+    var normalAsset: String?
     var detailAsset: String?
 }
 
@@ -151,6 +154,11 @@ enum DensitySyncResult: Equatable {
 }
 
 struct ColorMeta: Equatable {
+    var gridL: Int
+    var byteLength: Int
+}
+
+struct NormalMeta: Equatable {
     var gridL: Int
     var byteLength: Int
 }

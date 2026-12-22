@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Dent
 
@@ -92,7 +93,12 @@ final class DentStoreTests: XCTestCase {
         )
     }
 
-    private func previewMeta(life: Int64 = 1_000_000_000, version: Int = 0, strikes: Bool = true) -> MockURLProtocol.MockResponse {
+    private func previewMeta(
+        life: Int64 = 1_000_000_000,
+        version: Int = 0,
+        strikes: Bool = true,
+        normalHash: String = "n0rma1"
+    ) -> MockURLProtocol.MockResponse {
         .json([
             "ok": true,
             "strikes_enabled": strikes,
@@ -100,7 +106,7 @@ final class DentStoreTests: XCTestCase {
             "life_remaining": life,
             "staging_state_version": version,
             "poll_ms": 4000,
-            "assets": ["color": "c0ffee", "detail": "d00d"],
+            "assets": ["color": "c0ffee", "normal": normalHash, "detail": "d00d"],
         ])
     }
 
@@ -202,6 +208,10 @@ final class DentStoreTests: XCTestCase {
                 return .json(["grid_l": 192, "byte_length": RockGrid.colorBytes])
             case "/mesh/dent_color_rgba8.bin":
                 return .binary(Data(count: 16), status: 200, headers: [:])
+            case "/mesh/normal_meta.json":
+                return .json(["grid_l": 192, "byte_length": RockGrid.normalBytes])
+            case "/mesh/dent_normal_rgba8.bin":
+                return .binary(Data(count: 16), status: 200, headers: [:])
             case "/mesh/detail.png":
                 return .binary(Data([0x89, 0x50, 0x4E, 0x47]), status: 200, headers: [:])
             case "/mesh/dent_density_f32.bin":
@@ -228,6 +238,20 @@ final class DentStoreTests: XCTestCase {
 
     private func strikeUUIDs() -> [String] {
         strikeBodies().compactMap { $0["client_strike_uuid"] as? String }
+    }
+
+    private func sentQueries(for path: String) -> [String] {
+        zip(MockURLProtocol.sentPaths(), MockURLProtocol.sentQueries())
+            .filter { $0.0 == path }
+            .map(\.1)
+    }
+
+    private func displayVolumeBytes(_ count: Int, fill: UInt8) -> Data {
+        Data(repeating: fill, count: count)
+    }
+
+    private func sha12(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined().prefix(12).description
     }
 
     func testTimeoutsSurviveRenderWake() {
@@ -835,6 +859,157 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(store.volumeMeta?.isoLevel ?? 0, 120, accuracy: 0.0001)
         XCTAssertEqual(store.volumeMeta?.origin.first ?? 0, -1.0500030517578125, accuracy: 1e-9)
     }
+
+    func testPreviewMetaParsesNormalAssetHash() async {
+        MockURLProtocol.requestHandler = rockHandler()
+        await store.refresh()
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/mesh/dent_color_rgba8.bin"))
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/mesh/normal_meta.json"))
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/mesh/dent_normal_rgba8.bin"))
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/mesh/detail.png"))
+        XCTAssertEqual(sentQueries(for: "/mesh/dent_color_rgba8.bin"), ["v=c0ffee"])
+        XCTAssertEqual(sentQueries(for: "/mesh/dent_normal_rgba8.bin"), ["v=n0rma1"])
+        XCTAssertEqual(sentQueries(for: "/mesh/detail.png"), ["v=d00d"])
+    }
+
+    func testColourAndNormalVolumesLoadWhenLengthMatchesMeta() async {
+        let colour = displayVolumeBytes(64, fill: 0xA1)
+        let normals = displayVolumeBytes(64, fill: 0xB2)
+        let normalHash = sha12(normals)
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/preview-meta":
+                return self.previewMeta(normalHash: normalHash)
+            case "/mesh/color_meta.json":
+                return .json(["grid_l": 192, "byte_length": 64])
+            case "/mesh/dent_color_rgba8.bin":
+                return .binary(colour, status: 200, headers: [:])
+            case "/mesh/normal_meta.json":
+                return .json(["grid_l": 192, "byte_length": 64])
+            case "/mesh/dent_normal_rgba8.bin":
+                return .binary(normals, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertEqual(store.colorVolume, colour)
+        XCTAssertEqual(store.normalVolume, normals)
+        XCTAssertEqual(sentQueries(for: "/mesh/dent_normal_rgba8.bin"), ["v=\(normalHash)"])
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+        XCTAssertTrue(store.densityReady)
+        XCTAssertNotNil(store.detailPNG)
+    }
+
+    func testMissingNormalFailsSoftWithoutBlankingDensity() async {
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/mesh/dent_normal_rgba8.bin" ? .status(404, ["detail": "missing"]) : nil
+        }
+        await store.refresh()
+        XCTAssertNil(store.normalVolume)
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+        XCTAssertTrue(store.densityReady)
+        XCTAssertEqual(store.densityEpoch, "abc123")
+        XCTAssertTrue(store.reachable)
+    }
+
+    func testNormalLengthMismatchDoesNotApplyWrongVolume() async {
+        let wrong = displayVolumeBytes(32, fill: 0xCC)
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/mesh/normal_meta.json":
+                return .json(["grid_l": 192, "byte_length": 64])
+            case "/mesh/dent_normal_rgba8.bin":
+                return .binary(wrong, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertNil(store.normalVolume)
+        XCTAssertNotEqual(store.normalVolume, wrong)
+        XCTAssertEqual(sentQueries(for: "/mesh/dent_normal_rgba8.bin"), ["v=n0rma1"])
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+        XCTAssertTrue(store.densityReady)
+    }
+
+    func testNormalHashMismatchDoesNotApplyWrongVolume() async {
+        let good = displayVolumeBytes(64, fill: 0x11)
+        let wrong = displayVolumeBytes(64, fill: 0x22)
+        let goodHash = sha12(good)
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/preview-meta":
+                return self.previewMeta(normalHash: goodHash)
+            case "/mesh/normal_meta.json":
+                return .json(["grid_l": 192, "byte_length": 64])
+            case "/mesh/dent_normal_rgba8.bin":
+                return .binary(wrong, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertNil(store.normalVolume)
+        XCTAssertNotEqual(store.normalVolume, wrong)
+        XCTAssertEqual(sentQueries(for: "/mesh/dent_normal_rgba8.bin"), ["v=\(goodHash)"])
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+        XCTAssertTrue(store.densityReady)
+
+        MockURLProtocol.resetTraffic()
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/preview-meta":
+                return self.previewMeta(normalHash: goodHash)
+            case "/mesh/normal_meta.json":
+                return .json(["grid_l": 192, "byte_length": 64])
+            case "/mesh/dent_normal_rgba8.bin":
+                return .binary(good, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertEqual(store.normalVolume, good)
+
+        MockURLProtocol.resetTraffic()
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/preview-meta":
+                return self.previewMeta(normalHash: self.sha12(wrong))
+            case "/mesh/normal_meta.json":
+                return .json(["grid_l": 192, "byte_length": 64])
+            case "/mesh/dent_normal_rgba8.bin":
+                return .binary(good, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertEqual(store.normalVolume, good)
+        XCTAssertNotEqual(store.normalVolume, wrong)
+        XCTAssertEqual(sentQueries(for: "/mesh/dent_normal_rgba8.bin"), ["v=\(sha12(wrong))"])
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+        XCTAssertTrue(store.densityReady)
+    }
+
+    func testTapsStayBlockedUntilLiveDensityReadyWhenNormalMissing() async {
+        MockURLProtocol.requestHandler = rockHandler { request in
+            if request.url?.path == "/api/staging/density" {
+                return .status(503, ["detail": "waking"])
+            }
+            if request.url?.path == "/mesh/dent_normal_rgba8.bin" {
+                return .status(404, ["detail": "missing"])
+            }
+            return nil
+        }
+        await store.refresh()
+        XCTAssertEqual(store.density.count, RockGrid.densityCount)
+        XCTAssertFalse(store.densityReady)
+        XCTAssertNil(store.densityEpoch)
+        XCTAssertNil(store.normalVolume)
+        XCTAssertTrue(MockURLProtocol.sentPaths().contains("/mesh/dent_density_f32.bin"))
+    }
 }
 
 final class PendingStrikeStoreTests: XCTestCase {
@@ -943,6 +1118,7 @@ final class RockCodecTests: XCTestCase {
 
     func testColorVolumeByteLength() {
         XCTAssertEqual(RockGrid.colorBytes, 28_311_552)
+        XCTAssertEqual(RockGrid.normalBytes, 28_311_552)
         XCTAssertEqual(RockGrid.densityBytes, 1_492_992)
     }
 }
