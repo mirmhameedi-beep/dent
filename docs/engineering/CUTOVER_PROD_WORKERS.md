@@ -96,4 +96,4 @@ railway cron list --service dent-snapshot-workers --environment production
 
 ## CI note (Wave 8)
 
-Docs-only PR. `launch-slo` remains a hard gate (no soften/skip). Concurrent p95 stays PARKED/OPEN and is not chased here.
+`launch-slo` remains a hard gate (no soften/skip). Concurrent p95 campaign is **REOPENED** (Wave 7); residual stays **OPEN** / **SLO NOT MET** (after 12-run median ~16.43 ms, met_count 3) and is not chased here. REOPENED does not authorise production cutover.

@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -372,4 +373,89 @@ def test_no_cross_stone_batch(clean_db, asset, principal):
     }
     assert tip_map[str(stone_a)] == 4
     assert tip_map[str(stone_b)] == 4
+
+
+def test_coalesced_batch_locks_stone_row_before_transition_lock(
+    service, principal, stone_id
+):
+    """Same-stone coalesce keeps lock order: stones FOR UPDATE, then transition_lock."""
+    order: list[str] = []
+    real_connection = service.connection
+    real_tl = service.cache.transition_lock
+
+    def _is_stones_for_update(query) -> bool:
+        text = query if isinstance(query, str) else str(query)
+        compact = " ".join(text.split()).upper()
+        return "FROM STONES" in compact and "FOR UPDATE" in compact
+
+    class _TrackingCursor:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def execute(self, query, params=None, **kwargs):
+            if _is_stones_for_update(query):
+                order.append("for_update")
+            if params is None:
+                return self._cur.execute(query, **kwargs)
+            return self._cur.execute(query, params, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+        def __enter__(self):
+            self._cur.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._cur.__exit__(*exc)
+
+    class _TrackingConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def cursor(self, *args, **kwargs):
+            return _TrackingCursor(self._conn.cursor(*args, **kwargs))
+
+        def execute(self, query, params=None, **kwargs):
+            if _is_stones_for_update(query):
+                order.append("for_update")
+            if params is None:
+                return self._conn.execute(query, **kwargs)
+            return self._conn.execute(query, params, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def tracking_connection():
+        with real_connection() as conn:
+            yield _TrackingConnection(conn)
+
+    def tracking_transition_lock(sid):
+        order.append("transition_lock")
+        return real_tl(sid)
+
+    service.connection = tracking_connection  # type: ignore[method-assign]
+    service.cache.transition_lock = tracking_transition_lock  # type: ignore[method-assign]
+    n = 4
+    service.gather_barrier = threading.Barrier(n)
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            result = service.process_strike(principal, _req(stone_id))
+            assert result.outcome_kind == "accepted", result
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    service.gather_barrier = None
+    assert not errors, errors
+    assert "for_update" in order
+    assert "transition_lock" in order
+    assert order.index("for_update") < order.index("transition_lock")
 

@@ -17,6 +17,9 @@ mutated the live tip while the lane was still open, so late joiners forced
 ``reconstruct_to_seq`` under the row lock (critical-section spikes) and
 inverted lock order vs snapshot install (``transition_lock`` before
 ``FOR UPDATE``). COPY + fenced tip UPDATE in one TX is retained.
+
+Wave 7: multi-strike COPY uses binary FORMAT with explicit ``set_types``.
+Same rows, same TX, same fence, same commit. ``synchronous_commit`` is unchanged.
 """
 from __future__ import annotations
 
@@ -694,9 +697,10 @@ def _reject_plan(
 
 
 # COPY is faster than INSERT…SELECT unnest(%s::type[]) for the multi-strike
-# hot path (same TX, same fenced tip UPDATE, same commit). Text FORMAT keeps
-# write_row typing simple; binary FORMAT was tried in Wave 6 and rejected
-# (ProtocolViolation on int columns via write_row).
+# hot path (same TX, same fenced tip UPDATE, same commit). Wave 6 binary
+# FORMAT failed because write_row inferred int types incorrectly. Wave 7
+# sets types explicitly. ``char(64)`` columns use the text dumper: psycopg
+# has no binary bpchar dumper. Same durable rows; COMMIT still sync.
 _IDEMP_COPY = """
 COPY strike_idempotency (
   stone_id, principal_id, client_strike_uuid, request_hash,
@@ -704,8 +708,28 @@ COPY strike_idempotency (
   k_req, k_eff, reason, detail, event_seq,
   response_compact, response_sha256, is_tombstone,
   full_response_expires_at
-) FROM STDIN
+) FROM STDIN (FORMAT BINARY)
 """
+
+_IDEMP_COPY_TYPES = (
+    "uuid",
+    "uuid",
+    "uuid",
+    "text",
+    "text",
+    "int4",
+    "int8",
+    "int8",
+    "int4",
+    "int4",
+    "text",
+    "text",
+    "int8",
+    "bytea",
+    "text",
+    "bool",
+    "timestamptz",
+)
 
 _EVENT_COPY = """
 COPY strike_events (
@@ -719,8 +743,40 @@ COPY strike_events (
   life_spent_after, action_count_after, mass_after_dfix,
   completed_after, reason, cell_deltas, detached_swept_p,
   event_chain_digest
-) FROM STDIN
+) FROM STDIN (FORMAT BINARY)
 """
+
+_EVENT_COPY_TYPES = (
+    "uuid",
+    "int8",
+    "uuid",
+    "uuid",
+    "text",
+    "text",
+    "text",
+    "int8",
+    "int8",
+    "int4",
+    "int4",
+    "int4",
+    "int4",
+    "int4",
+    "int4",
+    "int4",
+    "int4",
+    "int8",
+    "int8",
+    "int8",
+    "int8",
+    "int8",
+    "int8",
+    "int8",
+    "bool",
+    "text",
+    "bytea",
+    "bytea",
+    "text",
+)
 
 
 def _persist_multi(
@@ -742,6 +798,7 @@ def _persist_multi(
 
     if writes:
         with cur.copy(_IDEMP_COPY) as copy:
+            copy.set_types(_IDEMP_COPY_TYPES)
             for plan in writes:
                 params = _idemp_params(plan)
                 copy.write_row(
@@ -770,6 +827,7 @@ def _persist_multi(
         if not writes:
             raise RuntimeError("accept batch missing idempotency rows")
         with cur.copy(_EVENT_COPY) as copy:
+            copy.set_types(_EVENT_COPY_TYPES)
             for plan in accepts:
                 copy.write_row(_event_params(service, plan))
         cur.execute(_TIP_UPDATE, _tip_params(service, stone, accepts))

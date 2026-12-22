@@ -92,8 +92,12 @@ chat.
 ## Still blocked / not this wave
 
 - Production mode off. Cutover off. Snapshots off.
-- Concurrent same-stone p95 &lt; 15 ms is **REOPENED** for a later wave. Do not
-  chase it. Do not claim MET.
+- Concurrent same-stone p95 &lt; 15 ms campaign is **REOPENED** (Wave 7).
+  Residual remains **OPEN** / **SLO NOT MET** until a 12-run window (N=200 /
+  8 workers / warm pool) is honestly MET. Wave 7 after 12-run: min ~14.50 /
+  median ~16.43 / p95 ~17.36 / max ~17.60 ms, met_count 3. Do not claim MET.
+  Host-prep does not chase this residual. REOPENED does **not** authorise
+  production cutover.
 - Full CI remains required, including `launch-slo` and durability. Do not skip
   or soften those gates.
 - Custom domain is not in place; use the Render URL.
