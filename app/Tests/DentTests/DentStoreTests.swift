@@ -976,7 +976,7 @@ final class DentStoreTests: XCTestCase {
         MockURLProtocol.requestHandler = rockHandler { request in
             switch request.url?.path {
             case "/api/preview-meta":
-                return self.previewMeta(normalHash: sha12(wrong))
+                return self.previewMeta(normalHash: self.sha12(wrong))
             case "/mesh/normal_meta.json":
                 return .json(["grid_l": 192, "byte_length": 64])
             case "/mesh/dent_normal_rgba8.bin":

@@ -112,9 +112,10 @@ Visual appearance must be judged against
 `/mesh/color_meta.json` + `/mesh/dent_color_rgba8.bin?v=<assets.color>`. Normals are
 `/mesh/normal_meta.json` + `/mesh/dent_normal_rgba8.bin?v=<assets.normal>`.
 `detail.png` still loads as the legacy overlay. Each 192³ volume is 28,311,552 decoded
-bytes. iOS genesis bundles colour, normals, and `detail.png`. Live refresh still
-downloads the 28,311,552-byte normal volume. Website gzip first-load figures
-above are browser wire bytes, not an iOS on-device measurement.
+bytes. iOS genesis bundles colour (hash `0dc9628c44eb`), normals (hash
+`7467f23294cd`), and `detail.png`. Live refresh still downloads the
+28,311,552-byte normal volume. Website gzip first-load figures above are
+browser wire bytes, not an iOS on-device measurement.
 
 **Authenticity rules (locked for this preview):**
 - Sample the exported density volume directly — **no display-only geometry sculpt**.

@@ -74,11 +74,12 @@ Features:
   mismatch is not applied. Missing colour or normals fail soft and do not blank
   density. Taps stay blocked until live density is ready.
 - First-load bytes (honest): genesis bundles colour (`dent_color_rgba8.bin`,
-  28,311,552 bytes), normals (`dent_normal_rgba8.bin`, 28,311,552 bytes, hash
-  `7467f23294cd`), and `detail.png` (844,573 bytes). Live refresh still downloads
-  `/mesh/dent_normal_rgba8.bin` (**28,311,552** decoded bytes) and the live colour
-  volume. This README does not claim an iOS gzip wire measurement, a 10 MB website
-  first-load budget pass on device, or an on-device phone look pass.
+  28,311,552 bytes, hash `0dc9628c44eb`), normals (`dent_normal_rgba8.bin`,
+  28,311,552 bytes, hash `7467f23294cd`), and `detail.png` (844,573 bytes).
+  Live refresh still downloads `/mesh/dent_normal_rgba8.bin` (**28,311,552**
+  decoded bytes) and the live colour volume. This README does not claim an iOS
+  gzip wire measurement, a 10 MB website first-load budget pass on device, or
+  an on-device phone look pass.
 - The stone is the frozen physical rock, not a SceneKit sphere. Density is the
   geometry source. Display scars do not mutate density.
 - Tap picking uses a camera ray against ISO 120, then sends that same
