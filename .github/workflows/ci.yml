@@ -357,7 +357,20 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: brew install xcodegen
+      - name: Install XcodeGen (release binary; Homebrew Intel bottles are gone)
+        run: |
+          set -euo pipefail
+          VER=2.49.1
+          SUM=85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
+          curl -fsSL -o /tmp/xcodegen.zip "https://github.com/yonaskolb/XcodeGen/releases/download/${VER}/xcodegen.zip"
+          echo "${SUM}  /tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          BIN=$(find /tmp/xcodegen-dist -type f -name xcodegen | head -n 1)
+          test -n "$BIN"
+          sudo mkdir -p /usr/local/bin
+          sudo cp "$BIN" /usr/local/bin/xcodegen
+          sudo chmod +x /usr/local/bin/xcodegen
+          xcodegen --version
       - name: Create simulator
         id: sim
         run: |
