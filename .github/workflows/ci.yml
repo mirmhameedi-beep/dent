@@ -350,9 +350,10 @@ jobs:
 
   app:
     if: github.event_name != 'schedule'
-    # Required gate. Prefer macos-latest (same label as recent green trunk PRs).
-    # When arm64 capacity cancels acquisition, re-run — do not skip this job.
-    runs-on: macos-latest
+    # Required gate. macos-latest/arm64 kept cancelling with
+    # "not acquired by Runner of type hosted". Intel hosted Macs are a
+    # different capacity pool; keep the job, switch runner, do not skip.
+    runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
