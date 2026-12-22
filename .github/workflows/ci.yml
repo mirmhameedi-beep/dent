@@ -374,6 +374,8 @@ jobs:
           test -f /usr/local/xcodegen/share/xcodegen/SettingPresets/base.yml
           echo "/usr/local/xcodegen/bin" >> "$GITHUB_PATH"
           /usr/local/xcodegen/bin/xcodegen --version
+      - name: Install Metal Toolchain
+        run: xcodebuild -downloadComponent MetalToolchain
       - name: Create simulator
         id: sim
         run: |
