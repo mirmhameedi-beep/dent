@@ -2,7 +2,8 @@
 using namespace metal;
 
 // Option A density raymarch + studio material, ported from web-preview/static/js/shaders.js.
-// Authentic ISO=120 isosurface. Display scars do not mutate density.
+// Authentic ISO=120 isosurface. Display scars, colour, and Tripo normals do not mutate density.
+// PBR normals/roughness are shading only; hit surface remains the 72^3 density ISO.
 
 struct RockUniforms {
     float4 origin;
@@ -30,6 +31,8 @@ struct RockUniforms {
     float detailBump;
     float detailScale;
     float geometryOnly;
+    float hasNormal;
+    float sharp;
 };
 
 struct VertexOut {
@@ -81,6 +84,10 @@ float hashNoise(float3 p, float freq, float seed) {
 
 float3 worldToTex(float3 w, constant RockUniforms &u) {
     return (w - u.origin.xyz) / u.span.xyz;
+}
+
+float3 sampleAlbedo(float3 w, texture3d<float> colorVol, constant RockUniforms &u) {
+    return pow(colorVol.sample(linearClamp, worldToTex(w, u)).rgb, float3(u.colorGamma)) * u.colorGain;
 }
 
 float sampleDens(float3 w, texture3d<float> density, constant RockUniforms &u) {
@@ -193,6 +200,7 @@ float3 shadeStudio(
     float tHit,
     texture3d<float> density,
     texture3d<float> colorVol,
+    texture3d<float> normalVol,
     texture2d<float> detail,
     texture2d<float> marks,
     constant RockUniforms &u
@@ -221,8 +229,26 @@ float3 shadeStudio(
     grad -= dot(grad, n) * n;
     bool geoOnly = u.geometryOnly > 0.5;
     bool colorMode = (u.hasColor > 0.5) && !geoOnly;
+    bool pbrMode = colorMode && (u.hasNormal > 0.5);
     float detailV = 0.5;
-    if (!colorMode) {
+    float roughSample = 0.78;
+    if (pbrMode) {
+        float4 nPack = normalVol.sample(linearClamp, worldToTex(w, u));
+        float3 nTex = nPack.xyz * 2.0 - 1.0;
+        float nLen = length(nTex);
+        roughSample = clamp(nPack.a, 0.04, 1.0);
+        // Keep the hittable 72^3 ISO normal as the lighting base. The 192^3 Tripo
+        // normal volume is display detail only, and only when the trilinear sample
+        // is long and agrees with the density surface (mixed facets otherwise blotch).
+        if (nLen > 0.72) {
+            nTex /= nLen;
+            float agree = dot(nTex, n);
+            if (agree > 0.45) {
+                float3 nDetail = nTex - n * agree;
+                n = normalize(n + 0.70 * nDetail);
+            }
+        }
+    } else if (!colorMode) {
         n = normalize(n - 0.028 * grad);
     } else if (u.hasDetail > 0.5) {
         float de = 0.0022;
@@ -240,13 +266,38 @@ float3 shadeStudio(
     if (geoOnly) {
         albedo = float3(190.0, 187.0, 182.0) / 255.0;
     } else if (colorMode) {
-        albedo = pow(colorVol.sample(linearClamp, worldToTex(w, u)).rgb, float3(u.colorGamma)) * u.colorGain;
-        float lum = dot(albedo, float3(0.299, 0.587, 0.114));
-        float lumT = u.colorMean + (lum - u.colorMean) * u.colorContrast;
-        float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
-        float3 grey = float3(lum);
-        albedo = mix(grey, albedo, u.colorSat) * ratio;
-        albedo *= 1.0 + u.detailAmp * (detailV - 0.5) * 2.0;
+        albedo = sampleAlbedo(w, colorVol, u);
+        if (pbrMode && u.sharp > 0.001) {
+            // Zoomed-out views minify the 192^3 colour volume into a soft wash. Restore
+            // local contrast from neighbouring voxels; close-ups stay unsharpened.
+            float px = max(length(dfdx(w)), length(dfdy(w)));
+            float voxel = length(u.span.xyz) / 192.0;
+            float foot = px / max(voxel, 1e-5);
+            float sharpAmt = clamp((foot - 0.08) * 1.45, 0.0, 0.85) * u.sharp;
+            if (sharpAmt > 0.01) {
+                float e = voxel * 0.90;
+                float3 blur = (
+                    sampleAlbedo(w + float3(e, 0.0, 0.0), colorVol, u) + sampleAlbedo(w - float3(e, 0.0, 0.0), colorVol, u) +
+                    sampleAlbedo(w + float3(0.0, e, 0.0), colorVol, u) + sampleAlbedo(w - float3(0.0, e, 0.0), colorVol, u) +
+                    sampleAlbedo(w + float3(0.0, 0.0, e), colorVol, u) + sampleAlbedo(w - float3(0.0, 0.0, e), colorVol, u)
+                ) / 6.0;
+                albedo = clamp(albedo + sharpAmt * (albedo - blur), 0.0, 1.0);
+            }
+        }
+        if (!pbrMode) {
+            float lum = dot(albedo, float3(0.299, 0.587, 0.114));
+            float lumT = u.colorMean + (lum - u.colorMean) * u.colorContrast;
+            float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
+            float3 grey = float3(lum);
+            albedo = mix(grey, albedo, u.colorSat) * ratio;
+            albedo *= 1.0 + u.detailAmp * (detailV - 0.5) * 2.0;
+        } else if (u.colorContrast < 0.999 || u.colorSat < 0.999) {
+            float lum = dot(albedo, float3(0.299, 0.587, 0.114));
+            float lumT = u.colorMean + (lum - u.colorMean) * u.colorContrast;
+            float ratio = clamp(lumT / max(lum, 1e-3), 0.0, 3.0);
+            float3 grey = float3(lum);
+            albedo = mix(grey, albedo, u.colorSat) * ratio;
+        }
         albedo = clamp(albedo, 0.0, 1.0);
     } else {
         albedo = evalAlbedo(w, n, ao);
@@ -286,7 +337,7 @@ float3 shadeStudio(
     float3 h_rim = normalize(rimDir + viewDir);
     float ndotv = max(0.02, dot(n, viewDir));
     float fresnel = 0.04 + 0.42 * pow(1.0 - ndotv, 3.6);
-    float rough = clamp(0.74 + 0.16 * hashNoise(w, 24.0, 617.0), 0.56, 0.94);
+    float rough = pbrMode ? roughSample : clamp(0.74 + 0.16 * hashNoise(w, 24.0, 617.0), 0.56, 0.94);
     float spec_exp = clamp(2.0 / max(pow(rough, 4.0), 0.07) - 2.0, 5.0, 36.0);
     float spec_key = pow(max(0.0, dot(n, h_key)), spec_exp) * fresnel * (geoOnly ? 0.25 : 1.25);
     float spec_rim = pow(max(0.0, dot(n, h_rim)), spec_exp * 0.75) * fresnel * (geoOnly ? 0.16 : 0.95);
@@ -308,6 +359,18 @@ float3 shadeStudio(
             + (0.16 * ndotl_rim * rimCol) * ao
             + (0.55 * ndotl_under * underCol) * ao;
         spec = (0.08 * spec_key * keyCol);
+    } else if (pbrMode) {
+        float3 sAmb = float3(0.80, 0.81, 0.84);
+        float3 sKey = float3(1.12, 1.06, 0.98);
+        float3 sFill = float3(0.76, 0.80, 0.86);
+        diff =
+            (0.34 * sAmb) * mix(ao_deep, ao, 0.5 * u.underLift)
+            + (0.98 * ndotl_key * sKey) * (0.24 + 0.76 * ao)
+            + (0.18 * ndotl_fill * sFill) * ao
+            + (0.22 * ndotl_rim * rimCol) * (0.30 + 0.70 * ao)
+            + (0.30 * (1.0 + 1.4 * u.underLift) * ndotl_under * underCol) * (0.50 + 0.50 * ao)
+            + (0.06 * u.underLift * sAmb);
+        spec = ((0.08 + 0.12 * (1.0 - roughSample)) * spec_key * keyCol) * (0.24 + 0.76 * ao);
     } else if (colorMode) {
         float3 sAmb = float3(0.86, 0.87, 0.90);
         float3 sKey = float3(1.06, 1.01, 0.95);
@@ -331,7 +394,7 @@ float3 shadeStudio(
     }
 
     float3 rgb = albedo * diff + spec;
-    float depthCue = 1.05 - 0.10 * clamp(tHit / 4.0, 0.0, 1.0);
+    float depthCue = pbrMode ? 1.0 : (1.05 - 0.10 * clamp(tHit / 4.0, 0.0, 1.0));
     rgb *= depthCue;
 
     rgb = clamp(rgb, 0.0, 4.5);
@@ -358,7 +421,8 @@ fragment float4 rock_fragment(
     texture3d<float> density [[texture(0)]],
     texture3d<float> colorVol [[texture(1)]],
     texture2d<float> detail [[texture(2)]],
-    texture2d<float> marks [[texture(3)]]
+    texture2d<float> marks [[texture(3)]],
+    texture3d<float> normalVol [[texture(4)]]
 ) {
     float2 fragUv = vin.position.xy / max(u.resolution.xy, float2(1.0));
     float2 ndc = float2(fragUv.x * 2.0 - 1.0, 1.0 - fragUv.y * 2.0);
@@ -420,7 +484,7 @@ fragment float4 rock_fragment(
                 float dist = (u.iso - maxD) / gl;
                 float cov = clamp(0.5 - dist / (px * 1.15), 0.0, 1.0) * u.edgeAA;
                 if (cov > 0.004) {
-                    float3 colE = shadeStudio(pm, normalize(-gm), rd, tMax, density, colorVol, detail, marks, u);
+                    float3 colE = shadeStudio(pm, normalize(-gm), rd, tMax, density, colorVol, normalVol, detail, marks, u);
                     return float4(mix(bg, colE, 0.99 * cov), 1.0);
                 }
             }
@@ -447,6 +511,6 @@ fragment float4 rock_fragment(
         cov = mix(1.0, cov, u.edgeAA);
     }
 
-    float3 col = shadeStudio(pos, n, rd, tHit, density, colorVol, detail, marks, u);
+    float3 col = shadeStudio(pos, n, rd, tHit, density, colorVol, normalVol, detail, marks, u);
     return float4(mix(bg, col, 0.99 * cov), 1.0);
 }

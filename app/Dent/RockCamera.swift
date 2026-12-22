@@ -21,7 +21,34 @@ struct RockCamera: Equatable {
         let elev = Float(18.0 * Double.pi / 180.0)
         let azim = Float(36.0 * Double.pi / 180.0)
         let radius = Float(max(span[0], max(span[1], span[2])) * 1.48)
-        return RockCamera(target: target, yaw: azim, pitch: elev, radius: radius)
+        var camera = RockCamera(target: target, yaw: azim, pitch: elev, radius: radius)
+        camera.clampToClearBand(meta: meta)
+        return camera
+    }
+
+    /// Website clear band: closest `(R*1.05)/1.3`, farthest `R*2.45`, `R` = rock span.
+    static func rockSpan(_ meta: VolumeMeta) -> Float {
+        Float(max(meta.span[0], max(meta.span[1], meta.span[2])))
+    }
+
+    static func minClearRadius(meta: VolumeMeta) -> Float {
+        (rockSpan(meta) * 1.05) / 1.3
+    }
+
+    static func maxClearRadius(meta: VolumeMeta) -> Float {
+        rockSpan(meta) * 2.45
+    }
+
+    mutating func clampToClearBand(meta: VolumeMeta) {
+        let lo = Self.minClearRadius(meta: meta)
+        let hi = Self.maxClearRadius(meta: meta)
+        radius = min(hi, max(lo, radius))
+    }
+
+    mutating func zoom(scale: Float, meta: VolumeMeta) {
+        guard scale > 1e-4 else { return }
+        radius /= scale
+        clampToClearBand(meta: meta)
     }
 
     var position: SIMD3<Float> {

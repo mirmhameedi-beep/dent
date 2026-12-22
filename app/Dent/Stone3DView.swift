@@ -30,6 +30,9 @@ struct Stone3DView: UIViewRepresentable {
             UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onPan(_:)))
         )
         view.addGestureRecognizer(
+            UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onPinch(_:)))
+        )
+        view.addGestureRecognizer(
             UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onTap(_:)))
         )
         context.coordinator.syncFromStore()
@@ -70,6 +73,7 @@ struct Stone3DView: UIViewRepresentable {
             let stamp = "\(store.stateVersion):\(store.densityEpoch ?? ""):\(density.count):\(store.densityReady)"
             renderer.setDensity(density, stamp: stamp, meta: meta)
             renderer.setColorVolume(RockGenesisAssets.displayColor(store))
+            renderer.setNormalVolume(RockGenesisAssets.displayNormal(store))
             renderer.setDetailPNG(RockGenesisAssets.displayDetail(store))
             renderer.setMarks(store.marks)
         }
@@ -116,6 +120,17 @@ struct Stone3DView: UIViewRepresentable {
             velPitch *= 0.93
             if abs(velYaw) < 5e-3 && abs(velPitch) < 3e-3 {
                 stopInertia()
+            }
+        }
+
+        @objc func onPinch(_ gesture: UIPinchGestureRecognizer) {
+            guard let renderer else { return }
+            switch gesture.state {
+            case .changed:
+                renderer.camera.zoom(scale: Float(gesture.scale), meta: renderer.meta)
+                gesture.scale = 1
+            default:
+                break
             }
         }
 
