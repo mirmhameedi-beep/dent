@@ -45,6 +45,7 @@ final class DentStore: ObservableObject {
     private var nextRetryAt = Date.distantPast
     private var backoff: TimeInterval = 0
     private var backgroundStopped = false
+    private var retryEpoch = 0
     private var densitySyncChain: Task<Void, Never> = Task {}
     private var densityLoaded = false
     private var loadedDensityVersion: Int64 = 0
@@ -128,15 +129,21 @@ final class DentStore: ObservableObject {
     }
 
     func flushPending() async {
+        await flushPending(requiredRetryEpoch: nil)
+    }
+
+    private func flushPending(requiredRetryEpoch: Int?) async {
+        if let requiredRetryEpoch, requiredRetryEpoch != retryEpoch { return }
         pendingCount = pendingStore.count
-        guard !backgroundStopped, !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
+        guard !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
         flushInFlight = true
         defer { flushInFlight = false }
-        while !backgroundStopped, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
+        while !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
+            if let requiredRetryEpoch, requiredRetryEpoch != retryEpoch { return }
             var progressed = false
             for pending in pendingStore.strikes() {
+                if let requiredRetryEpoch, requiredRetryEpoch != retryEpoch { return }
                 let outcome = await post(pending)
-                if backgroundStopped { return }
                 switch outcome {
                 case .acked(let payload):
                     await acknowledge(pending.id, payload)
@@ -165,6 +172,7 @@ final class DentStore: ObservableObject {
 
     func stopBackgroundWork() {
         backgroundStopped = true
+        retryEpoch += 1
         flushTask?.cancel()
         flushTask = nil
         flushAgain = false
@@ -187,9 +195,9 @@ final class DentStore: ObservableObject {
     }
 
     private func drainFlushes() async {
-        while !Task.isCancelled {
+        while !Task.isCancelled, !backgroundStopped {
             await flushPending()
-            guard !Task.isCancelled else { break }
+            guard !Task.isCancelled, !backgroundStopped else { break }
             if flushAgain {
                 flushAgain = false
             } else {
@@ -471,15 +479,16 @@ final class DentStore: ObservableObject {
         nextRetryAt = Date().addingTimeInterval(backoff)
         coolingDown = true
         retryTask?.cancel()
-        retryTask = Task { [weak self, delay = backoff] in
+        let epoch = retryEpoch
+        retryTask = Task { [weak self, delay = backoff, epoch] in
             do {
                 try await Task.sleep(for: .seconds(delay))
             } catch {
                 return
             }
-            guard let self, !Task.isCancelled, !self.backgroundStopped else { return }
+            guard let self, !Task.isCancelled, !self.backgroundStopped, self.retryEpoch == epoch else { return }
             self.coolingDown = false
-            await self.flushPending()
+            await self.flushPending(requiredRetryEpoch: epoch)
         }
     }
 
