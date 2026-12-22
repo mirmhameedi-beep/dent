@@ -20,12 +20,6 @@ inverted lock order vs snapshot install (``transition_lock`` before
 
 Wave 7: multi-strike COPY uses binary FORMAT with explicit ``set_types``.
 Same rows, same TX, same fence, same commit. ``synchronous_commit`` is unchanged.
-
-Wave 8: release ``transition_lock`` before typed binary COPY / tip UPDATE (row
-``FOR UPDATE`` still held) so PostgreSQL I/O matches the snapshot install
-contract. Planning mutates a private clone; the process cache stays on the
-durable tip until COMMIT, then the planned tip is installed. Wave 7 binary
-COPY retained. Same rows / fence / synchronous COMMIT.
 """
 from __future__ import annotations
 
@@ -425,67 +419,49 @@ def _multi_rest(
     db_rows = _fetch_many(cur, works)
     _stamp(service, works, "idempotency_lookup", t_idemp)
     stone_id = works[0].request.stone_id
-    # Plan on a private clone under the transition lock after FOR UPDATE.
+    # Plan on the live cache tip under the transition lock after FOR UPDATE.
     # Lock order stays row lock → transition_lock (matches snapshot install).
-    # The cached tip stays durable until COMMIT so readers cannot observe an
-    # uncommitted in-place mutation after the transition lock is released.
     tip_before = int(stone["seq"])
     plans: list[_Plan] = []
-    planned: StoneState | None = None
-    try:
-        with service.cache.transition_lock(stone_id):
-            mem = service.cache.get(stone_id)
-            if (
-                mem is None
-                or mem.state_version != tip_before
-                or service.cache.is_quarantined(stone_id)
-            ):
-                mem = service._ensure_memory_matches(conn, stone_id, stone)
-            planned = mem.clone()
-            plans = _plan_batch(service, works, stone, planned, db_rows)
+    with service.cache.transition_lock(stone_id):
+        mem = service.cache.get(stone_id)
+        if (
+            mem is None
+            or mem.state_version != tip_before
+            or service.cache.is_quarantined(stone_id)
+        ):
+            mem = service._ensure_memory_matches(conn, stone_id, stone)
+        try:
+            plans = _plan_batch(service, works, stone, mem, db_rows)
             _resolve_dups(service, plans)
-        accepts = [p for p in plans if p.action == "accept"]
-        writes = [p for p in plans if p.action in {"accept", "reject"}]
-        t_write = time.perf_counter()
-        if writes or accepts:
-            # Bulk COPY + fenced tip UPDATE in one TX (outside transition_lock).
-            # Row FOR UPDATE remains until COMMIT. synchronous_commit stays on.
-            _persist_multi(conn, cur, service, stone, writes, accepts)
-        _stamp(service, works, "sql_writes", t_write)
-        if service.fail_before_commit:
-            raise RuntimeError("injected_fail_before_commit")
-        t_commit = time.perf_counter()
-        conn.commit()
-        _stamp(service, works, "commit", t_commit)
-        _stamp(service, works, "critical_section", t_lock)
-        if planned is not None and int(planned.state_version) != tip_before:
-            with service.cache.transition_lock(stone_id):
-                cached = service.cache.get(stone_id)
-                if cached is None or int(cached.state_version) <= tip_before:
-                    service.cache.set(stone_id, planned)
-    except Exception:
-        _restore_live_tip_if_advanced(service, conn, stone, tip_before)
-        raise
+            accepts = [p for p in plans if p.action == "accept"]
+            writes = [p for p in plans if p.action in {"accept", "reject"}]
+            t_write = time.perf_counter()
+            if writes or accepts:
+                # Bulk COPY + fenced tip UPDATE in one TX. Not a commit —
+                # synchronous_commit stays on; COMMIT flushes after.
+                _persist_multi(conn, cur, service, stone, writes, accepts)
+            _stamp(service, works, "sql_writes", t_write)
+            if service.fail_before_commit:
+                raise RuntimeError("injected_fail_before_commit")
+            t_commit = time.perf_counter()
+            conn.commit()
+            _stamp(service, works, "commit", t_commit)
+            _stamp(service, works, "critical_section", t_lock)
+        except Exception:
+            cached = service.cache.get(stone_id)
+            if cached is not None and cached.state_version != tip_before:
+                _restore_memory_to_stone(service, conn, stone)
+            raise
     for plan in plans:
         if plan.action == "accept":
-            # Cache tip is installed from the planned clone after COMMIT.
+            # Live tip already advanced during in-place planning; skip re-apply.
             plan.work.apply_prop = None
             plan.work.result = _accept_result(service, plan)
         elif plan.action == "reject" and plan.work.result is None:
             plan.work.result = _reject_result(plan)
     if service.lose_commit_ack:
         raise RuntimeError("injected_lost_commit_ack")
-
-
-def _restore_live_tip_if_advanced(
-    service: Any, conn: Any, stone: dict[str, Any], tip_before: int
-) -> None:
-    """Rollback in-place planning: restore cache to the locked durable tip."""
-    stone_id = stone["stone_id"]
-    with service.cache.transition_lock(stone_id):
-        cached = service.cache.get(stone_id)
-        if cached is not None and cached.state_version != tip_before:
-            _restore_memory_to_stone(service, conn, stone)
 
 
 def _restore_memory_to_stone(
@@ -496,7 +472,7 @@ def _restore_memory_to_stone(
 
     stone_id = stone["stone_id"]
     tip_seq = int(stone["seq"])
-    # Caller must hold transition_lock.
+    # Caller already holds transition_lock.
     result = reconstruct_to_seq(
         conn,
         stone_id=stone_id,
@@ -519,8 +495,9 @@ def _plan_batch(
 ) -> list[_Plan]:
     """Evaluate the sealed batch in queue order, mutating ``live`` in place.
 
-    Multi-strike batches plan on a private clone of the durable tip. The
-    process cache stays on the committed tip until COMMIT succeeds.
+    Multi-strike batches previously forked the full density grid (~1.5MB) under
+    the row lock. Same-stone leadership already serializes writers, so planning
+    on the live tip is safe when paired with restore-on-rollback.
     """
     plans: list[_Plan] = []
     seen: dict[tuple[Any, Any], StrikeWork] = {}
@@ -820,43 +797,39 @@ def _persist_multi(
     from .stone_service import VersionFenceError
 
     if writes:
-        idemp_rows = []
-        for plan in writes:
-            params = _idemp_params(plan)
-            idemp_rows.append(
-                (
-                    params[0],
-                    params[1],
-                    params[2],
-                    params[3],
-                    params[4],
-                    params[5],
-                    params[6],
-                    params[7],
-                    params[8],
-                    params[9],
-                    params[10],
-                    params[11],
-                    params[12],
-                    params[13],
-                    params[14],
-                    False,
-                    params[15],
-                )
-            )
         with cur.copy(_IDEMP_COPY) as copy:
             copy.set_types(_IDEMP_COPY_TYPES)
-            for row in idemp_rows:
-                copy.write_row(row)
+            for plan in writes:
+                params = _idemp_params(plan)
+                copy.write_row(
+                    (
+                        params[0],
+                        params[1],
+                        params[2],
+                        params[3],
+                        params[4],
+                        params[5],
+                        params[6],
+                        params[7],
+                        params[8],
+                        params[9],
+                        params[10],
+                        params[11],
+                        params[12],
+                        params[13],
+                        params[14],
+                        False,
+                        params[15],
+                    )
+                )
 
     if accepts:
         if not writes:
             raise RuntimeError("accept batch missing idempotency rows")
-        event_rows = [_event_params(service, plan) for plan in accepts]
         with cur.copy(_EVENT_COPY) as copy:
             copy.set_types(_EVENT_COPY_TYPES)
-            for row in event_rows:
-                copy.write_row(row)
+            for plan in accepts:
+                copy.write_row(_event_params(service, plan))
         cur.execute(_TIP_UPDATE, _tip_params(service, stone, accepts))
         if cur.fetchone() is None:
             raise VersionFenceError("stones version fence failed")
