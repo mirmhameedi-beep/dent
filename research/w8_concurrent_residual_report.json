@@ -1,7 +1,8 @@
 {
   "wave": 8,
+  "campaign_status": "REOPENED",
   "target_ms": 15.0,
-  "method": "research/w6_concurrent_reliability.py + research/w6_load_profile.py; N=200, 8 workers, warm pool min_size=max_size=8, 12-run reliability window.",
+  "method": "research/w6_concurrent_reliability.py: launch_slo_helpers.measure_concurrent_same_stone x 12 consecutive runs; N=200, 8 workers, warm pool min_size=max_size=8. Local Postgres only.",
   "n": 200,
   "workers": 8,
   "pool": "warm min_size=max_size=8",
@@ -14,12 +15,13 @@
     "wal_level": "replica",
     "host": "127.0.0.1"
   },
-  "root_cause": "Wave 8 BEFORE profile (trunk 0365e95, Cython) still showed sql_writes p95 typically ~6–9 ms plus sync COMMIT ~1–4 ms (host-tailed higher) inside a ~14–17 ms critical_section, with idempotency_lookup ~2 ms and row_lock ~1–2 ms. Multi-batch leaders held StoneCache.transition_lock across typed binary COPY and tip UPDATE, matching the snapshot-install rule against holding transition_lock over PostgreSQL I/O. Coalesce_wait added ~3–7 ms to follower e2e. A one-statement CTE A/B during development did not beat COPY on sql_writes and was not kept.",
+  "root_cause": "Same-stone coalesced batches still serialize physics plus typed binary COPY, fenced tip UPDATE, and synchronous COMMIT under stones FOR UPDATE then transition_lock. Wave 8 BEFORE profile still showed sql_writes as a large critical-section slice plus commit, idempotency lookup, and row lock. Quiet runs can fall near 15 ms; the 12-run window stays OPEN because not every run is below 15 ms.",
   "what_changed": [
-    "Release transition_lock after in-batch planning; durable writes run under stones FOR UPDATE only (lock order FOR UPDATE then transition_lock unchanged)",
-    "Retain Wave 7 typed binary COPY FROM STDIN + fenced tip UPDATE + synchronous COMMIT",
-    "Added test_coalesced_multi_batch_copy_outside_transition_lock",
-    "synchronous_commit, TX durability, idempotency, D3 UUID retention, and accounting unchanged; strike_idempotency not deleted"
+    "No strike-path change landed. Wave 7 typed binary COPY FROM STDIN, lock order stones FOR UPDATE then transition_lock, persist under transition_lock, and synchronous COMMIT remain.",
+    "Rejected trial: release transition_lock before COPY after in-place planning. That published an uncommitted cache tip to lock-free readers.",
+    "Rejected trial: plan on a private clone so the cache stayed durable until COMMIT. The same 12-run harness was slower (median ~21.65 ms, met_count 0) and was not shipped.",
+    "Harness metadata now records actual git_sha and strike_path_edits.",
+    "synchronous_commit, TX durability, idempotency, D3 UUID retention, and accounting were not weakened; strike_idempotency was not deleted."
   ],
   "before_reliability_12_run": {
     "git_sha": "0365e9544cefe5b670ff10f2f28b157852d54984",
@@ -43,49 +45,63 @@
       122.3147000418976
     ],
     "evidence": "research/w8_concurrent_before_reliability.json",
-    "note": "Shared-host tail spikes; not comparable quiet one-shot."
+    "note": "Trunk 0365e95 same-host Cython capture. Shared-host tail spikes. Quiet one-shot is never MET."
   },
-  "before_profile_12_run": {
-    "min_p95_ms": 18.054299987852573,
-    "median_p95_ms": 22.65499997884035,
-    "max_p95_ms": 44.94459996931255,
-    "met_count": 0,
-    "sql_writes_p95_ms_typical": "about 6.7–8.2",
-    "evidence": "research/w8_concurrent_before_profile.json"
-  },
-  "after_reliability_12_run": {
+  "rejected_unlock_trial_12_run": {
     "git_sha": "990763831c169fa4c05758dd94e564cdd230f356",
     "min_p95_ms": 9.937599999830127,
     "median_p95_ms": 15.838099992834032,
     "p95_of_p95_ms": 18.09670007787645,
     "max_p95_ms": 43.77380001824349,
     "met_count": 6,
+    "landed": false,
+    "reason": "Released transition_lock after in-place cache mutation and before COMMIT. Not every run was <15 ms, and the uncommitted tip was visible without the transition lock."
+  },
+  "rejected_clone_trial_12_run": {
+    "git_sha": "e478fec9584276e61228ded068afa87cf004cf25",
+    "min_p95_ms": 17.01609999872744,
+    "median_p95_ms": 21.64759999141097,
+    "p95_of_p95_ms": 25.04810004029423,
+    "max_p95_ms": 35.900200018659234,
+    "met_count": 0,
+    "landed": false,
+    "evidence": "research/w8_concurrent_clone_trial_reliability.json",
+    "reason": "Private-clone planning kept the cache durable, but the 12-run window was slower than the retained Wave 7 path."
+  },
+  "after_reliability_12_run": {
+    "git_sha": "e87a96b8e51cf3f42b3a3c3a0702ef181ddc989e",
+    "min_p95_ms": 14.943799935281277,
+    "median_p95_ms": 20.060100010596216,
+    "p95_of_p95_ms": 24.042399949394166,
+    "max_p95_ms": 39.33860000688583,
+    "met_count": 1,
     "p95_ms_per_run": [
-      10.857400018721819,
-      13.71059997472912,
-      18.09670007787645,
-      16.06090005952865,
-      16.302600037306547,
-      14.7568000247702,
-      10.305200004950166,
-      9.937599999830127,
-      15.838099992834032,
-      13.405799982137978,
-      43.77380001824349,
-      17.51710008829832
+      24.042399949394166,
+      17.821599962189794,
+      39.33860000688583,
+      20.060100010596216,
+      21.133100031875074,
+      16.67989999987185,
+      17.5008000805974,
+      18.01340002566576,
+      15.840300009585917,
+      14.943799935281277,
+      23.701000027358532,
+      21.398000069893897
     ],
-    "evidence": "research/w8_concurrent_after_reliability.json",
-    "note": "Six runs below 15 ms; six runs not. Quiet one-shot is never MET."
+    "evidence": "research/w8_concurrent_remeasure_reliability.json",
+    "note": "Current Wave 7 strike path remeasured after rejected trials. One run was below 15 ms; eleven were not. Quiet one-shot is never MET."
   },
-  "after_profile_12_run": {
-    "min_p95_ms": 10.357200051657856,
-    "median_p95_ms": 15.965649916324764,
-    "max_p95_ms": 26.906999992206693,
-    "met_count": 5,
-    "sql_writes_p95_ms_typical": "about 5.4–10.2",
-    "evidence": "research/w8_concurrent_after_profile.json"
+  "last_honest_landed_12_run": {
+    "wave": 7,
+    "phase": "AFTER",
+    "evidence": "research/w7_concurrent_residual_report.json",
+    "min_p95_ms": 14.504299964755774,
+    "median_p95_ms": 16.434899996966124,
+    "p95_of_p95_ms": 17.364799976348877,
+    "max_p95_ms": 17.599500017240644,
+    "met_count": 3
   },
-  "ab_cte_vs_copy_note": "Multi-accept CTE (single round trip) was prototyped; sql_writes slice did not improve vs typed binary COPY on the same profile shape. COPY retained per Wave 6/7 evidence and harness rule.",
   "concurrent_15ms_met": false,
   "residual": "OPEN",
   "concurrent_15ms_status": "SLO NOT MET",
@@ -94,5 +110,17 @@
   "launch_slo_per_tool_gate_unchanged": true,
   "production_cutover": "not authorised",
   "neon_live_used": false,
-  "public_site_struck": false
+  "public_site_struck": false,
+  "harness_metadata_honesty": {
+    "requirement": "Reliability JSON must record git_sha from the tree that actually ran, after any strike-path commit under test.",
+    "remeasure_git_sha": "e87a96b8e51cf3f42b3a3c3a0702ef181ddc989e",
+    "strike_path_edits": true
+  },
+  "live_render_deploy": {
+    "url": "https://dent-rock.onrender.com",
+    "git_sha_exposed_by_public_api": false,
+    "inferred_deploy_revision_before": "807c368143dd44838b42a907520ddd35e39bf732",
+    "evidence_method": "GET / Last-Modified 2026-12-22T07:56:07Z aligns with PR #38; PR #39 merge did not advance Last-Modified. preview-meta has no git_sha field.",
+    "manual_deploy_performed": false
+  }
 }

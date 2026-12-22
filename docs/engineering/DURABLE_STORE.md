@@ -25,7 +25,7 @@ Primary suite: `backend/persistence/tests/test_durable_store.py` (plus existing 
 
 Covers crash-before-commit, crash-after-commit, lost COMMIT ack, connection loss, concurrent duplicate UUID, cross-instance distinct strikes, unique-constraint replay, D3 tombstones, completed-stone outcomes, and durability-setting fail-closed checks.
 
-**Wave 8 concurrent campaign REOPENED; residual OPEN:** concurrent same-stone committed-strike p95 &lt; 15 ms — documented only in `launch-slo`; not hard-asserted; must not be chased by weakening durability. Last honest landed 12-run is Wave 7 AFTER (N=200 / 8 workers / warm pool): min ~**14.50** / median ~**16.43** / p95 ~**17.36** / max ~**17.60 ms**, met_count **3** (`research/w7_concurrent_residual_report.json`). Wave 8 before/after: **PLACEHOLDER** (`research/w8_concurrent_residual_report.json`). Quiet one-shot &lt;15 ms is never MET. Residual stays **OPEN**. Production cutover stays **not authorised**.
+**Wave 8 concurrent campaign REOPENED; residual OPEN:** concurrent same-stone committed-strike p95 &lt; 15 ms — documented only in `launch-slo`; not hard-asserted; must not be chased by weakening durability. Last honest landed 12-run is Wave 7 AFTER (N=200 / 8 workers / warm pool): min ~**14.50** / median ~**16.43** / p95 ~**17.36** / max ~**17.60 ms**, met_count **3** (`research/w7_concurrent_residual_report.json`). Wave 8 current-path remeasure: min ~**14.94** / median ~**20.06** / p95 ~**24.04** / max ~**39.34 ms**, met_count **1** (`research/w8_concurrent_residual_report.json`). Quiet one-shot &lt;15 ms is never MET. Residual stays **OPEN**. Production cutover stays **not authorised**.
 
 ## Cutover gaps (store side only)
 

@@ -97,7 +97,7 @@
   "production_cutover": "not authorised",
   "neon_live_used": false,
   "public_site_struck": false,
-  "wave8_campaign_note": "Wave 8 reopened the concurrent campaign; this JSON remains the last honest landed before/after 12-run window. Wave 8 status and PLACEHOLDERs: research/w8_concurrent_residual_report.json",
+  "wave8_campaign_note": "Wave 8 reopened the concurrent campaign. This JSON remains the Wave 7 landed window. Wave 8 remeasure: research/w8_concurrent_residual_report.json",
   "parent_integration": {
     "after_reliability_git_sha_note": "research/w7_concurrent_after_reliability.json still carries harness-template git_sha 807c368 and strike_path_edits false. AFTER numbers were captured on this wave after typed binary COPY. Per-run p95s in the residual match that JSON. Wave 8+ harness must record actual git_sha and strike_path_edits.",
     "parent_show": {

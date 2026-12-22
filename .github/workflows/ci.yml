@@ -215,7 +215,8 @@ jobs:
     # not this job. Wave 8 campaign is REOPENED; residual stays OPEN until that
     # window is honestly MET. Last honest landed 12-run: Wave 7 AFTER min ~14.50 /
     # median ~16.43 / p95 ~17.36 / max ~17.60 ms, met_count 3 (w7 residual JSON).
-    # Wave 8 before/after PLACEHOLDER — residual OPEN, not a hard assert.
+    # Wave 8 current-path remeasure: min ~14.94 / median ~20.06 / p95 ~24.04 /
+    # max ~39.34 ms, met_count 1 — residual OPEN, not a hard assert.
     # No continue-on-error. No chisel-only waiver. Does not authorise production
     # cutover. PR uses reduced N (same 15 ms threshold; higher variance).
     # Schedule / dispatch use full Gate 2.2.8 sample sizes.

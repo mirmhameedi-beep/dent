@@ -15,7 +15,7 @@ the 12-run window (N=200 / 8 workers / warm pool) in
 research/w6_concurrent_reliability.py. Wave 8 campaign is REOPENED; residual stays
 OPEN until that window is honestly MET. Quiet one-shot <15 ms is never MET.
 Last honest landed 12-run window is Wave 7 AFTER (median ~16.43 ms, met_count 3).
-Wave 8 before/after numbers are PLACEHOLDER until remeasurement lands.
+Wave 8 current-path remeasure median ~20.06 ms, met_count 1 — residual OPEN.
 """
 from __future__ import annotations
 
