@@ -1,0 +1,100 @@
+{
+  "wave": 7,
+  "target_ms": 15.0,
+  "method": "research/w6_concurrent_reliability.py: launch_slo_helpers.measure_concurrent_same_stone x 12 consecutive runs; same primary as Wave 6 (N=200, 8 workers, warm pool min_size=max_size=8). Phase evidence from research/w6_load_profile.py under the same shape.",
+  "n": 200,
+  "workers": 8,
+  "pool": "warm min_size=max_size=8",
+  "dsn": "local Postgres 127.0.0.1 dent_stage21; Neon live and https://dent-rock.onrender.com were not used",
+  "cython_available": true,
+  "cython_note": "This worktree started with HAS_FAST_CORE false and no MSVC compiler. BEFORE/AFTER both loaded the matching Wave 6 _fast_core.cp312-win_amd64.pyd (gitignored; pyx hash identical). A first pure-Python capture under heavy shared-host load is retained separately and is not the comparable BEFORE.",
+  "durability_show": {
+    "synchronous_commit": "on",
+    "fsync": "on",
+    "full_page_writes": "on",
+    "wal_level": "replica",
+    "host": "127.0.0.1"
+  },
+  "root_cause": "Same-stone coalesced batches still serialize ~8 chisel evaluations plus COPY persist under stones FOR UPDATE then transition_lock. On the comparable Cython BEFORE profile, sql_writes p95 was typically ~8-13 ms of ~19-30 ms critical_section, matching the Wave 6 finding that durable writes remain the largest single critical-section slice. Quiet runs can already fall under 15 ms; the 12-run window stays OPEN because tail runs remain above 15 ms. Reconstruction spikes were absent. Pre-FOR UPDATE planning was not reintroduced.",
+  "what_changed": [
+    "Multi-strike persist still uses COPY FROM STDIN in the same TX as the fenced tip UPDATE and synchronous COMMIT",
+    "COPY FORMAT switched from text to binary with explicit set_types; char(64) columns use the text dumper because psycopg has no binary bpchar dumper",
+    "Added a coalesce lock-order test: stones FOR UPDATE before transition_lock",
+    "synchronous_commit, TX durability, idempotency, D3 UUID retention, and accounting were not weakened; strike_idempotency was not deleted"
+  ],
+  "before_reliability_12_run": {
+    "min_p95_ms": 6.309700082056224,
+    "median_p95_ms": 28.225300018675625,
+    "p95_of_p95_ms": 35.9597000060603,
+    "max_p95_ms": 38.3579001063481,
+    "met_count": 2,
+    "p95_ms_per_run": [
+      26.196100050583482,
+      21.881600026972592,
+      27.89120003581047,
+      38.3579001063481,
+      32.62980002909899,
+      35.9597000060603,
+      31.723099993541837,
+      13.194300001487136,
+      6.309700082056224,
+      29.369399999268353,
+      24.470699951052666,
+      28.225300018675625
+    ],
+    "evidence": "research/w7_concurrent_before_reliability.json",
+    "note": "Two quiet runs were below 15 ms; that is not MET."
+  },
+  "before_profile_12_run": {
+    "min_p95_ms": 22.246900014579296,
+    "median_p95_ms": 27.67770003993064,
+    "max_p95_ms": 35.11679999064654,
+    "met_count": 0,
+    "evidence": "research/w7_concurrent_before_profile.json"
+  },
+  "after_reliability_12_run": {
+    "min_p95_ms": 14.504299964755774,
+    "median_p95_ms": 16.434899996966124,
+    "p95_of_p95_ms": 17.364799976348877,
+    "max_p95_ms": 17.599500017240644,
+    "met_count": 3,
+    "p95_ms_per_run": [
+      16.6680000256747,
+      17.363600083626807,
+      17.599500017240644,
+      17.364799976348877,
+      16.479499987326562,
+      16.178600024431944,
+      15.348499990068376,
+      14.504299964755774,
+      15.439399983733892,
+      14.872200088575482,
+      14.56399995367974,
+      16.434899996966124
+    ],
+    "evidence": "research/w7_concurrent_after_reliability.json",
+    "note": "Three runs were below 15 ms; nine runs were not. Quiet one-shot is never MET."
+  },
+  "after_profile_12_run": {
+    "min_p95_ms": 17.082999926060438,
+    "median_p95_ms": 18.863850040361285,
+    "max_p95_ms": 24.13570007774979,
+    "met_count": 0,
+    "sql_writes_p95_ms_typical": "about 5.1-7.5",
+    "evidence": "research/w7_concurrent_after_profile.json"
+  },
+  "ab_copy_format_4_run": {
+    "binary_median_p95_ms": 21.532050101086497,
+    "text_median_p95_ms": 22.648900048807263,
+    "keep": "COPY FROM STDIN (FORMAT BINARY)"
+  },
+  "concurrent_15ms_met": false,
+  "residual": "OPEN",
+  "concurrent_15ms_status": "SLO NOT MET",
+  "hard_assert_added": false,
+  "durability_unchanged": true,
+  "launch_slo_per_tool_gate_unchanged": true,
+  "production_cutover": "not authorised",
+  "neon_live_used": false,
+  "public_site_struck": false
+}
