@@ -129,13 +129,14 @@ final class DentStore: ObservableObject {
 
     func flushPending() async {
         pendingCount = pendingStore.count
-        guard !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
+        guard !backgroundStopped, !flushInFlight, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt else { return }
         flushInFlight = true
         defer { flushInFlight = false }
-        while !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
+        while !backgroundStopped, !stoneComplete, pendingCount > 0, Date() >= nextRetryAt, !Task.isCancelled {
             var progressed = false
             for pending in pendingStore.strikes() {
                 let outcome = await post(pending)
+                if backgroundStopped { return }
                 switch outcome {
                 case .acked(let payload):
                     await acknowledge(pending.id, payload)
