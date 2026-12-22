@@ -408,4 +408,6 @@ jobs:
           set -o pipefail
           xcodebuild test -project Dent.xcodeproj -scheme Dent \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
+            -parallel-testing-enabled NO \
+            -maximum-parallel-testing-workers 1 \
             CODE_SIGNING_ALLOWED=NO | xcbeautify

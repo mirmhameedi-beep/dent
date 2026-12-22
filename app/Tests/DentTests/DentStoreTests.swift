@@ -50,6 +50,8 @@ final class DentStoreTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        MockURLProtocol.holdRequests = false
+        MockURLProtocol.releaseHolds()
         store?.stopBackgroundWork()
         if !defaultsName.isEmpty {
             defaults?.removePersistentDomain(forName: defaultsName)
@@ -210,12 +212,14 @@ final class DentStoreTests: XCTestCase {
         }
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 5) async {
+    private func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 15) async {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return }
             try? await Task.sleep(for: .milliseconds(20))
         }
+        if condition() { return }
+        XCTFail("timed out waiting for condition")
     }
 
     private func strikeBodies() -> [[String: Any]] {
@@ -653,15 +657,17 @@ final class DentStoreTests: XCTestCase {
             request.url?.path == "/api/staging/delta" ? .status(204, nil) : nil
         }
         async let first: Void = store.syncDensity()
-        await waitUntil { MockURLProtocol.inFlightCount >= 1 }
+        await waitUntil { MockURLProtocol.currentInFlight >= 1 }
         async let second: Void = store.syncDensity()
+        await waitUntil { MockURLProtocol.sentPaths().filter { $0 == "/api/staging/delta" }.count >= 1 }
         try? await Task.sleep(for: .milliseconds(80))
-        XCTAssertEqual(MockURLProtocol.maxInFlight, 1)
+        XCTAssertEqual(MockURLProtocol.peakInFlight, 1)
+        XCTAssertEqual(MockURLProtocol.currentInFlight, 1)
         MockURLProtocol.holdRequests = false
         MockURLProtocol.releaseHolds()
         await first
         await second
-        XCTAssertEqual(MockURLProtocol.maxInFlight, 1)
+        XCTAssertEqual(MockURLProtocol.peakInFlight, 1)
         XCTAssertGreaterThanOrEqual(MockURLProtocol.sentPaths().filter { $0 == "/api/staging/delta" }.count, 2)
     }
 
@@ -742,12 +748,13 @@ final class DentStoreTests: XCTestCase {
     }
 
     func testStopBackgroundWorkCancelsScheduledRetry() async {
-        store.retryDelayStart = 1.0
+        store.retryDelayStart = 5.0
         MockURLProtocol.requestHandler = rockHandler { request in
             request.url?.path == "/api/staging/strike_aim" ? .status(429, ["detail": "Slow down."]) : nil
         }
         queue.append(PendingStrike(aim: sampleAim()))
         await store.flushPending()
+        await waitUntil { self.strikeUUIDs().count == 1 }
         XCTAssertEqual(strikeUUIDs().count, 1)
         store.stopBackgroundWork()
         MockURLProtocol.requestHandler = rockHandler { request in
@@ -755,7 +762,7 @@ final class DentStoreTests: XCTestCase {
                 ? self.strikeJSON(applied: true, life: 999_999_999, version: 1)
                 : nil
         }
-        try? await Task.sleep(for: .milliseconds(400))
+        try? await Task.sleep(for: .milliseconds(5500))
         XCTAssertEqual(strikeUUIDs().count, 1)
         XCTAssertEqual(store.pendingCount, 1)
     }
@@ -942,11 +949,34 @@ final class RockCodecTests: XCTestCase {
 
 
 final class MockURLProtocol: URLProtocol {
-    static var requestHandler: ((URLRequest) -> MockResponse?)?
     private static let sentLock = NSLock()
+    private static var storedHandler: ((URLRequest) -> MockResponse?)?
+    private static var storedHoldRequests = false
+    static var requestHandler: ((URLRequest) -> MockResponse?)? {
+        get {
+            sentLock.lock()
+            defer { sentLock.unlock() }
+            return storedHandler
+        }
+        set {
+            sentLock.lock()
+            defer { sentLock.unlock() }
+            storedHandler = newValue
+        }
+    }
     private static var sentRequests: [(path: String, query: String, body: Data)] = []
-    static var inFlightCount = 0
-    static var maxInFlight = 0
+    private static var inFlightCount = 0
+    private static var maxInFlight = 0
+    static var currentInFlight: Int {
+        sentLock.lock()
+        defer { sentLock.unlock() }
+        return inFlightCount
+    }
+    static var peakInFlight: Int {
+        sentLock.lock()
+        defer { sentLock.unlock() }
+        return maxInFlight
+    }
 
     enum MockResponse {
         case json([String: Any])
@@ -955,14 +985,31 @@ final class MockURLProtocol: URLProtocol {
     }
 
     static let holdGate = DispatchSemaphore(value: 0)
-    static var holdRequests = false
+    static var holdRequests: Bool {
+        get {
+            sentLock.lock()
+            defer { sentLock.unlock() }
+            return storedHoldRequests
+        }
+        set {
+            sentLock.lock()
+            defer { sentLock.unlock() }
+            storedHoldRequests = newValue
+        }
+    }
 
     static func reset() {
+        holdRequests = false
+        releaseHolds()
+        let deadline = Date().addingTimeInterval(2)
+        while currentInFlight > 0, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
         sentLock.lock()
         defer { sentLock.unlock() }
-        requestHandler = nil
+        storedHandler = nil
         sentRequests = []
-        holdRequests = false
+        storedHoldRequests = false
         inFlightCount = 0
         maxInFlight = 0
         while holdGate.wait(timeout: .now()) == .success {}
@@ -1016,15 +1063,19 @@ final class MockURLProtocol: URLProtocol {
         Self.sentLock.unlock()
         defer {
             Self.sentLock.lock()
-            Self.inFlightCount -= 1
+            if Self.inFlightCount > 0 {
+                Self.inFlightCount -= 1
+            }
             Self.sentLock.unlock()
         }
-        guard let handler = Self.requestHandler, request.url != nil else {
+        let handler = Self.requestHandler
+        let hold = Self.holdRequests
+        guard let handler, request.url != nil else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
             return
         }
-        if Self.holdRequests {
-            _ = Self.holdGate.wait(timeout: .now() + 10)
+        if hold {
+            _ = Self.holdGate.wait(timeout: .now() + 60)
         }
         switch handler(request) {
         case .some(.json(let payload)):

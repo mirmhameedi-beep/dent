@@ -38,14 +38,52 @@ final class PendingStrikeStore: @unchecked Sendable {
     private let defaults: UserDefaults
     private let key = "dent.pendingStrikes"
     private let rejectedKey = "dent.rejectedStrikes"
+    private let lock = NSLock()
+    private var cached: [PendingStrike]?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
     }
 
     func strikes() -> [PendingStrike] {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadLocked()
+    }
+
+    var count: Int { strikes().count }
+
+    @discardableResult
+    func append(_ strike: PendingStrike) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        var current = loadLocked()
+        guard current.count < Self.capacity else { return false }
+        current.append(strike)
+        return persistLocked(current)
+    }
+
+    func removeAll(ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        let removed = Set(ids)
+        _ = persistLocked(loadLocked().filter { !removed.contains($0.id) })
+    }
+
+    var rejectedCount: Int {
+        defaults.integer(forKey: rejectedKey)
+    }
+
+    func recordRejection() {
+        defaults.set(rejectedCount + 1, forKey: rejectedKey)
+    }
+
+    private func loadLocked() -> [PendingStrike] {
+        if let cached { return cached }
         guard let data = defaults.data(forKey: key),
               let decoded = try? JSONDecoder().decode([PendingStrike].self, from: data) else {
+            cached = []
             return []
         }
         var changed = false
@@ -56,37 +94,18 @@ final class PendingStrikeStore: @unchecked Sendable {
             changed = true
             return PendingStrike(id: strike.id, aim: strike.aim, contributorId: DeviceID.load())
         }
-        if changed, let rewritten = try? JSONEncoder().encode(strikes) {
-            defaults.set(rewritten, forKey: key)
+        cached = strikes
+        if changed {
+            _ = persistLocked(strikes)
         }
         return strikes
     }
 
-    var count: Int { strikes().count }
-
     @discardableResult
-    func append(_ strike: PendingStrike) -> Bool {
-        var current = strikes()
-        guard current.count < Self.capacity else { return false }
-        current.append(strike)
-        guard let data = try? JSONEncoder().encode(current) else { return false }
+    private func persistLocked(_ strikes: [PendingStrike]) -> Bool {
+        guard let data = try? JSONEncoder().encode(strikes) else { return false }
         defaults.set(data, forKey: key)
+        cached = strikes
         return true
-    }
-
-    func removeAll(ids: [UUID]) {
-        guard !ids.isEmpty else { return }
-        let removed = Set(ids)
-        if let data = try? JSONEncoder().encode(strikes().filter { !removed.contains($0.id) }) {
-            defaults.set(data, forKey: key)
-        }
-    }
-
-    var rejectedCount: Int {
-        defaults.integer(forKey: rejectedKey)
-    }
-
-    func recordRejection() {
-        defaults.set(rejectedCount + 1, forKey: rejectedKey)
     }
 }

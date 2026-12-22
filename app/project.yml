@@ -42,5 +42,6 @@ schemes:
       targets:
         Dent: all
     test:
+      parallelizable: false
       targets:
         - DentTests
