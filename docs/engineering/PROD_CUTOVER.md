@@ -10,8 +10,9 @@ Snapshots stay **OFF** this wave. Do not treat this file as a completed flip.
 `dent-rock-rock-preview.up.railway.app`) are not the live product URL.
 Do not restore Railway. Do not reset the rock. Keep current dents.
 
-Concurrent same-stone p95 &lt; 15 ms campaign is **REOPENED** (Wave 7). Residual
-status remains **OPEN** / **SLO NOT MET** and is **not** claimed met. Wave 7
+Concurrent same-stone p95 &lt; 15 ms campaign is **REOPENED** (Wave 8). Residual
+status remains **OPEN** / **SLO NOT MET** and is **not** claimed met. Last honest
+landed 12-run is Wave 7
 after 12-run: min ~14.50 / median ~16.43 / p95 ~17.36 / max ~17.60 ms,
 met_count 3. REOPENED does **not** authorise production cutover.
 
@@ -141,7 +142,7 @@ Railway as the live host.
   `127.0.0.1`/`localhost` unless embedded MinIO is explicitly enabled.
   Embedded MinIO remains an optional fallback when the binary is in the image —
   no durability knob softening.
-- Concurrent launch-slo residual stays **OPEN** (Wave 7 campaign **REOPENED**);
+- Concurrent launch-slo residual stays **OPEN** (Wave 8 campaign **REOPENED**);
   do not soften `synchronous_commit` or launch-slo gates. Documented-only; not a
   hard assert. Quiet one-shot &lt;15 ms is never MET.
 - Production mode stays OFF. Snapshots stay OFF this wave. Cutover remains

@@ -25,7 +25,7 @@ Primary suite: `backend/persistence/tests/test_durable_store.py` (plus existing 
 
 Covers crash-before-commit, crash-after-commit, lost COMMIT ack, connection loss, concurrent duplicate UUID, cross-instance distinct strikes, unique-constraint replay, D3 tombstones, completed-stone outcomes, and durability-setting fail-closed checks.
 
-**Wave 7 concurrent campaign REOPENED; residual OPEN:** concurrent same-stone committed-strike p95 &lt; 15 ms — documented only in `launch-slo`; not hard-asserted; must not be chased by weakening durability. Wave 7 after 12-run (N=200 / 8 workers / warm pool): min ~**14.50** / median ~**16.43** / p95 ~**17.36** / max ~**17.60 ms**, met_count **3** (`research/w7_concurrent_residual_report.json`). Quiet one-shot &lt;15 ms is never MET. Residual stays **OPEN**. Production cutover stays **not authorised**.
+**Wave 8 concurrent campaign REOPENED; residual OPEN:** concurrent same-stone committed-strike p95 &lt; 15 ms — documented only in `launch-slo`; not hard-asserted; must not be chased by weakening durability. Last honest landed 12-run is Wave 7 AFTER (N=200 / 8 workers / warm pool): min ~**14.50** / median ~**16.43** / p95 ~**17.36** / max ~**17.60 ms**, met_count **3** (`research/w7_concurrent_residual_report.json`). Wave 8 current-path remeasure: min ~**14.94** / median ~**20.06** / p95 ~**24.04** / max ~**39.34 ms**, met_count **1** (`research/w8_concurrent_residual_report.json`). Quiet one-shot &lt;15 ms is never MET. Residual stays **OPEN**. Production cutover stays **not authorised**.
 
 ## Cutover gaps (store side only)
 
@@ -35,7 +35,7 @@ These remain **after** this store hardening; closing them is a separate founder-
 2. `DENT_STAGING_ALLOW_RESET` must stay **off** in production (staging-only DELETE of `strike_idempotency` is allowlisted in flip-detection tests and is not the product path).
 3. Object-storage provider selection: production **defaults fail closed to requiring `DENT_OBJECT_STORAGE=s3`** under `DENT_DEPLOYMENT_MODE=production` (`assert_production_object_storage_contract`). Encryption/KMS and live bucket choice remain founder decisions. Prep workers: `deploy/workers/` on rock-preview only.
 4. Public production traffic cutover to the physical rock / durable store is **not** authorised by this document.
-5. Concurrent contention SLO remains unmet (Wave 7 **REOPENED** / residual **OPEN**); cutover must not pretend otherwise.
+5. Concurrent contention SLO remains unmet (Wave 8 **REOPENED** / residual **OPEN**); cutover must not pretend otherwise.
 
 ## Module map
 

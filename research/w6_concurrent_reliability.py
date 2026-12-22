@@ -72,6 +72,22 @@ def _git_sha() -> str:
         return "unknown"
 
 
+def _strike_path_edits() -> bool:
+    """True when the tree includes Wave 7+ typed binary COPY on the strike path."""
+    path = ROOT / "backend" / "persistence" / "strike_batch.py"
+    try:
+        return "FORMAT BINARY" in path.read_text(encoding="utf-8")
+    except OSError:
+        return False
+
+
+def _campaign_wave() -> int:
+    raw = os.environ.get("DENT_CONCURRENT_WAVE", "").strip()
+    if raw.isdigit():
+        return int(raw)
+    return 8 if _strike_path_edits() else 6
+
+
 def main() -> None:
     counts = sample_counts()
     n = counts["concurrent_n"]
@@ -141,8 +157,9 @@ def main() -> None:
         window.update(concurrent_claim_fields(reliably_met=False))
 
     env = env_report(dsn)
+    wave = _campaign_wave()
     report = {
-        "wave": 6,
+        "wave": wave,
         "harness": "w6_concurrent_reliability",
         "method": (
             "launch_slo_helpers.measure_concurrent_same_stone × "
@@ -168,7 +185,14 @@ def main() -> None:
         "durability_unchanged": True,
         "launch_slo_per_tool_gate_unchanged": True,
         "production_cutover": "not authorised",
-        "strike_path_edits": False,
+        "strike_path_edits": _strike_path_edits(),
+        "harness_metadata_honesty": {
+            "git_sha_must_match_running_tree": True,
+            "wave7_stale_fields_note": (
+                "Wave 7 AFTER JSON kept template git_sha 807c368 and strike_path_edits "
+                "false; Wave 8+ captures must record actual HEAD and strike_path_edits."
+            ),
+        },
         "cython_note": (
             "Prefer Cython _fast_core for before/after comparability with Wave 5. "
             "If cython_available is false, p95s are pure-Python and not directly "

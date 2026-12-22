@@ -12,9 +12,10 @@ here (too flaky under shared CI runners). Concurrent concern is separate from th
 per-tool launch SLO and does not authorize claiming overall SLO met. Single-shot
 concurrent p95 is always labeled SLO NOT MET / residual OPEN — reliability requires
 the 12-run window (N=200 / 8 workers / warm pool) in
-research/w6_concurrent_reliability.py. Wave 7 campaign is REOPENED; residual stays
+research/w6_concurrent_reliability.py. Wave 8 campaign is REOPENED; residual stays
 OPEN until that window is honestly MET. Quiet one-shot <15 ms is never MET.
-Wave 7 after 12-run median ~16.43 ms, met_count 3 — residual OPEN.
+Last honest landed 12-run window is Wave 7 AFTER (median ~16.43 ms, met_count 3).
+Wave 8 current-path remeasure median ~20.06 ms, met_count 1 — residual OPEN.
 """
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ pytestmark = [pytest.mark.launch_slo]
 
 
 def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path):
-    """Hard gate: chisel, hammer, and drill each committed-strike p95 < 15 ms (concurrent documented only; Wave 7 residual OPEN)."""
+    """Hard gate: chisel, hammer, and drill each committed-strike p95 < 15 ms (concurrent documented only; Wave 8 residual OPEN)."""
     counts = sample_counts()
     close_all_pools()
     # One connection per in-flight strike. A smaller cold pool queues checkouts
@@ -97,7 +98,7 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
 
     # Concurrent: measure + document only (not part of hard assert).
     # Claim labels always SLO NOT MET / residual OPEN on this one-shot path.
-    # Wave 7 campaign REOPENED; do not hard-assert concurrent p95.
+    # Wave 8 campaign REOPENED; do not hard-assert concurrent p95.
     concurrent = measure_concurrent_same_stone(
         svc,
         principal,
@@ -143,7 +144,7 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
     print(json.dumps(report["overall_supported_tools_launch_slo"], indent=2))
     for key, block in results.items():
         print(f"{key}:", json.dumps(block["e2e"], indent=2))
-    print("concurrent (documented only; Wave 7 residual OPEN):", json.dumps(concurrent, indent=2))
+    print("concurrent (documented only; Wave 8 residual OPEN):", json.dumps(concurrent, indent=2))
     print(
         "concurrent_claim:",
         concurrent.get("concurrent_15ms_status"),
