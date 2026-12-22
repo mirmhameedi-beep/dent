@@ -524,3 +524,74 @@ def test_coalesced_multi_batch_copy_outside_transition_lock(
     assert not errors, errors
     assert held["during_copy"] is False
 
+
+def test_coalesced_cache_stays_on_durable_tip_during_copy(
+    service, principal, stone_id
+):
+    """Uncommitted multi-batch planning must not publish an advanced cache tip."""
+    seen = {"cache_seq": None, "durable_seq": None}
+    real_connection = service.connection
+
+    class _TrackingCursor:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def copy(self, sql):
+            cached = service.cache.get(stone_id)
+            seen["cache_seq"] = None if cached is None else int(cached.state_version)
+            with service.connection() as conn:
+                row = conn.execute(
+                    "SELECT seq FROM stones WHERE stone_id=%s", (stone_id,)
+                ).fetchone()
+            seen["durable_seq"] = int(row["seq"] if isinstance(row, dict) else row[0])
+            return self._cur.copy(sql)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+        def __enter__(self):
+            self._cur.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._cur.__exit__(*exc)
+
+    class _TrackingConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def cursor(self, *args, **kwargs):
+            return _TrackingCursor(self._conn.cursor(*args, **kwargs))
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def tracking_connection():
+        with real_connection() as conn:
+            yield _TrackingConnection(conn)
+
+    service.connection = tracking_connection  # type: ignore[method-assign]
+    n = 4
+    service.gather_barrier = threading.Barrier(n)
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            result = service.process_strike(principal, _req(stone_id))
+            assert result.outcome_kind == "accepted", result
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    service.gather_barrier = None
+    service.connection = real_connection  # type: ignore[method-assign]
+    assert not errors, errors
+    assert seen["durable_seq"] == 0
+    assert seen["cache_seq"] == 0
+    assert service.cache.get(stone_id).state_version == 4
+

@@ -397,6 +397,34 @@ class StoneState:
         if verify_invariants:
             self._assert_state_invariants()
 
+    def clone(self) -> StoneState:
+        """Independent copy for planning that must not mutate the cached tip."""
+        cloned = object.__new__(StoneState)
+        cloned._use_fast_core = self._use_fast_core
+        cloned._density = array("I", self._density)
+        cloned._hardness_q8 = array("H", self._hardness_q8)
+        cloned.L = self.L
+        cloned.dfix = self.dfix
+        cloned.L0 = self.L0
+        cloned.life_spent = self.life_spent
+        cloned.action_count = self.action_count
+        cloned.consumed_ordinary = self.consumed_ordinary
+        cloned.terminal_disposal = self.terminal_disposal
+        cloned.completed = self.completed
+        cloned.state_version = self.state_version
+        cloned._iso_mask = bytearray(self._iso_mask)
+        cloned._nz_mask = bytearray(self._nz_mask)
+        cloned.iso_count = self.iso_count
+        cloned.occupied_count = self.occupied_count
+        cloned.mass_dfix = self.mass_dfix
+        cloned.M0_dfix = self.M0_dfix
+        cloned.q_base = self.q_base
+        cloned.remainder = self.remainder
+        cloned._cached_fp = self._cached_fp
+        cloned._cached_fp_version = self._cached_fp_version
+        cloned._fp_dirty = self._fp_dirty
+        return cloned
+
     @classmethod
     def from_asset(
         cls,

@@ -23,7 +23,9 @@ Same rows, same TX, same fence, same commit. ``synchronous_commit`` is unchanged
 
 Wave 8: release ``transition_lock`` before typed binary COPY / tip UPDATE (row
 ``FOR UPDATE`` still held) so PostgreSQL I/O matches the snapshot install
-contract. Wave 7 binary COPY retained. Same rows / fence / synchronous COMMIT.
+contract. Planning mutates a private clone; the process cache stays on the
+durable tip until COMMIT, then the planned tip is installed. Wave 7 binary
+COPY retained. Same rows / fence / synchronous COMMIT.
 """
 from __future__ import annotations
 
@@ -423,10 +425,13 @@ def _multi_rest(
     db_rows = _fetch_many(cur, works)
     _stamp(service, works, "idempotency_lookup", t_idemp)
     stone_id = works[0].request.stone_id
-    # Plan on the live cache tip under the transition lock after FOR UPDATE.
+    # Plan on a private clone under the transition lock after FOR UPDATE.
     # Lock order stays row lock → transition_lock (matches snapshot install).
+    # The cached tip stays durable until COMMIT so readers cannot observe an
+    # uncommitted in-place mutation after the transition lock is released.
     tip_before = int(stone["seq"])
     plans: list[_Plan] = []
+    planned: StoneState | None = None
     try:
         with service.cache.transition_lock(stone_id):
             mem = service.cache.get(stone_id)
@@ -436,7 +441,8 @@ def _multi_rest(
                 or service.cache.is_quarantined(stone_id)
             ):
                 mem = service._ensure_memory_matches(conn, stone_id, stone)
-            plans = _plan_batch(service, works, stone, mem, db_rows)
+            planned = mem.clone()
+            plans = _plan_batch(service, works, stone, planned, db_rows)
             _resolve_dups(service, plans)
         accepts = [p for p in plans if p.action == "accept"]
         writes = [p for p in plans if p.action in {"accept", "reject"}]
@@ -452,12 +458,17 @@ def _multi_rest(
         conn.commit()
         _stamp(service, works, "commit", t_commit)
         _stamp(service, works, "critical_section", t_lock)
+        if planned is not None and int(planned.state_version) != tip_before:
+            with service.cache.transition_lock(stone_id):
+                cached = service.cache.get(stone_id)
+                if cached is None or int(cached.state_version) <= tip_before:
+                    service.cache.set(stone_id, planned)
     except Exception:
         _restore_live_tip_if_advanced(service, conn, stone, tip_before)
         raise
     for plan in plans:
         if plan.action == "accept":
-            # Live tip already advanced during in-place planning; skip re-apply.
+            # Cache tip is installed from the planned clone after COMMIT.
             plan.work.apply_prop = None
             plan.work.result = _accept_result(service, plan)
         elif plan.action == "reject" and plan.work.result is None:
@@ -508,9 +519,8 @@ def _plan_batch(
 ) -> list[_Plan]:
     """Evaluate the sealed batch in queue order, mutating ``live`` in place.
 
-    Multi-strike batches previously forked the full density grid (~1.5MB) under
-    the row lock. Same-stone leadership already serializes writers, so planning
-    on the live tip is safe when paired with restore-on-rollback.
+    Multi-strike batches plan on a private clone of the durable tip. The
+    process cache stays on the committed tip until COMMIT succeeds.
     """
     plans: list[_Plan] = []
     seen: dict[tuple[Any, Any], StrikeWork] = {}
