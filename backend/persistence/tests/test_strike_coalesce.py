@@ -459,3 +459,68 @@ def test_coalesced_batch_locks_stone_row_before_transition_lock(
     assert "transition_lock" in order
     assert order.index("for_update") < order.index("transition_lock")
 
+
+def test_coalesced_multi_batch_copy_outside_transition_lock(
+    service, principal, stone_id
+):
+    """Bulk COPY must not hold StoneCache.transition_lock (snapshot contract)."""
+    held = {"during_copy": False}
+    real_tl = service.cache.transition_lock
+    real_connection = service.connection
+
+    class _TrackingCursor:
+        def __init__(self, cur):
+            self._cur = cur
+
+        def copy(self, sql):
+            lock = real_tl(stone_id)
+            held["during_copy"] = lock._is_owned()
+            return self._cur.copy(sql)
+
+        def __getattr__(self, name):
+            return getattr(self._cur, name)
+
+        def __enter__(self):
+            self._cur.__enter__()
+            return self
+
+        def __exit__(self, *exc):
+            return self._cur.__exit__(*exc)
+
+    class _TrackingConnection:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def cursor(self, *args, **kwargs):
+            return _TrackingCursor(self._conn.cursor(*args, **kwargs))
+
+        def __getattr__(self, name):
+            return getattr(self._conn, name)
+
+    @contextmanager
+    def tracking_connection():
+        with real_connection() as conn:
+            yield _TrackingConnection(conn)
+
+    service.connection = tracking_connection  # type: ignore[method-assign]
+    n = 4
+    service.gather_barrier = threading.Barrier(n)
+    errors: list[BaseException] = []
+
+    def run():
+        try:
+            result = service.process_strike(principal, _req(stone_id))
+            assert result.outcome_kind == "accepted", result
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run) for _ in range(n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    service.gather_barrier = None
+    service.connection = real_connection  # type: ignore[method-assign]
+    assert not errors, errors
+    assert held["during_copy"] is False
+
