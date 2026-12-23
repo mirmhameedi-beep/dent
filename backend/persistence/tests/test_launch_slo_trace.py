@@ -50,3 +50,23 @@ def test_gc_outside_a_strike_is_not_charged_to_it(tmp_path):
     trace.gc_events = [(2, 10.000, 10.040)]
     assert trace._gc_overlap_ms(10.050, 10.060) == 0.0
     assert trace._gc_overlap_ms(10.030, 10.060) == pytest.approx(10.0)
+
+
+def _strike(tool, e2e, commit):
+    return {"tool": tool, "index": 0, "e2e_ms": e2e, "phases_ms": {"commit": commit}}
+
+
+@pytest.mark.parametrize(
+    "strikes, slow, dominated",
+    [
+        ([_strike("drill", 80.0, 78.0), _strike("chisel", 2.0, 1.0)], 1, True),
+        # One slow strike with another cause is enough to refuse a rerun.
+        ([_strike("drill", 80.0, 78.0), _strike("hammer", 20.0, 3.0)], 2, False),
+        ([_strike("chisel", 2.0, 1.0)], 0, False),
+        ([_strike("concurrent", 80.0, 78.0)], 0, False),
+    ],
+)
+def test_slow_strike_summary(strikes, slow, dominated):
+    result = launch_slo_trace.slow_strike_summary({"strikes": strikes})
+    assert len(result["slow_strikes"]) == slow
+    assert result["commit_dominated"] is dominated

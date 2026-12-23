@@ -280,9 +280,22 @@ jobs:
           fi
       - name: Assert launch SLO (all permitted tools)
         # Intentionally no continue-on-error. Failure blocks merge.
+        env:
+          DENT_LAUNCH_SLO_TRACE: ${{ runner.temp }}/launch-slo-trace.json
         run: >-
           pytest -v -s -o addopts= -m launch_slo
           backend/persistence/tests/test_launch_slo_qualification.py
+      - name: Slow-strike summary (does not decide the gate)
+        # Says whether COMMIT dominated every slow strike. Rerun rule: TESTING.md.
+        if: always()
+        run: python backend/persistence/tests/launch_slo_trace.py "$RUNNER_TEMP/launch-slo-trace.json"
+      - name: Upload per-strike trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-slo-trace-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/launch-slo-trace.json
+          if-no-files-found: error
 
   web-preview:
     # Preview proxy hardening tests (reset policy, rate limits, body caps, headers, CSP).
