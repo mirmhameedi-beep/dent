@@ -11,10 +11,16 @@ the physics really does. Re-run it (and re-tune web-preview/static/js/dents.js) 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
+
+# This strikes and resets a stone. With a DSN in the environment the staging API
+# would do that to the named database instead of staying in memory.
+for _name in ("DENT_STAGING_DSN", "DENT_STAGE21_DSN"):
+    os.environ.pop(_name, None)
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))

@@ -1,14 +1,12 @@
 """PostgreSQL-backed Stage 2.1 persistence tests.
 
-Requires a real PostgreSQL database. Default DSN:
-
-  postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
-
-Override with env DENT_STAGE21_DSN.
+Requires a real, disposable PostgreSQL database named by env DENT_TEST_DSN, for
+example postgresql://USER:PASSWORD@127.0.0.1:5432/dent_test. These tests migrate
+and TRUNCATE it. ``db_guard`` refuses anything that is not loopback with a name
+ending in _test. A refusal or an unreachable database fails; it does not skip.
 """
 from __future__ import annotations
 
-import os
 import sys
 import uuid
 from pathlib import Path
@@ -30,6 +28,7 @@ from persistence.contracts import (
 )
 from persistence.migrate import apply_migrations
 from persistence.stone_service import StoneCache, StrikeService
+from persistence.tests.db_guard import assert_test_dsn, require_test_dsn
 
 _PG_FIXTURES = {"pg_available", "migrated_db", "clean_db", "service"}
 
@@ -46,7 +45,6 @@ def pytest_collection_modifyitems(items):
 
 
 ASSET_PATH = _BACKEND / "physics" / "assets" / "dent_stone_v1.bin"
-DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
 
 
 def cell_center_fix(i: int, j: int, k: int) -> tuple[int, int, int]:
@@ -79,29 +77,26 @@ def miss_ray() -> tuple[tuple[int, int, int], tuple[int, int, int]]:
 
 @pytest.fixture(scope="session")
 def dsn() -> str:
-    return os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)
+    return require_test_dsn()
 
 
 @pytest.fixture(scope="session")
 def pg_available(dsn: str) -> bool:
-    try:
-        with psycopg.connect(dsn) as conn:
-            conn.execute("SELECT 1")
-        return True
-    except Exception as exc:  # noqa: BLE001
-        pytest.skip(f"PostgreSQL unavailable for Stage 2.1 tests: {exc}")
+    with psycopg.connect(assert_test_dsn(dsn)) as conn:
+        conn.execute("SELECT 1")
+    return True
 
 
 @pytest.fixture(scope="session")
 def migrated_db(dsn: str, pg_available: bool) -> str:
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(assert_test_dsn(dsn)) as conn:
         apply_migrations(conn, dsn=dsn)
     return dsn
 
 
 @pytest.fixture
 def clean_db(migrated_db: str) -> str:
-    with psycopg.connect(migrated_db) as conn:
+    with psycopg.connect(assert_test_dsn(migrated_db)) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "TRUNCATE snapshot_cleanup_intents, snapshot_jobs, stone_snapshots, "

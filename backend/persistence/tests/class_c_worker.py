@@ -41,6 +41,7 @@ from persistence.tests.class_c_directory_storage import (
     atomic_write_json,
 )
 from persistence.tests.conftest import face_ray, miss_ray
+from persistence.tests.db_guard import assert_test_dsn
 from physics.asset import load_stone_binary
 
 _SCENARIOS = frozenset(
@@ -108,7 +109,7 @@ class _HaltBeforeSnapshotPut:
 def _guard_schema(dsn: str, schema: str) -> None:
     if not schema.startswith("dent_class_c_") or schema == "public":
         raise RuntimeError(f"refusing Class C work on schema {schema!r}")
-    with psycopg.connect(dsn) as conn:
+    with psycopg.connect(assert_test_dsn(dsn)) as conn:
         current = conn.execute("SELECT current_schema()").fetchone()
         if current is None or current[0] != schema:
             seen = None if current is None else current[0]

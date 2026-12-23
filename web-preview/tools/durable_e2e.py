@@ -12,7 +12,7 @@ stone is touched) and a preview proxy on spare ports, then verifies:
   5. the throwaway stone is removed from Postgres at the end.
 
 Usage:  python web-preview/tools/durable_e2e.py
-Env:    DENT_STAGE21_DSN (default: the local dev DSN from the durable tests)
+Env:    DENT_TEST_DSN (required: loopback host, database name ending in _test)
 Exit code 0 = all checks passed.
 """
 from __future__ import annotations
@@ -32,10 +32,10 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "backend"
 WEB = REPO / "web-preview"
-DSN = os.environ.get(
-    "DENT_STAGE21_DSN",
-    "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21",
-)
+sys.path.insert(0, str(BACKEND))
+
+from persistence.tests.db_guard import require_test_dsn  # noqa: E402
+
 STG_PORT, WEB_PORT = 8091, 8081
 STONE_ID, PRINCIPAL_ID = str(uuid.uuid4()), str(uuid.uuid4())
 CONTRIBUTOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
@@ -82,7 +82,7 @@ def wait_up(url: str, secs: int = 90) -> None:
 def start_staging() -> subprocess.Popen:
     env = {
         **os.environ,
-        "DENT_STAGING_DSN": DSN,
+        "DENT_STAGING_DSN": require_test_dsn(),
         "DENT_STAGING_STONE_ID": STONE_ID,
         "DENT_STAGING_PRINCIPAL_ID": PRINCIPAL_ID,
         "DENT_STAGING_ALLOW_RESET": "1",
@@ -112,7 +112,7 @@ def cleanup_stone() -> None:
         "strike_events",
         "stones",
     )
-    with psycopg.connect(DSN) as conn:
+    with psycopg.connect(require_test_dsn()) as conn:
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
@@ -127,6 +127,7 @@ def cleanup_stone() -> None:
 
 
 def main() -> int:
+    require_test_dsn()  # refuse before any server starts or connection opens
     procs: list[subprocess.Popen] = []
     try:
         stg = start_staging()
