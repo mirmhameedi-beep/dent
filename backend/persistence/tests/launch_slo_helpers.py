@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 import psycopg
 
 from persistence.contracts import StrikeRequest
+from persistence.tests import launch_slo_trace
 from persistence.tests.conftest import face_ray, miss_ray
 
 LAUNCH_P95_MS = 15.0
@@ -130,7 +131,8 @@ def measure_accepted(svc, principal, stone_id, *, n: int, tool: str) -> tuple[li
     errors = 0
     from persistence.stone_service import LatencyProbe
 
-    for _ in range(n):
+    trace = launch_slo_trace.active()
+    for i in range(n):
         probe = LatencyProbe()
         svc.latency_probe = probe
         t0 = time.perf_counter()
@@ -144,6 +146,8 @@ def measure_accepted(svc, principal, stone_id, *, n: int, tool: str) -> tuple[li
             continue
         e2e.append((time.perf_counter() - t0) * 1000.0)
         probes.append(dict(probe.phases))
+        if trace is not None:
+            trace.strike(tool, i, t0, e2e[-1], probes[-1])
     if errors:
         probes.append({"_errors": errors})
     return e2e, probes
@@ -261,6 +265,7 @@ def measure_concurrent_same_stone(
     batches_before = svc._coalesce_batches
     multi_before = svc._coalesce_multi_batches
     lock = __import__("threading").Lock()
+    trace = launch_slo_trace.active()
 
     def worker():
         probe = LatencyProbe()
@@ -274,6 +279,8 @@ def measure_concurrent_same_stone(
             with lock:
                 conc_ms.append(elapsed)
                 phase_rows.append(dict(probe.phases))
+                if trace is not None:
+                    trace.strike("concurrent", len(conc_ms) - 1, t0, elapsed, phase_rows[-1])
         finally:
             svc.bind_thread_probe(None)
 
