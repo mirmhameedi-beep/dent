@@ -17,7 +17,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 
 from persistence.db import close_all_pools, get_pool  # noqa: E402
 from persistence.stone_service import StoneCache, StrikeService  # noqa: E402
-from persistence.tests.conftest import ASSET_PATH, DEFAULT_DSN  # noqa: E402
+from persistence.tests.conftest import ASSET_PATH  # noqa: E402
+from persistence.tests.db_guard import require_test_dsn  # noqa: E402
 from persistence.tests.launch_slo_helpers import (  # noqa: E402
     CHISEL_PHASES,
     concurrent_claim_fields,
@@ -33,7 +34,7 @@ def main() -> None:
     n = int(os.environ.get("DENT_LAUNCH_SLO_CONCURRENT_N", "200"))
     workers = int(os.environ.get("DENT_LAUNCH_SLO_CONCURRENT_WORKERS", "8"))
     warmup = int(os.environ.get("DENT_LAUNCH_SLO_WARMUP", "20"))
-    dsn = os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)
+    dsn = require_test_dsn()
     with psycopg.connect(dsn) as conn:
         apply_migrations(conn, dsn=dsn)
     close_all_pools()

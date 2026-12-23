@@ -43,7 +43,7 @@ On boot: apply migrations → `bootstrap_stone` → hydrate cache to tip.
 | Env | Role |
 |-----|------|
 | `DENT_STAGING_DSN` | Preferred Postgres URI |
-| `DENT_STAGE21_DSN` | Fallback URI (same as Stage 2.1 tests) |
+| `DENT_STAGE21_DSN` | Fallback URI. Tests never read it; they use `DENT_TEST_DSN` |
 | `DENT_STAGING_STONE_ID` | Shared staging stone UUID (default fixed) |
 | `DENT_STAGING_PRINCIPAL_ID` | Staging principal UUID (default fixed) |
 | `DENT_STAGING_ALLOW_RESET=1` | Allow `POST /staging/reset` to wipe that stone |
