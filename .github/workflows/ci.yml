@@ -10,11 +10,15 @@ on:
 
 # One active run per PR (or per push ref). A new synchronize cancels the older
 # in-progress run for that same PR so we do not stack Hub/ECR pulls on every
-# push. Cross-PR runs may still overlap; service images below use the AWS
-# public Docker Hub mirror so anonymous docker.io 429/401 does not red the suite.
+# push. Cross-PR runs may still overlap; the Postgres service image comes from our
+# own GHCR copy, pinned by digest, so anonymous pull limits do not red the suite.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read # pull the Postgres service image from GHCR
 
 jobs:
   backend:
@@ -24,8 +28,11 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -96,8 +103,11 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -136,8 +146,11 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -175,8 +188,11 @@ jobs:
     timeout-minutes: 60
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -230,8 +246,11 @@ jobs:
     timeout-minutes: 90
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -415,12 +434,32 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
       - working-directory: app
         run: xcodegen generate
-      - name: Unit tests (iOS Simulator)
+      - name: Unit and render tests (iOS Simulator)
         working-directory: app
+        env:
+          # xcodebuild strips the prefix and passes DENT_RENDER_OUT to the test process.
+          TEST_RUNNER_DENT_RENDER_OUT: ${{ runner.temp }}/ios-render
         run: |
           set -o pipefail
+          mkdir -p "$TEST_RUNNER_DENT_RENDER_OUT"
           xcodebuild test -project Dent.xcodeproj -scheme Dent \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -parallel-testing-enabled NO \
             -maximum-parallel-testing-workers 1 \
             CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Render measurements
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/ios-render/report.txt" ]; then
+            { echo '### iOS render measurements (simulator, not a phone)'; echo '```'; cat "$RUNNER_TEMP/ios-render/report.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The render tests wrote no measurements"
+          fi
+      - name: Upload render review frames
+        # Runs after a failed test step too. It cannot turn that failure green.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-render-frames
+          path: ${{ runner.temp }}/ios-render
+          if-no-files-found: error

@@ -36,6 +36,8 @@ struct Stone3DView: UIViewRepresentable {
             UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onTap(_:)))
         )
         context.coordinator.syncFromStore()
+        let store = self.store
+        Task { await store.loadBundledAssets() }
         return view
     }
 
@@ -48,7 +50,7 @@ struct Stone3DView: UIViewRepresentable {
     final class Coordinator: NSObject {
         var store: DentStore
         private weak var mtkView: MTKView?
-        private var renderer: RockVolumeRenderer?
+        private(set) var renderer: RockVolumeRenderer?
         private var velYaw: CGFloat = 0
         private var velPitch: CGFloat = 0
         private var displayLink: CADisplayLink?
@@ -70,8 +72,7 @@ struct Stone3DView: UIViewRepresentable {
             guard let renderer else { return }
             let meta = RockGenesisAssets.displayMeta(store)
             let density = RockGenesisAssets.displayDensity(store)
-            let stamp = "\(store.stateVersion):\(store.densityEpoch ?? ""):\(density.count):\(store.densityReady)"
-            renderer.setDensity(density, stamp: stamp, meta: meta)
+            renderer.setDensity(density.values, stamp: density.stamp, meta: meta)
             renderer.setColorVolume(RockGenesisAssets.displayColor(store))
             renderer.setNormalVolume(RockGenesisAssets.displayNormal(store))
             renderer.setDetailPNG(RockGenesisAssets.displayDetail(store))

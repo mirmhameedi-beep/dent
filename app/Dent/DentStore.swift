@@ -9,12 +9,16 @@ final class DentStore: ObservableObject {
     @Published var l0: Int64 = RockGrid.defaultL0
     @Published var stateVersion: Int64 = 0
     @Published var marks: [RockMark] = []
-    @Published var density: [Float] = []
+    @Published var density: [Float] = [] {
+        didSet { densityRevision += 1 }
+    }
     @Published var densityEpoch: String?
     @Published var volumeMeta: VolumeMeta?
-    @Published var colorVolume: Data?
-    @Published var normalVolume: Data?
-    @Published var detailPNG: Data?
+    /// Verified downloads that differ from the bundled volumes. Nil means the bundled bytes are current.
+    @Published private(set) var colorAsset: DisplayAsset?
+    @Published private(set) var normalAsset: DisplayAsset?
+    @Published private(set) var detailAsset: DisplayAsset?
+    @Published private(set) var bundled: RockBundledSet?
     @Published var selectedToolK: Int = 1
     @Published var reachable = true
     @Published var pendingCount = 0
@@ -29,6 +33,14 @@ final class DentStore: ObservableObject {
     @Published var wall: WallSnapshot?
     @Published var wallError: String?
 
+    var colorVolume: Data? { colorAsset?.data }
+    var normalVolume: Data? { normalAsset?.data }
+    var detailPNG: Data? { detailAsset?.data }
+
+    /// Counts density writes. `stateVersion` cannot stand in for this: `loadStone` moves it to the
+    /// tip before the matching delta lands, so a version-keyed upload would keep the old surface.
+    private(set) var densityRevision = 0
+
     var displayLifeSpent: Int64 {
         if let spent = lifeSpentFromServer { return max(0, spent) }
         return max(0, l0 - lifeRemaining)
@@ -39,6 +51,7 @@ final class DentStore: ObservableObject {
 
     private let api: RockAPI
     private let pendingStore: PendingStrikeStore
+    private let bundledLoader: RockBundledLoader
     private var flushInFlight = false
     private var flushTask: Task<Void, Never>?
     private var flushAgain = false
@@ -56,18 +69,35 @@ final class DentStore: ObservableObject {
     private var lifeSpentFromServer: Int64?
     private var previewMetaLoaded = false
 
+    private enum DisplayKind {
+        case color, normal, detail
+    }
+    /// Hash whose download last failed, per volume. Polling skips it so a bad asset cannot
+    /// pull 28 MB every few seconds; an explicit refresh tries again.
+    private var failedAssetHash: [DisplayKind: String] = [:]
+
     init(
         baseURL: URL = API.baseURL,
         session: URLSession = RockSession.make(),
-        pendingStore: PendingStrikeStore = PendingStrikeStore()
+        pendingStore: PendingStrikeStore = PendingStrikeStore(),
+        bundledLoader: RockBundledLoader = .shared
     ) {
         self.api = RockAPI(baseURL: baseURL, session: session)
         self.pendingStore = pendingStore
+        self.bundledLoader = bundledLoader
         self.mac = DeviceID.load()
         pendingCount = pendingStore.count
     }
 
+    /// Publishes all bundled volumes together so the rock never flashes a half-loaded look.
+    func loadBundledAssets() async {
+        guard bundled == nil else { return }
+        let loaded = await bundledLoader.load()
+        if bundled == nil { bundled = loaded }
+    }
+
     func refresh() async {
+        async let bundledReady: Void = loadBundledAssets()
         await loadPreviewMeta()
         await loadHealth()
         await loadStone()
@@ -75,7 +105,8 @@ final class DentStore: ObservableObject {
         await syncDensity()
         await loadMarks()
         await loadWall()
-        await loadDisplayAssets()
+        await bundledReady
+        await loadDisplayAssets(retryFailed: true)
         await flushPending()
     }
 
@@ -86,6 +117,7 @@ final class DentStore: ObservableObject {
         await loadMarks()
         await loadWall()
         await flushPending()
+        await loadDisplayAssets(retryFailed: false)
     }
 
     func setTool(_ k: Int) {
@@ -294,25 +326,66 @@ final class DentStore: ObservableObject {
         }
     }
 
-    private func loadDisplayAssets() async {
+    private func loadDisplayAssets(retryFailed: Bool) async {
+        await loadBundledAssets()
+        await syncDisplayAsset(.color, assetHash: colorAssetHash, retryFailed: retryFailed)
+        await syncDisplayAsset(.normal, assetHash: normalAssetHash, retryFailed: retryFailed)
+        await syncDisplayAsset(.detail, assetHash: detailAssetHash, retryFailed: retryFailed)
+    }
+
+    /// Display-only: any failure keeps what is on screen and never touches density.
+    private func syncDisplayAsset(_ kind: DisplayKind, assetHash: String?, retryFailed: Bool) async {
+        // Without a published hash there is nothing to verify a download against, so nothing is
+        // fetched and the bundled (or last verified) volume stays. A later poll that does carry
+        // a hash picks up any difference.
+        guard let assetHash, !assetHash.isEmpty else { return }
+        let (bundledAsset, downloaded) = displayAssets(kind)
+        if bundledAsset?.matches(assetHash) == true {
+            if downloaded != nil { setDownloaded(nil, kind) }
+            return
+        }
+        if downloaded?.matches(assetHash) == true { return }
+        if !retryFailed, failedAssetHash[kind] == assetHash { return }
         do {
+            setDownloaded(try await fetchDisplayAsset(kind, assetHash: assetHash), kind)
+            failedAssetHash[kind] = nil
+        } catch {
+            failedAssetHash[kind] = assetHash
+        }
+    }
+
+    private func fetchDisplayAsset(_ kind: DisplayKind, assetHash: String) async throws -> DisplayAsset {
+        switch kind {
+        case .color:
             let meta = try await api.colorMeta()
-            let expected = meta.byteLength > 0 ? meta.byteLength : RockGrid.colorBytes
-            colorVolume = try await api.colorVolume(assetHash: colorAssetHash, expectedBytes: expected)
-        } catch {
-            // Display-only; physics continues without colour.
-        }
-        do {
+            return try await api.colorVolume(
+                assetHash: assetHash,
+                expectedBytes: meta.byteLength > 0 ? meta.byteLength : RockGrid.colorBytes
+            )
+        case .normal:
             let meta = try await api.normalMeta()
-            let expected = meta.byteLength > 0 ? meta.byteLength : RockGrid.normalBytes
-            normalVolume = try await api.normalVolume(assetHash: normalAssetHash, expectedBytes: expected)
-        } catch {
-            // Display-only; physics continues without normals. Do not blank density.
+            return try await api.normalVolume(
+                assetHash: assetHash,
+                expectedBytes: meta.byteLength > 0 ? meta.byteLength : RockGrid.normalBytes
+            )
+        case .detail:
+            return try await api.detailPNG(assetHash: assetHash)
         }
-        do {
-            detailPNG = try await api.detailPNG(assetHash: detailAssetHash)
-        } catch {
-            // Display-only.
+    }
+
+    private func displayAssets(_ kind: DisplayKind) -> (bundled: DisplayAsset?, downloaded: DisplayAsset?) {
+        switch kind {
+        case .color: return (bundled?.color, colorAsset)
+        case .normal: return (bundled?.normal, normalAsset)
+        case .detail: return (bundled?.detail, detailAsset)
+        }
+    }
+
+    private func setDownloaded(_ asset: DisplayAsset?, _ kind: DisplayKind) {
+        switch kind {
+        case .color: colorAsset = asset
+        case .normal: normalAsset = asset
+        case .detail: detailAsset = asset
         }
     }
 
@@ -394,9 +467,11 @@ final class DentStore: ObservableObject {
         guard decoded.indices.allSatisfy({ Int($0) < expectedCount && Int($0) < density.count }) else {
             return false
         }
+        var patched = density
         for i in 0..<count {
-            density[Int(decoded.indices[i])] = decoded.values[i]
+            patched[Int(decoded.indices[i])] = decoded.values[i]
         }
+        density = patched
         if version >= stateVersion {
             stateVersion = version
         }

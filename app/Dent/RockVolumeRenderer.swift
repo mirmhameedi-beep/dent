@@ -34,11 +34,20 @@ struct RockUniformsCPU {
     var sharp: Float
 }
 
+/// How the shader interpolates the r32Float density. Both give the same trilinear surface.
+enum DensitySampling: String {
+    case hardwareLinear
+    /// Eight unfiltered reads. Required where the GPU cannot filter 32-bit float textures.
+    case manualTrilinear
+}
+
 final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
-    private let queue: MTLCommandQueue
+    let queue: MTLCommandQueue
+    let densitySampling: DensitySampling
     private var pipeline: MTLRenderPipelineState?
-    private var densityTex: MTLTexture?
+    private(set) var densityTex: MTLTexture?
+    private var dummyDensity: MTLTexture?
     private var colorTex: MTLTexture?
     private var normalTex: MTLTexture?
     private var detailTex: MTLTexture?
@@ -55,16 +64,24 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     var densityStamp: String = ""
     private var uploadedDensityStamp = ""
     private var uploadedMarkStamp = ""
-    private var uploadedColorBytes = -1
-    private var uploadedNormalBytes = -1
-    private var uploadedDetailBytes = -1
+    /// SHA-256 of the bytes in each display texture. Length is not identity.
+    private var uploadedColorID: String?
+    private var uploadedNormalID: String?
+    private var uploadedDetailID: String?
+    private(set) var displayUploads = 0
+    /// How often the view pushed store state here, which is once per SwiftUI update.
+    private(set) var storeSyncs = 0
 
-    init?(meta: VolumeMeta) {
+    /// `forceManualTrilinear` runs the A12-A16 density path on a GPU that could filter natively.
+    init?(meta: VolumeMeta, forceManualTrilinear: Bool = false) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue()
         else { return nil }
         self.device = device
         self.queue = queue
+        self.densitySampling = device.supports32BitFloatFiltering && !forceManualTrilinear
+            ? .hardwareLinear
+            : .manualTrilinear
         self.meta = meta
         self.camera = RockCamera.hero(meta: meta)
         super.init()
@@ -73,6 +90,19 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
         dummyNormal = make3D(format: .rgba8Unorm, size: 1)
         dummyDetail = make2D(format: .rgba8Unorm, width: 1, height: 1)
         dummyMarks = make2D(format: .rgba32Float, width: RockMarkPaint.maxMarks, height: 1)
+        dummyDensity = make3D(format: .r32Float, size: 1)
+        if let dummyDensity {
+            // Empty space: until a density arrives the frame is the studio background.
+            var px: Float = 0
+            dummyDensity.replace(
+                region: MTLRegionMake3D(0, 0, 0, 1, 1, 1),
+                mipmapLevel: 0,
+                slice: 0,
+                withBytes: &px,
+                bytesPerRow: MemoryLayout<Float>.size,
+                bytesPerImage: MemoryLayout<Float>.size
+            )
+        }
         if let dummyColor {
             var px: [UInt8] = [128, 128, 128, 255]
             dummyColor.replace(
@@ -106,7 +136,6 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
                 bytesPerRow: 4
             )
         }
-        markTex = dummyMarks
         uploadMarks()
         camera.clampToClearBand(meta: meta)
     }
@@ -114,20 +143,38 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        uploadIfNeeded()
-        camera.clampToClearBand(meta: meta)
-        guard let pipeline,
-              let drawable = view.currentDrawable,
+        guard let drawable = view.currentDrawable,
               let pass = view.currentRenderPassDescriptor,
               let buffer = queue.makeCommandBuffer(),
-              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
+              encodeFrame(into: buffer, pass: pass, size: view.drawableSize)
         else { return }
+        buffer.present(drawable)
+        buffer.commit()
+    }
 
+    /// Encodes one rock frame into `pass`. The screen and the offscreen render tests share this.
+    func encodeFrame(into buffer: MTLCommandBuffer, pass: MTLRenderPassDescriptor, size: CGSize) -> Bool {
+        uploadIfNeeded()
+        camera.clampToClearBand(meta: meta)
+        guard let pipeline, let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        var uniforms = makeUniforms(size: size)
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<RockUniformsCPU>.stride, index: 0)
+        encoder.setFragmentTexture(densityTex ?? dummyDensity, index: 0)
+        encoder.setFragmentTexture(colorTex ?? dummyColor, index: 1)
+        encoder.setFragmentTexture(detailTex ?? dummyDetail, index: 2)
+        encoder.setFragmentTexture(markTex ?? dummyMarks, index: 3)
+        encoder.setFragmentTexture(normalTex ?? dummyNormal, index: 4)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        return true
+    }
+
+    func makeUniforms(size: CGSize) -> RockUniformsCPU {
         let pbrReady = colorTex != nil && normalTex != nil
-        let size = view.drawableSize
         let aspect = Float(max(size.width, 1) / max(size.height, 1))
         let tanHalf = tan(camera.fovYDegrees * .pi / 360)
-        var uniforms = RockUniformsCPU(
+        return RockUniformsCPU(
             origin: SIMD4(Float(meta.origin[0]), Float(meta.origin[1]), Float(meta.origin[2]), 0),
             span: SIMD4(Float(meta.span[0]), Float(meta.span[1]), Float(meta.span[2]), 0),
             camPos: SIMD4(camera.position, 0),
@@ -156,73 +203,63 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
             hasNormal: pbrReady ? 1 : 0,
             sharp: pbrReady ? 1 : 0
         )
-
-        encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<RockUniformsCPU>.stride, index: 0)
-        encoder.setFragmentTexture(densityTex, index: 0)
-        encoder.setFragmentTexture(colorTex ?? dummyColor, index: 1)
-        encoder.setFragmentTexture(detailTex ?? dummyDetail, index: 2)
-        encoder.setFragmentTexture(markTex ?? dummyMarks, index: 3)
-        encoder.setFragmentTexture(normalTex ?? dummyNormal, index: 4)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.endEncoding()
-        buffer.present(drawable)
-        buffer.commit()
     }
 
     func setDensity(_ values: [Float], stamp: String, meta: VolumeMeta) {
+        storeSyncs += 1
         density = values
         densityStamp = stamp
         self.meta = meta
         camera.clampToClearBand(meta: meta)
     }
 
-    func setColorVolume(_ data: Data?) {
-        colorTex = uploadRgbaVolume(data, expectedBytes: RockGenesisAssets.colorByteCount, previous: colorTex, uploadedBytes: &uploadedColorBytes)
+    func setColorVolume(_ asset: DisplayAsset?) {
+        uploadRgbaVolume(asset, expectedBytes: RockGenesisAssets.colorByteCount, texture: &colorTex, uploadedID: &uploadedColorID)
     }
 
     /// Display-only 192^3 world-normal (rgb) + roughness (a). Wrong/missing bytes fail soft.
-    func setNormalVolume(_ data: Data?) {
-        normalTex = uploadRgbaVolume(data, expectedBytes: RockGenesisAssets.normalByteCount, previous: normalTex, uploadedBytes: &uploadedNormalBytes)
+    func setNormalVolume(_ asset: DisplayAsset?) {
+        uploadRgbaVolume(asset, expectedBytes: RockGenesisAssets.normalByteCount, texture: &normalTex, uploadedID: &uploadedNormalID)
     }
 
-    func setDetailPNG(_ data: Data?) {
-        guard let data, !data.isEmpty else {
+    func setDetailPNG(_ asset: DisplayAsset?) {
+        guard asset?.sha256 != uploadedDetailID else { return }
+        uploadedDetailID = asset?.sha256
+        guard let asset else {
             detailTex = nil
-            uploadedDetailBytes = 0
             return
         }
-        if data.count == uploadedDetailBytes, detailTex != nil { return }
         let loader = MTKTextureLoader(device: device)
         let options: [MTKTextureLoader.Option: Any] = [
             .SRGB: false,
             .generateMipmaps: true,
+            // The website loads this map through THREE.TextureLoader, which flips V.
+            .origin: MTKTextureLoader.Origin.flippedVertically,
             .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
         ]
-        detailTex = try? loader.newTexture(data: data, options: options)
-        uploadedDetailBytes = data.count
+        detailTex = try? loader.newTexture(data: asset.data, options: options)
+        displayUploads += 1
     }
 
     func setMarks(_ storeMarks: [RockMark]) {
         marks = RockMarkPaint.fromStoreMarks(storeMarks)
-        uploadMarks()
     }
 
     private func uploadRgbaVolume(
-        _ data: Data?,
+        _ asset: DisplayAsset?,
         expectedBytes: Int,
-        previous: MTLTexture?,
-        uploadedBytes: inout Int
-    ) -> MTLTexture? {
-        guard let data, data.count == expectedBytes else {
-            uploadedBytes = 0
-            return nil
+        texture: inout MTLTexture?,
+        uploadedID: inout String?
+    ) {
+        guard let asset, asset.data.count == expectedBytes else {
+            texture = nil
+            uploadedID = nil
+            return
         }
-        if data.count == uploadedBytes, previous != nil { return previous }
+        if asset.sha256 == uploadedID, texture != nil { return }
         let L = RockGenesisAssets.colorGridL
         let tex = make3D(format: .rgba8Unorm, size: L)
-        var uploaded = false
-        data.withUnsafeBytes { raw in
+        asset.data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             tex?.replace(
                 region: MTLRegionMake3D(0, 0, 0, L, L, L),
@@ -232,10 +269,10 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
                 bytesPerRow: L * 4,
                 bytesPerImage: L * L * 4
             )
-            uploaded = tex != nil
         }
-        uploadedBytes = uploaded ? data.count : 0
-        return uploaded ? tex : nil
+        texture = tex
+        uploadedID = tex == nil ? nil : asset.sha256
+        displayUploads += 1
     }
 
     private func uploadIfNeeded() {
@@ -267,10 +304,9 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     }
 
     private func uploadMarks() {
+        // A new texture each time: a frame still on the GPU may be reading the old list.
         let packed = RockMarkPaint.packedList(marks)
-        if markTex == nil {
-            markTex = make2D(format: .rgba32Float, width: RockMarkPaint.maxMarks, height: 1)
-        }
+        markTex = make2D(format: .rgba32Float, width: RockMarkPaint.maxMarks, height: 1)
         packed.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
             markTex?.replace(
@@ -288,15 +324,22 @@ final class RockVolumeRenderer: NSObject, MTKViewDelegate {
     }
 
     private func buildPipeline() {
-        guard let library = device.makeDefaultLibrary(),
-              let vertex = library.makeFunction(name: "rock_vertex"),
-              let fragment = library.makeFunction(name: "rock_fragment")
+        guard let vertex = device.makeDefaultLibrary()?.makeFunction(name: "rock_vertex"),
+              let fragment = makeDensityFunction("rock_fragment")
         else { return }
         let desc = MTLRenderPipelineDescriptor()
         desc.vertexFunction = vertex
         desc.fragmentFunction = fragment
         desc.colorAttachments[0].pixelFormat = .bgra8Unorm
         pipeline = try? device.makeRenderPipelineState(descriptor: desc)
+    }
+
+    /// A shader function specialised for this renderer's density sampling.
+    func makeDensityFunction(_ name: String) -> MTLFunction? {
+        var manual = densitySampling == .manualTrilinear
+        let constants = MTLFunctionConstantValues()
+        constants.setConstantValue(&manual, type: .bool, index: 0)
+        return try? device.makeDefaultLibrary()?.makeFunction(name: name, constantValues: constants)
     }
 
     private func make3D(format: MTLPixelFormat, size: Int) -> MTLTexture? {
