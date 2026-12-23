@@ -15,21 +15,8 @@ jobs:
       max-parallel: 6
       # rep first, so arms are interleaved in time.
       matrix:
-        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
-        arm: [gate, observe, tmpfs, settle, fsyncprobe]
-        exclude:
-          - { arm: fsyncprobe, rep: 13 }
-          - { arm: fsyncprobe, rep: 14 }
-          - { arm: fsyncprobe, rep: 15 }
-          - { arm: fsyncprobe, rep: 16 }
-          - { arm: fsyncprobe, rep: 17 }
-          - { arm: fsyncprobe, rep: 18 }
-          - { arm: fsyncprobe, rep: 19 }
-          - { arm: fsyncprobe, rep: 20 }
-          - { arm: fsyncprobe, rep: 21 }
-          - { arm: fsyncprobe, rep: 22 }
-          - { arm: fsyncprobe, rep: 23 }
-          - { arm: fsyncprobe, rep: 24 }
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        arm: [observe, walswitch, settle_walswitch, diskonly]
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16
@@ -76,7 +63,7 @@ jobs:
           echo "DENT_LAUNCH_SLO_N_DRILL=80" >> "$GITHUB_ENV"
           echo "DENT_LAUNCH_SLO_CONCURRENT_N=40" >> "$GITHUB_ENV"
       - name: Settle arm only - flush dirty pages left by setup
-        if: matrix.arm == 'settle'
+        if: matrix.arm == 'settle_walswitch'
         run: |
           grep -E 'Dirty|Writeback:' /proc/meminfo
           sync
@@ -92,7 +79,20 @@ jobs:
             ${{ matrix.arm == 'fsyncprobe' && '--fsync-probe' || '' }} \
             > "$RUNNER_TEMP/diag/monitor.log" 2>&1 &
           sleep 1
+      - name: Move to a fresh WAL segment before the test
+        if: contains(matrix.arm, 'walswitch')
+        run: >-
+          python -c "import os, psycopg; c = psycopg.connect(os.environ['DENT_STAGE21_DSN'], autocommit=True);
+          print(c.execute('select pg_switch_wal()').fetchone());
+          c.execute('create table diag_touch(i int)'); c.execute('drop table diag_touch');
+          print(c.execute('select pg_current_wal_lsn()').fetchone())"
+      - name: Disk-only workload instead of the gate
+        if: matrix.arm == 'diskonly'
+        run: |
+          python research/launch_slo_tail_disk_only.py "$RUNNER_TEMP/diag"
+          cp "$RUNNER_TEMP/diag/report.json" research/launch_slo_qualification_report.json
       - name: Gate command (unmodified)
+        if: matrix.arm != 'diskonly'
         run: >-
           pytest -v -s -o addopts= -m launch_slo
           backend/persistence/tests/test_launch_slo_qualification.py
