@@ -1073,7 +1073,7 @@ final class DentStoreTests: XCTestCase {
         }
 
         let stats = loader.stats
-        RenderReport.append("bundled-reads viewUpdates=\(renderer.storeSyncs) reads=\(stats.reads) bytes=\(stats.bytes) mainThreadReads=\(stats.mainThreadReads) mainThreadBytes=\(stats.mainThreadBytes) (before: 3 reads and 57467677 bytes on the main thread per view update, 4 and 58960669 until a density arrived)")
+        RenderReport.append("bundled-reads viewUpdates=\(renderer.storeSyncs) reads=\(stats.reads) bytes=\(stats.bytes) mainThreadReads=\(stats.mainThreadReads) mainThreadBytes=\(stats.mainThreadBytes) (before: 3 reads and 57630502 bytes on the main thread per view update, 4 and 59123494 until a density arrived; that bundle held a 1007398-byte recompressed detail.png)")
         XCTAssertGreaterThan(renderer.storeSyncs, 1)
         XCTAssertEqual(stats.reads, 4)
         XCTAssertEqual(stats.bytes, 58_960_669)

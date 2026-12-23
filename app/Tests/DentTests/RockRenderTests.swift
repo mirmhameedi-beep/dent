@@ -146,14 +146,20 @@ final class RockRenderTests: XCTestCase {
     // MARK: - Frames
 
     func testRockSilhouetteMatchesPicker() async throws {
-        let density = try await bundledAssets().density
+        let assets = try await bundledAssets()
+        let density = assets.density
+        let color = try XCTUnwrap(assets.color)
+        let white = DisplayAsset(data: Data(repeating: 255, count: color.data.count))
         let size = 256
         let stride = 2
         for renderer in try await frameRenderers() {
             for shot in [Shot.hero, .far] {
                 renderer.camera = shot.camera(meta)
-                let frame = try render(renderer, size: size)
                 let empty = try emptyFrame(renderer, density: density, size: size)
+                // A dark crevice can match the background colour, so the mask comes from white stone.
+                renderer.setColorVolume(white)
+                let frame = try render(renderer, size: size)
+                renderer.setColorVolume(color)
                 let grid = size / stride
                 var drawn = [Bool](), picked = [Bool]()
                 for y in 0..<grid {
