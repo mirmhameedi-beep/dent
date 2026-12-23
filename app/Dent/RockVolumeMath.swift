@@ -39,27 +39,7 @@ enum RockVolumeMath {
         i + j * gridL + k * gridL * gridL
     }
 
-    /// Nearest-voxel sample used by website `pickIsoHit` / `sampleDens`.
-    static func sampleDensNearest(
-        x: Double,
-        y: Double,
-        z: Double,
-        density: [Float],
-        meta: VolumeMeta
-    ) -> Double {
-        let L = meta.gridL
-        guard density.count == meta.densityCount, meta.isUsable else { return 0 }
-        let tx = (x - meta.origin[0]) / meta.span[0]
-        let ty = (y - meta.origin[1]) / meta.span[1]
-        let tz = (z - meta.origin[2]) / meta.span[2]
-        if tx < 0 || ty < 0 || tz < 0 || tx > 1 || ty > 1 || tz > 1 { return 0 }
-        let i = min(L - 1, max(0, Int(floor(tx * Double(L)))))
-        let j = min(L - 1, max(0, Int(floor(ty * Double(L)))))
-        let k = min(L - 1, max(0, Int(floor(tz * Double(L)))))
-        return Double(density[voxelIndex(i: i, j: j, k: k, gridL: L)])
-    }
-
-    /// Camera ray vs world AABB. Matches website `hitAabb`.
+    /// Camera ray vs world AABB. Same as `hitAabb` in RockVolume.metal.
     static func hitAABB(
         origin: SIMD3<Double>,
         direction: SIMD3<Double>,

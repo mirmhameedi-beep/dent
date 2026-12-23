@@ -107,17 +107,56 @@ final class RockRenderTests: XCTestCase {
                 pickerGapVoxels median=\(format(percentile(pickGap, 0.5))) p95=\(format(percentile(pickGap, 0.95))) max=\(format(percentile(pickGap, 1))) \
                 referenceGapVoxels median=\(format(percentile(referenceGap, 0.5))) p99=\(format(percentile(referenceGap, 0.99))) max=\(format(percentile(referenceGap, 1))) referenceMismatchRays=\(referenceMismatch)
                 """)
-                // The picker reads the nearest voxel and the screen interpolates, on the same texel
-                // centres. That moves the crossing by up to half a voxel per axis, and by up to one
-                // cell diagonal along a slanted ray. Grazing rays can go further and are reported.
-                XCTAssertGreaterThanOrEqual(iou, 0.96)
-                XCTAssertLessThanOrEqual(percentile(pickGap, 0.5), 0.5)
-                XCTAssertLessThanOrEqual(percentile(pickGap, 0.95), 3.0.squareRoot())
+                // Same surface, but the screen marches in fixed steps and can step over a thin ridge
+                // that the picker and the server hit. Those rays are rare and are reported.
+                XCTAssertGreaterThanOrEqual(iou, 0.99)
+                XCTAssertLessThanOrEqual(percentile(pickGap, 0.95), 0.25)
                 // Against a double-precision trilinear march the shader itself must be right.
                 XCTAssertLessThanOrEqual(percentile(referenceGap, 0.99), 0.02)
                 XCTAssertLessThanOrEqual(Double(referenceMismatch), 0.002 * Double(rays.count))
             }
         }
+    }
+
+    /// The server decides where a dent goes, so the picker must agree with the server's own raycast.
+    /// Server hits: web-preview/tools/make_pick_fixture.py. The shader is measured, not judged, here.
+    func testPickerAgreesWithServerHits() async throws {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "server_pick_rays", withExtension: "bin"))
+        let rows = try XCTUnwrap(DensityCodec.floats(from: Data(contentsOf: url), expectedCount: 18432 * 7))
+        XCTAssertEqual(rows.count, 18432 * 7)
+        let density = try await bundledAssets().density
+        var rays: [(SIMD3<Float>, SIMD3<Float>)] = []
+        var server: [Double?] = [], picked: [Double?] = []
+        for i in Swift.stride(from: 0, to: rows.count, by: 7) {
+            let origin = SIMD3<Float>(rows[i], rows[i + 1], rows[i + 2])
+            let direction = SIMD3<Float>(rows[i + 3], rows[i + 4], rows[i + 5])
+            rays.append((origin, direction))
+            server.append(rows[i + 6] < 0 ? nil : Double(rows[i + 6]))
+            let hit = RockVolumePicker.pickIsoHit(
+                rayOrigin: SIMD3<Double>(origin), rayDirection: SIMD3<Double>(direction), density: density, meta: meta
+            )
+            picked.append(hit.map { simd_length(SIMD3($0.point[0], $0.point[1], $0.point[2]) - SIMD3<Double>(origin)) })
+        }
+        let serverGaps = zip(picked, server).compactMap { pick, hit -> Double? in
+            guard let pick, let hit else { return nil }
+            return abs(pick - hit) / voxel
+        }
+        let disagreements = zip(picked, server).filter { ($0 == nil) != ($1 == nil) }.count
+        let worst = percentile(serverGaps, 1)
+        report("picker-vs-server rays=\(rays.count) bothHit=\(serverGaps.count) hitOrMissDisagreements=\(disagreements) gapsOver1Voxel=\(serverGaps.filter { $0 > 1 }.count) medianGap=\(format(percentile(serverGaps, 0.5))) worstGap=\(format(worst))")
+        for renderer in try densityRenderers(density) {
+            let drawn = try probe(renderer, rays: rays).map { $0.x > 0.5 ? Double($0.y) : nil }
+            let refused = zip(drawn, picked).filter { $0 != nil && $1 == nil }.count
+            let undrawn = zip(drawn, picked).filter { $0 == nil && $1 != nil }.count
+            let gaps = zip(drawn, picked).compactMap { screen, pick -> Double? in
+                guard let screen, let pick else { return nil }
+                return abs(screen - pick) / voxel
+            }
+            report("picker-vs-screen path=\(renderer.densitySampling.rawValue) drawn=\(drawn.compactMap { $0 }.count) visibleRockRefused=\(refused) hitsWhereNothingDrawn=\(undrawn) gapsOver1Voxel=\(gaps.filter { $0 > 1 }.count)")
+        }
+        XCTAssertGreaterThan(serverGaps.count, 5000)
+        XCTAssertEqual(disagreements, 0)
+        XCTAssertLessThan(worst, 0.02)
     }
 
     func testNativeAndManualFramesAgree() async throws {
