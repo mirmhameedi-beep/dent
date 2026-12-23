@@ -6,6 +6,7 @@ per sampler. Timestamps are CLOCK_MONOTONIC seconds, the same clock as
 
   python research/launch_slo_tail_monitor.py OUT_DIR [--fsync-probe]
 
+Reads ``DENT_TEST_DSN`` only, which must name a local ``*_test`` database.
 Stops when OUT_DIR/stop exists. ``--fsync-probe`` adds a small synchronous write
 every 20 ms on the host filesystem, so it is separate and off by default.
 """
@@ -18,7 +19,8 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from persistence.tests.db_guard import require_test_dsn  # noqa: E402
 
 ACTIVITY_SQL = """
 SELECT backend_type, pid, wait_event_type, wait_event, left(query, 24),
@@ -102,7 +104,7 @@ def host(out: Path) -> None:
 def _pg_sampler(out: Path, name: str, period_s: float, sql: str) -> None:
     import psycopg
 
-    with psycopg.connect(os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN), autocommit=True) as conn:
+    with psycopg.connect(require_test_dsn(), autocommit=True) as conn:
 
         def sample():
             t0 = time.monotonic()
@@ -135,6 +137,7 @@ def fsync_probe(out: Path) -> None:
 
 
 def main() -> None:
+    require_test_dsn()  # refuse before any sampler process starts
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     samplers = [jitter, host, pg_activity, pg_counters]

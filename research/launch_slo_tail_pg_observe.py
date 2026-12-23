@@ -1,13 +1,17 @@
 """Turn on PostgreSQL observability for a launch-slo DIAGNOSTIC run.
 
 Logging and timing only: no checkpoint, WAL, fsync or commit setting is touched.
-Never run this inside the gate job.
+Never run this inside the gate job. It changes server settings, so it only accepts
+``DENT_TEST_DSN`` naming a local ``*_test`` database.
 """
-import os
+import sys
+from pathlib import Path
 
 import psycopg
 
-DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+from persistence.tests.db_guard import require_test_dsn  # noqa: E402
+
 SETTINGS = {
     "log_checkpoints": "on",
     "log_autovacuum_min_duration": "0",
@@ -23,7 +27,7 @@ SETTINGS = {
     "auto_explain.log_wal": "on",
 }
 
-with psycopg.connect(os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN), autocommit=True) as conn:
+with psycopg.connect(require_test_dsn(), autocommit=True) as conn:
     conn.execute("LOAD 'auto_explain'")
     for name, value in SETTINGS.items():
         conn.execute(f"ALTER SYSTEM SET {name} = '{value}'")
