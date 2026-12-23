@@ -91,6 +91,11 @@ DENT_S3_EMBEDDED=0
 ## Flip procedure (unauthorised — do not run)
 
 1. Land code PR (CI green). Parent serializes merge to `vibe/dent-mvp-a7e03e`.
+   Before launch, also measure committed-strike p95 &lt; 15 ms for chisel, hammer
+   and drill on production-like storage: the same Postgres provider, plan and
+   region as production, called from the production app host, with
+   `synchronous_commit=on` and full sample sizes. Use a separate database, never
+   the live rock. A green CI `launch-slo` does not replace this. **Not yet done.**
 2. Founder authorisation is still required. This document does not grant it.
 3. Keep `DENT_CUTOVER_AUTHORISED=false` and production mode OFF until that
    authorisation exists.
