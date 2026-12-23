@@ -1,4 +1,4 @@
-"""Durable staging API tests (Postgres + StrikeService). Skips if DB unavailable."""
+"""Durable staging API tests (Postgres + StrikeService). Needs DENT_TEST_DSN; see persistence/tests/db_guard.py."""
 from __future__ import annotations
 
 import importlib
@@ -14,33 +14,16 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
-DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
+from persistence.tests.db_guard import require_test_dsn
 
 pytestmark = pytest.mark.postgres
 
 CONTRIBUTOR_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 
 
-def _dsn() -> str:
-    return os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)
-
-
-def _pg_ready(dsn: str) -> bool:
-    try:
-        import psycopg
-
-        with psycopg.connect(dsn) as conn:
-            conn.execute("SELECT 1")
-        return True
-    except Exception:
-        return False
-
-
 @pytest.fixture
 def durable_client():
-    dsn = _dsn()
-    if not _pg_ready(dsn):
-        pytest.skip(f"PostgreSQL unavailable for durable staging: {dsn}")
+    dsn = require_test_dsn()  # the staging API migrates this database when it boots
 
     stone_id = str(uuid.uuid4())
     principal_id = str(uuid.uuid4())

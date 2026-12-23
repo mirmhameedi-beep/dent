@@ -29,16 +29,16 @@ jobs:
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
-          POSTGRES_DB: dent_stage21
+          POSTGRES_DB: dent_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-cmd "pg_isready -U dent_stage21 -d dent_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_TEST_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -101,16 +101,16 @@ jobs:
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
-          POSTGRES_DB: dent_stage21
+          POSTGRES_DB: dent_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-cmd "pg_isready -U dent_stage21 -d dent_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_TEST_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -141,16 +141,16 @@ jobs:
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
-          POSTGRES_DB: dent_stage21
+          POSTGRES_DB: dent_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-cmd "pg_isready -U dent_stage21 -d dent_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_TEST_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -180,16 +180,16 @@ jobs:
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
-          POSTGRES_DB: dent_stage21
+          POSTGRES_DB: dent_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-cmd "pg_isready -U dent_stage21 -d dent_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_TEST_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_test
       DENT_RUN_SLOW_TIER_A: "1"
       DENT_RUN_COMPLETED_TIP: "1"
       DENT_PERF_SAMPLES: "200"
@@ -235,16 +235,16 @@ jobs:
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
-          POSTGRES_DB: dent_stage21
+          POSTGRES_DB: dent_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-cmd "pg_isready -U dent_stage21 -d dent_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+      DENT_TEST_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
