@@ -1,4 +1,6 @@
 import CryptoKit
+import MetalKit
+import SwiftUI
 import XCTest
 @testable import Dent
 
@@ -97,16 +99,22 @@ final class DentStoreTests: XCTestCase {
         life: Int64 = 1_000_000_000,
         version: Int = 0,
         strikes: Bool = true,
-        normalHash: String = "n0rma1"
+        colorHash: String? = "c0ffee",
+        normalHash: String? = "n0rma1",
+        detailHash: String? = "d00d"
     ) -> MockURLProtocol.MockResponse {
-        .json([
+        var assets: [String: Any] = [:]
+        assets["color"] = colorHash
+        assets["normal"] = normalHash
+        assets["detail"] = detailHash
+        return .json([
             "ok": true,
             "strikes_enabled": strikes,
             "L0_lifetime": 1_000_000_000,
             "life_remaining": life,
             "staging_state_version": version,
             "poll_ms": 4000,
-            "assets": ["color": "c0ffee", "normal": normalHash, "detail": "d00d"],
+            "assets": assets,
         ])
     }
 
@@ -876,10 +884,11 @@ final class DentStoreTests: XCTestCase {
         let colour = displayVolumeBytes(64, fill: 0xA1)
         let normals = displayVolumeBytes(64, fill: 0xB2)
         let normalHash = sha12(normals)
+        let detail = Data([0x89, 0x50, 0x4E, 0x47])
         MockURLProtocol.requestHandler = rockHandler { request in
             switch request.url?.path {
             case "/api/preview-meta":
-                return self.previewMeta(normalHash: normalHash)
+                return self.previewMeta(colorHash: self.sha12(colour), normalHash: normalHash, detailHash: self.sha12(detail))
             case "/mesh/color_meta.json":
                 return .json(["grid_l": 192, "byte_length": 64])
             case "/mesh/dent_color_rgba8.bin":
@@ -898,7 +907,187 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(sentQueries(for: "/mesh/dent_normal_rgba8.bin"), ["v=\(normalHash)"])
         XCTAssertEqual(store.density.count, RockGrid.densityCount)
         XCTAssertTrue(store.densityReady)
-        XCTAssertNotNil(store.detailPNG)
+        XCTAssertEqual(store.detailPNG, detail)
+    }
+
+    // MARK: - Bundled volumes and launch downloads
+
+    private static let volumePaths = ["/mesh/dent_color_rgba8.bin", "/mesh/dent_normal_rgba8.bin", "/mesh/detail.png"]
+
+    private func displayRequests() -> [String] {
+        MockURLProtocol.sentPaths().filter { Self.volumePaths.contains($0) }
+    }
+
+    private func makeStore(_ loader: RockBundledLoader) -> DentStore {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        return DentStore(
+            baseURL: URL(string: "https://api.test")!,
+            session: URLSession(configuration: config),
+            pendingStore: queue,
+            bundledLoader: loader
+        )
+    }
+
+    /// The hashes the live host published on 2026-12-23.
+    private func liveMeta() -> MockURLProtocol.MockResponse {
+        previewMeta(colorHash: "0dc9628c44eb", normalHash: "7467f23294cd", detailHash: "b0090f25cc06")
+    }
+
+    func testBundledVolumesAreTheAcceptedFiles() async {
+        let bundled = await RockBundledLoader.shared.load()
+        XCTAssertEqual(bundled.color?.sha256, "0dc9628c44eb286c9daf9312856aa7e6d39773411e865302e1892d8ac496f279")
+        XCTAssertEqual(bundled.normal?.sha256, "7467f23294cdd08b7f9e3919ee53de435c608474ee173f282adbcd3fcdd57125")
+        XCTAssertEqual(bundled.detail?.sha256, "b0090f25cc06ef1b8176786cb3f2c5c2102728b76c17c4ad8167204c3ceb0566")
+        XCTAssertEqual(bundled.color?.data.count, 28_311_552)
+        XCTAssertEqual(bundled.normal?.data.count, 28_311_552)
+        XCTAssertEqual(bundled.detail?.data.count, 844_573)
+        XCTAssertEqual(bundled.density.count, RockGrid.densityCount)
+    }
+
+    func testMatchingBundledVolumesAreNotDownloaded() async {
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/api/preview-meta" ? self.liveMeta() : nil
+        }
+        await store.refresh()
+        await store.pollSharedRock()
+        await store.refresh()
+        XCTAssertEqual(displayRequests(), [])
+        XCTAssertNil(store.colorVolume)
+        XCTAssertEqual(RockGenesisAssets.displayColor(store), store.bundled?.color)
+        XCTAssertEqual(RockGenesisAssets.displayNormal(store), store.bundled?.normal)
+        XCTAssertNotNil(RockGenesisAssets.displayDetail(store))
+        let mesh = MockURLProtocol.servedBytes(prefix: "/mesh/")
+        let density = MockURLProtocol.servedBytes(prefix: "/api/staging/density")
+        RenderReport.append("launch-download displayVolumeBytes=0 meshMetadataBytes=\(mesh) densityBytes=\(density) (two refreshes and one poll; before: 57467677 display bytes per refresh)")
+        XCTAssertLessThan(mesh, 1024)
+    }
+
+    func testMissingHashKeepsBundledVolumesWithoutDownloading() async {
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/api/preview-meta" ? self.previewMeta(colorHash: nil, normalHash: nil, detailHash: nil) : nil
+        }
+        await store.refresh()
+        XCTAssertEqual(displayRequests(), [])
+        XCTAssertNotNil(RockGenesisAssets.displayColor(store))
+        XCTAssertNotNil(RockGenesisAssets.displayNormal(store))
+    }
+
+    func testChangedColourDownloadsOnceAndRevertsToBundled() async {
+        let colour = displayVolumeBytes(RockGrid.colorBytes, fill: 0x5A)
+        let colourHash = sha12(colour)
+        var reverted = false
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/preview-meta":
+                return reverted
+                    ? self.liveMeta()
+                    : self.previewMeta(colorHash: colourHash, normalHash: "7467f23294cd", detailHash: "b0090f25cc06")
+            case "/mesh/dent_color_rgba8.bin":
+                return .binary(colour, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertEqual(RockGenesisAssets.displayColor(store)?.data, colour)
+        await store.refresh()
+        await store.pollSharedRock()
+        XCTAssertEqual(displayRequests(), ["/mesh/dent_color_rgba8.bin"])
+        reverted = true
+        await store.pollSharedRock()
+        XCTAssertNil(store.colorVolume)
+        XCTAssertEqual(RockGenesisAssets.displayColor(store), store.bundled?.color)
+        XCTAssertEqual(displayRequests().count, 1)
+    }
+
+    func testColourHashMismatchKeepsBundledAndPollingDoesNotRepeatIt() async {
+        let wrong = displayVolumeBytes(RockGrid.colorBytes, fill: 0x22)
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/preview-meta":
+                return self.previewMeta(colorHash: "0123456789ab", normalHash: "7467f23294cd", detailHash: "b0090f25cc06")
+            case "/mesh/dent_color_rgba8.bin":
+                return .binary(wrong, status: 200, headers: [:])
+            default:
+                return nil
+            }
+        }
+        await store.refresh()
+        XCTAssertNil(store.colorVolume)
+        XCTAssertEqual(RockGenesisAssets.displayColor(store), store.bundled?.color)
+        await store.pollSharedRock()
+        await store.pollSharedRock()
+        XCTAssertEqual(displayRequests().count, 1)
+        await store.refresh()
+        XCTAssertEqual(displayRequests().count, 2)
+    }
+
+    /// `loadStone` moves `stateVersion` to the tip before the delta lands. The drawn density must
+    /// still change when the delta does, or the screen and the picker disagree.
+    func testDensityStampChangesWhenDeltaArrivesAfterStoneVersion() async {
+        MockURLProtocol.requestHandler = rockHandler { request in
+            switch request.url?.path {
+            case "/api/staging/stone":
+                return self.stoneJSON(life: 999_999_998, version: 2)
+            case "/api/staging/delta":
+                return .binary(
+                    DensityCodec.encodeDelta(indices: [3], values: [42]),
+                    status: 200,
+                    headers: ["X-Dent-Delta-Count": "1", "X-Dent-State-Version": "2", "X-Dent-Epoch": "abc123"]
+                )
+            default:
+                return nil
+            }
+        }
+        await store.syncDensity()
+        store.stateVersion = 2
+        let before = RockGenesisAssets.displayDensity(store).stamp
+        await store.syncDensity()
+        XCTAssertEqual(store.stateVersion, 2)
+        XCTAssertEqual(store.density[3], 42)
+        XCTAssertNotEqual(RockGenesisAssets.displayDensity(store).stamp, before)
+    }
+
+    func testHostedRockReadsBundledVolumesOnceOffTheMainThread() async throws {
+        let loader = RockBundledLoader()
+        let hosted = makeStore(loader)
+        defer { hosted.stopBackgroundWork() }
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/api/preview-meta" ? self.liveMeta() : nil
+        }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        window.windowScene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        window.rootViewController = UIHostingController(rootView: Stone3DView().environmentObject(hosted))
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+
+        let view = try XCTUnwrap(Self.metalView(in: window), "Stone3DView did not create its MTKView")
+        let renderer = try XCTUnwrap(view.delegate as? RockVolumeRenderer, "no renderer: is there a Metal device?")
+        await hosted.refresh()
+        await waitUntil { renderer.displayUploads == 3 }
+        for version in 1...5 {
+            hosted.stateVersion = Int64(version)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        let stats = loader.stats
+        RenderReport.append("bundled-reads viewUpdates=\(renderer.storeSyncs) reads=\(stats.reads) bytes=\(stats.bytes) mainThreadReads=\(stats.mainThreadReads) mainThreadBytes=\(stats.mainThreadBytes) (before: 3 reads and 57467677 bytes on the main thread per view update, 4 and 58960669 until a density arrived)")
+        XCTAssertGreaterThan(renderer.storeSyncs, 1)
+        XCTAssertEqual(stats.reads, 4)
+        XCTAssertEqual(stats.bytes, 58_960_669)
+        XCTAssertEqual(stats.mainThreadReads, 0)
+        XCTAssertEqual(stats.mainThreadBytes, 0)
+        XCTAssertEqual(renderer.displayUploads, 3)
+    }
+
+    private static func metalView(in view: UIView) -> MTKView? {
+        if let metal = view as? MTKView { return metal }
+        for child in view.subviews {
+            if let found = metalView(in: child) { return found }
+        }
+        return nil
     }
 
     func testMissingNormalFailsSoftWithoutBlankingDensity() async {
@@ -1141,6 +1330,7 @@ final class MockURLProtocol: URLProtocol {
         }
     }
     private static var sentRequests: [(path: String, query: String, body: Data)] = []
+    private static var servedSizes: [(path: String, bytes: Int)] = []
     private static var inFlightCount = 0
     private static var maxInFlight = 0
     static var currentInFlight: Int {
@@ -1185,6 +1375,7 @@ final class MockURLProtocol: URLProtocol {
         defer { sentLock.unlock() }
         storedHandler = nil
         sentRequests = []
+        servedSizes = []
         storedHoldRequests = false
         inFlightCount = 0
         maxInFlight = 0
@@ -1195,6 +1386,7 @@ final class MockURLProtocol: URLProtocol {
         sentLock.lock()
         defer { sentLock.unlock() }
         sentRequests = []
+        servedSizes = []
         inFlightCount = 0
         maxInFlight = 0
     }
@@ -1221,6 +1413,12 @@ final class MockURLProtocol: URLProtocol {
         sentLock.lock()
         defer { sentLock.unlock() }
         return sentRequests.map(\.query)
+    }
+
+    static func servedBytes(prefix: String) -> Int {
+        sentLock.lock()
+        defer { sentLock.unlock() }
+        return servedSizes.filter { $0.path.hasPrefix(prefix) }.map(\.bytes).reduce(0, +)
     }
 
     static func bodyDictionary(_ data: Data) -> [String: Any]? {
@@ -1276,6 +1474,9 @@ final class MockURLProtocol: URLProtocol {
         } else {
             body = (try? JSONSerialization.data(withJSONObject: payload ?? [:])) ?? Data()
         }
+        Self.sentLock.lock()
+        Self.servedSizes.append((request.url?.path ?? "", body.count))
+        Self.sentLock.unlock()
         let response = HTTPURLResponse(
             url: request.url!,
             statusCode: code,
