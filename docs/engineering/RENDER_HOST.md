@@ -129,8 +129,9 @@ signals only — never strike the live rock for measurement.
 
 | Check | Observation |
 |---|---|
-| `GET /` `Last-Modified` | `2026-12-22T17:58:50Z` |
-| Live revision | Manual Deploy of trunk **`e9b211f`** (`vibe/dent-mvp-a7e03e`) was performed |
+| `GET /` `Last-Modified` | `2026-12-23T21:37:45Z` |
+| Live revision | 2026-12-24: Manual Deploy of trunk **`6f26b65`** (`vibe/dent-mvp-a7e03e`, merge of [#47](https://github.com/mirmhameedi-beep/dent/pull/47)) was performed. The Render dashboard lists it as the latest successful deploy (`6f26b65`, Manual, 59.1s). Before this deploy the dashboard listed `125a115`. |
+| Read-only check after that deploy | Healthy. `seq` 4, `state_version` 4, 4 marks, life remaining 999,998,997, fingerprint `0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13`, display hashes color `0dc9628c44eb`, normal `7467f23294cd`, detail `b0090f25cc06`. Wall: 1 contributor (`5a8125f3`), 2 unattributed strikes. The marks `epoch` changed from `d82ac9600` to `9929a1f30` because the new process started; the four mark coordinates are unchanged. The live rock was not struck. |
 | Concurrent same-stone p95 | Residual **OPEN** / **SLO NOT MET**. A live deploy revision is not a concurrent MET claim |
 
 Do not infer MET concurrent SLO from deploy revision alone. Concurrent remains OPEN.
