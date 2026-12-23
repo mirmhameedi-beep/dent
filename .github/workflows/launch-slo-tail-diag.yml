@@ -1,0 +1,117 @@
+# DIAGNOSTIC ONLY. Lives on diag/launch-slo-tail; never merged and never a gate.
+name: launch-slo tail diagnostic
+on:
+  push:
+    branches: [diag/launch-slo-tail]
+permissions:
+  contents: read
+jobs:
+  replicate:
+    name: "${{ matrix.arm }} #${{ matrix.rep }}"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      # rep first, so arms are interleaved in time.
+      matrix:
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        arm: [gate, observe, tmpfs, settle, fsyncprobe]
+        exclude:
+          - { arm: fsyncprobe, rep: 13 }
+          - { arm: fsyncprobe, rep: 14 }
+          - { arm: fsyncprobe, rep: 15 }
+          - { arm: fsyncprobe, rep: 16 }
+          - { arm: fsyncprobe, rep: 17 }
+          - { arm: fsyncprobe, rep: 18 }
+          - { arm: fsyncprobe, rep: 19 }
+          - { arm: fsyncprobe, rep: 20 }
+          - { arm: fsyncprobe, rep: 21 }
+          - { arm: fsyncprobe, rep: 22 }
+          - { arm: fsyncprobe, rep: 23 }
+          - { arm: fsyncprobe, rep: 24 }
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:16
+        env:
+          POSTGRES_USER: dent_stage21
+          POSTGRES_PASSWORD: dent_stage21_local_only
+          POSTGRES_DB: dent_stage21
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dent_stage21 -d dent_stage21"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+          ${{ matrix.arm == 'tmpfs' && '--tmpfs /var/lib/postgresql/data:rw,size=2g' || '' }}
+    env:
+      DENT_STAGE21_DSN: postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gate arm runs the exact trunk backend
+        if: matrix.arm == 'gate'
+        run: |
+          git fetch --depth 1 origin 125a115f146c7e5706bb9e6be816689f93c0436d
+          git checkout FETCH_HEAD -- backend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: >-
+          pip install -r backend/requirements.txt -r backend/persistence/requirements.txt
+          httpx==0.28.1 pytest==8.3.4 numpy "setuptools>=68" "Cython>=3.0,<4.0"
+      - name: Compile _fast_core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential
+          cd backend/physics
+          CC=gcc python setup.py build_ext --inplace
+      - name: Same reduced samples as the PR gate
+        run: |
+          rm -f research/launch_slo_qualification_report.json  # never collect the committed copy
+          echo "DENT_LAUNCH_SLO_WARMUP=20" >> "$GITHUB_ENV"
+          echo "DENT_LAUNCH_SLO_N_CHISEL=200" >> "$GITHUB_ENV"
+          echo "DENT_LAUNCH_SLO_N_HAMMER=100" >> "$GITHUB_ENV"
+          echo "DENT_LAUNCH_SLO_N_DRILL=80" >> "$GITHUB_ENV"
+          echo "DENT_LAUNCH_SLO_CONCURRENT_N=40" >> "$GITHUB_ENV"
+      - name: Settle arm only - flush dirty pages left by setup
+        if: matrix.arm == 'settle'
+        run: |
+          grep -E 'Dirty|Writeback:' /proc/meminfo
+          sync
+          sleep 10
+          grep -E 'Dirty|Writeback:' /proc/meminfo
+      - name: Observability settings and samplers (not in the gate arm)
+        if: matrix.arm != 'gate'
+        run: |
+          mkdir -p "$RUNNER_TEMP/diag"
+          python research/launch_slo_tail_pg_observe.py
+          echo "DENT_LAUNCH_SLO_TRACE=$RUNNER_TEMP/diag/trace.json" >> "$GITHUB_ENV"
+          nohup python research/launch_slo_tail_monitor.py "$RUNNER_TEMP/diag" \
+            ${{ matrix.arm == 'fsyncprobe' && '--fsync-probe' || '' }} \
+            > "$RUNNER_TEMP/diag/monitor.log" 2>&1 &
+          sleep 1
+      - name: Gate command (unmodified)
+        run: >-
+          pytest -v -s -o addopts= -m launch_slo
+          backend/persistence/tests/test_launch_slo_qualification.py
+      - name: Collect after the measurement
+        if: always()
+        env:
+          PG: ${{ job.services.postgres.id }}
+        run: |
+          D="$RUNNER_TEMP/diag"; mkdir -p "$D"; touch "$D/stop"; sleep 3
+          cp research/launch_slo_qualification_report.json "$D/report.json" || true
+          docker logs "$PG" > "$D/postgres.log" 2>&1 || true
+          docker exec "$PG" ls -l --time-style=full-iso /var/lib/postgresql/data/pg_wal > "$D/pg_wal.txt" || true
+          docker exec "$PG" psql -U dent_stage21 -d dent_stage21 -xc "select pg_current_wal_lsn(), now(), w.*, b.* from pg_stat_wal w, pg_stat_bgwriter b" > "$D/pg_after.txt" || true
+          { lscpu; lsblk -o NAME,SIZE,ROTA,MOUNTPOINT,SCHED; df -h; mount | grep -E ' / | /mnt '; docker info; uname -a; } > "$D/runner.txt" 2>&1 || true
+          rm -f "$D/fsync_probe.bin" "$D/stop"
+          echo '{"arm":"${{ matrix.arm }}","rep":${{ matrix.rep }},"run_id":"${{ github.run_id }}","attempt":${{ github.run_attempt }},"sha":"${{ github.sha }}"}' > "$D/meta.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diag-${{ matrix.arm }}-${{ matrix.rep }}-a${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diag
+          if-no-files-found: error
