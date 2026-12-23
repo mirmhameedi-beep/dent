@@ -4,7 +4,7 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 
 | What | Command | Needs |
 | --- | --- | --- |
-| Backend fast tier (physics, persistence, staging API, legacy MVP) | `pytest backend` | `pip install -r backend/requirements.txt -r backend/persistence/requirements.txt httpx pytest` and a PostgreSQL at `DENT_STAGE21_DSN` (default `postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21`). Postgres tests skip themselves if it is unreachable. |
+| Backend fast tier (physics, persistence, staging API, legacy MVP) | `pytest backend` | `pip install -r backend/requirements.txt -r backend/persistence/requirements.txt httpx pytest` and a disposable PostgreSQL at `DENT_TEST_DSN` (see [Test database guard](#test-database-guard)). Without one, run `pytest backend -m "not postgres and not slow and not launch_slo and not s3_live"`. |
 | Same, without a database | `pytest backend -m "not postgres"` | no PostgreSQL |
 | Slow tier | `pytest backend -m slow` | long golden replays (about 55 s each), concurrency races, opt-in Tier A |
 | PR correctness subset | `pytest backend -m pr_correctness` | post-commit race + golden mid-snapshot (~1–2 min). Still marked `slow`, so excluded by default addopts. |
@@ -21,8 +21,14 @@ Two pytest roots, each with its own `pytest.ini` (default = fast tier).
 | Everything | `pytest backend -m "slow or not slow"` | still excludes `launch_slo` and `s3_live` unless you also select them |
 | Preview proxy | `pytest web-preview/tests` | `pip install -r web-preview/requirements.txt httpx pytest` |
 | Preview mesh generation | `pytest web-preview/tests -m slow` | numpy and scikit-image (skips if absent) |
-| Durable end-to-end (proxy to staging to Postgres, with restart) | `python web-preview/tools/durable_e2e.py` | local PostgreSQL; uses a throwaway stone id and removes it |
+| Durable end-to-end (proxy to staging to Postgres, with restart) | `python web-preview/tools/durable_e2e.py` | `DENT_TEST_DSN`; uses a throwaway stone id and removes it |
 | Cython `_fast_core` build + py↔Cython equivalence | `cd backend/physics && python setup.py build_ext --inplace`, then `PYTHONPATH=backend pytest backend/physics/tests/test_equivalence_py_vs_cython.py` | `build-essential`, `setuptools`, `Cython`. Params with `use_fast_core=True` skip (or fail when `DENT_REQUIRE_FAST_CORE=1`) if the extension is missing — they do not silently re-run pure Python. |
+
+### Test database guard
+
+Database tests migrate and `TRUNCATE` their target. They read only `DENT_TEST_DSN`, for example `postgresql://USER:PASSWORD@127.0.0.1:5432/dent_test`. They never fall back to `DENT_STAGE21_DSN` or `DENT_STAGING_DSN`, which name application databases and may be live.
+
+`backend/persistence/tests/db_guard.py` refuses the target before any connection opens unless every host is loopback **and** the database name ends in `_test`. There is no override. An unset variable, a refused target or an unreachable database **fails**; none of them skip. Any new harness that writes to Postgres must get its DSN from `require_test_dsn()`. Never give a database you want to keep a name ending in `_test`.
 
 ### Opt-in `s3_live` with disposable MinIO
 

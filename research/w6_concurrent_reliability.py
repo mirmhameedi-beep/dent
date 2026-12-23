@@ -18,9 +18,9 @@ Usage (from repo root, Postgres up)::
 
   python research/w6_concurrent_reliability.py
 
-Env (optional)::
+Env (DENT_TEST_DSN is required: loopback host, database name ending in _test)::
 
-  DENT_STAGE21_DSN
+  DENT_TEST_DSN
   DENT_LAUNCH_SLO_CONCURRENT_N          (default 200)
   DENT_LAUNCH_SLO_CONCURRENT_WORKERS    (default 8)
   DENT_LAUNCH_SLO_WARMUP                (default 20 for this script)
@@ -42,7 +42,8 @@ sys.path.insert(0, str(ROOT / "backend"))
 from persistence.db import close_all_pools, get_pool  # noqa: E402
 from persistence.migrate import apply_migrations  # noqa: E402
 from persistence.stone_service import StoneCache, StrikeService  # noqa: E402
-from persistence.tests.conftest import ASSET_PATH, DEFAULT_DSN  # noqa: E402
+from persistence.tests.conftest import ASSET_PATH  # noqa: E402
+from persistence.tests.db_guard import require_test_dsn  # noqa: E402
 from persistence.tests.launch_slo_helpers import (  # noqa: E402
     CHISEL_PHASES,
     LAUNCH_P95_MS,
@@ -94,7 +95,7 @@ def main() -> None:
     workers = counts["concurrent_workers"]
     runs = counts["reliability_runs"]
     warmup = int(os.environ.get("DENT_LAUNCH_SLO_WARMUP", "20"))
-    dsn = os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)
+    dsn = require_test_dsn()
 
     with psycopg.connect(dsn) as conn:
         apply_migrations(conn, dsn=dsn)

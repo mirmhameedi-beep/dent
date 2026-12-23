@@ -16,11 +16,11 @@ _BACKEND = Path(__file__).resolve().parents[1]
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
+from persistence.tests.db_guard import require_test_dsn
 from staging_wall import public_id_for
 
 CONTRIBUTOR_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 CONTRIBUTOR_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-DEFAULT_DSN = "postgresql://dent_stage21:dent_stage21_local_only@127.0.0.1:5432/dent_stage21"
 
 
 def _memory_client() -> TestClient:
@@ -52,26 +52,9 @@ def _aim(contributor_id: str, *, u: float = 0.5, w: float = 0.55, tool_k: int = 
     return body
 
 
-def _dsn() -> str:
-    return os.environ.get("DENT_STAGE21_DSN", DEFAULT_DSN)
-
-
-def _pg_ready(dsn: str) -> bool:
-    try:
-        import psycopg
-
-        with psycopg.connect(dsn) as conn:
-            conn.execute("SELECT 1")
-        return True
-    except Exception:
-        return False
-
-
 @pytest.fixture
 def durable_client():
-    dsn = _dsn()
-    if not _pg_ready(dsn):
-        pytest.skip(f"PostgreSQL unavailable for durable staging: {dsn}")
+    dsn = require_test_dsn()  # the staging API migrates this database when it boots
 
     stone_id = str(uuid.uuid4())
     principal_id = str(uuid.uuid4())
