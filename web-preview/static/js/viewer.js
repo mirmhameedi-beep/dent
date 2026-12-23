@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { BG_FRAG, FRAG, VERT } from "./shaders.js?v=dent10";
 import { DentField, DENT_MAX_MARKS } from "./dents.js?v=dent22";
+import { pickIso } from "./iso-pick.js?v=pick1";
 import { StrikeFx } from "./strikefx.js?v=fx8";
 import { contributorId, uuid4 } from "./contributor.js?v=wall2";
 import { refreshWall, startWallPolling } from "./wall.js?v=wall2";
@@ -537,83 +538,21 @@ function setNamedView(name, origin, span) {
   pivot.copy(controls.target);
 }
 
-function sampleDens(x, y, z) {
-  const data = shownData();
-  if (!data || !volumeMeta) return 0;
-  const origin = volumeMeta.origin;
-  const span = volumeMeta.span;
-  const L = volumeMeta.grid_l;
-  const tx = (x - origin[0]) / span[0];
-  const ty = (y - origin[1]) / span[1];
-  const tz = (z - origin[2]) / span[2];
-  if (tx < 0 || ty < 0 || tz < 0 || tx > 1 || ty > 1 || tz > 1) return 0;
-  const i = Math.min(L - 1, Math.max(0, Math.floor(tx * L)));
-  const j = Math.min(L - 1, Math.max(0, Math.floor(ty * L)));
-  const k = Math.min(L - 1, Math.max(0, Math.floor(tz * L)));
-  return data[i + j * L + k * L * L];
-}
-
-function hitAabb(ro, rd, bmin, bmax) {
-  let t0 = 0;
-  let t1 = Infinity;
-  for (const axis of ["x", "y", "z"]) {
-    const inv = 1 / (rd[axis] || 1e-12);
-    let tmin = (bmin[axis] - ro[axis]) * inv;
-    let tmax = (bmax[axis] - ro[axis]) * inv;
-    if (tmin > tmax) {
-      const tmp = tmin;
-      tmin = tmax;
-      tmax = tmp;
-    }
-    t0 = Math.max(t0, tmin);
-    t1 = Math.min(t1, tmax);
-    if (t1 < t0) return null;
-  }
-  return { t0, t1 };
-}
-
 function pickIsoHit(ndcX, ndcY) {
-  if (!volumeMeta) return null;
-  const origin = volumeMeta.origin;
-  const span = volumeMeta.span;
-  const iso = volumeMeta.iso_level;
+  const data = shownData();
+  if (!volumeMeta || !data) return null;
+  const { origin, span } = volumeMeta;
   const raycaster = new THREE.Raycaster();
   raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), camera);
-  const ro = raycaster.ray.origin;
-  const rd = raycaster.ray.direction.clone().normalize();
-  const bmin = new THREE.Vector3(origin[0], origin[1], origin[2]);
-  const bmax = new THREE.Vector3(origin[0] + span[0], origin[1] + span[1], origin[2] + span[2]);
-  const hit = hitAabb(ro, rd, bmin, bmax);
-  if (!hit) return null;
-  const steps = 220;
-  const dt = Math.max(1e-4, (hit.t1 - hit.t0) / steps);
-  let prev = sampleDens(
-    ro.x + rd.x * hit.t0,
-    ro.y + rd.y * hit.t0,
-    ro.z + rd.z * hit.t0,
-  );
-  for (let t = hit.t0 + dt; t <= hit.t1; t += dt) {
-    const p = new THREE.Vector3(ro.x + rd.x * t, ro.y + rd.y * t, ro.z + rd.z * t);
-    const dens = sampleDens(p.x, p.y, p.z);
-    if (prev < iso && dens >= iso) {
-      const u = Math.min(1, Math.max(0, (p.x - origin[0]) / span[0]));
-      const v = Math.min(1, Math.max(0, (p.y - origin[1]) / span[1]));
-      const w = Math.min(1, Math.max(0, (p.z - origin[2]) / span[2]));
-      return {
-        u,
-        v,
-        w,
-        origin_world: [ro.x, ro.y, ro.z],
-        dir_world: [rd.x, rd.y, rd.z],
-        point: [p.x, p.y, p.z],
-      };
-    }
-    prev = dens;
-  }
-  return null;
+  const ro = raycaster.ray.origin.toArray();
+  const rd = raycaster.ray.direction.clone().normalize().toArray();
+  const point = pickIso(ro, rd, data, volumeMeta);
+  if (!point) return null;
+  const [u, v, w] = point.map((x, a) => Math.min(1, Math.max(0, (x - origin[a]) / span[a])));
+  return { u, v, w, origin_world: ro, dir_world: rd, point };
 }
 
-/** Trilinear density (smooth, unlike sampleDens' nearest voxel) for normals. */
+/** Trilinear density, for normals. */
 function sampleDensSmooth(x, y, z) {
   const data = shownData();
   if (!data || !volumeMeta) return 0;
