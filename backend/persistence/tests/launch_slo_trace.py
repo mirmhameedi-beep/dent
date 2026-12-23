@@ -1,8 +1,8 @@
 """Opt-in per-strike trace for launch-slo latency-tail diagnosis.
 
-Off unless ``DENT_LAUNCH_SLO_TRACE`` names an output file. When it is unset the
-qualification run does no extra timing, registers no GC callback and writes
-nothing, so the gate is unchanged. The trace never drops, trims or re-times a
+Off unless ``DENT_LAUNCH_SLO_TRACE`` names an output file. The ``launch-slo`` CI
+job sets it. When it is unset the qualification run does no extra timing,
+registers no GC callback and writes nothing. The trace never drops, trims or re-times a
 sample: it only records what the harness already measured, plus Python GC pauses.
 
 Times are ``time.perf_counter()`` seconds. On Linux that is CLOCK_MONOTONIC, so
@@ -19,10 +19,12 @@ import atexit
 import gc
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
 TRACE_ENV = "DENT_LAUNCH_SLO_TRACE"
+SLOW_MS = 15.0
 
 # Client phases that do not overlap for a solo strike. ``critical_section`` and
 # ``coalesce_wait`` span several of these; ``copy``/``tip_update`` sit inside
@@ -120,3 +122,29 @@ def active() -> Trace | None:
             _active = Trace(Path(raw))
             atexit.register(_active.write)
     return _active
+
+
+def slow_strike_summary(report: dict) -> dict:
+    """Slow single-worker strikes, and whether COMMIT took at least half of each one.
+
+    Concurrent strikes are left out: the gate does not assert them.
+    """
+    slow = [
+        {
+            "tool": s["tool"],
+            "index": s["index"],
+            "e2e_ms": s["e2e_ms"],
+            "commit_ms": s["phases_ms"].get("commit", 0.0),
+        }
+        for s in report["strikes"]
+        if s["tool"] != "concurrent" and s["e2e_ms"] >= SLOW_MS
+    ]
+    return {
+        "slow_strikes": slow,
+        "commit_dominated": bool(slow)
+        and all(s["commit_ms"] >= 0.5 * s["e2e_ms"] for s in slow),
+    }
+
+
+if __name__ == "__main__":
+    print(json.dumps(slow_strike_summary(json.loads(Path(sys.argv[1]).read_text("utf-8"))), indent=1))

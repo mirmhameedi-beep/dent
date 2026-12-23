@@ -10,11 +10,15 @@ on:
 
 # One active run per PR (or per push ref). A new synchronize cancels the older
 # in-progress run for that same PR so we do not stack Hub/ECR pulls on every
-# push. Cross-PR runs may still overlap; service images below use the AWS
-# public Docker Hub mirror so anonymous docker.io 429/401 does not red the suite.
+# push. Cross-PR runs may still overlap; the Postgres service image comes from our
+# own GHCR copy, pinned by digest, so anonymous pull limits do not red the suite.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read # pull the Postgres service image from GHCR
 
 jobs:
   backend:
@@ -24,8 +28,11 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -96,8 +103,11 @@ jobs:
     timeout-minutes: 25
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -136,8 +146,11 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -175,8 +188,11 @@ jobs:
     timeout-minutes: 60
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -230,8 +246,11 @@ jobs:
     timeout-minutes: 90
     services:
       postgres:
-        # public.ecr.aws mirror of library/postgres — avoids docker.io anonymous rate limits
-        image: public.ecr.aws/docker/library/postgres:16
+        # postgres:16 (16.16), copied byte-for-byte by mirror-postgres.yml
+        image: ghcr.io/mirmhameedi-beep/dent-ci-postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
         env:
           POSTGRES_USER: dent_stage21
           POSTGRES_PASSWORD: dent_stage21_local_only
@@ -280,9 +299,22 @@ jobs:
           fi
       - name: Assert launch SLO (all permitted tools)
         # Intentionally no continue-on-error. Failure blocks merge.
+        env:
+          DENT_LAUNCH_SLO_TRACE: ${{ runner.temp }}/launch-slo-trace.json
         run: >-
           pytest -v -s -o addopts= -m launch_slo
           backend/persistence/tests/test_launch_slo_qualification.py
+      - name: Slow-strike summary (does not decide the gate)
+        # Says whether COMMIT dominated every slow strike. Rerun rule: TESTING.md.
+        if: always()
+        run: python backend/persistence/tests/launch_slo_trace.py "$RUNNER_TEMP/launch-slo-trace.json"
+      - name: Upload per-strike trace
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: launch-slo-trace-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/launch-slo-trace.json
+          if-no-files-found: error
 
   web-preview:
     # Preview proxy hardening tests (reset policy, rate limits, body caps, headers, CSP).
