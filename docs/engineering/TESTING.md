@@ -85,7 +85,7 @@ Everything else runs on the frozen canonical `dent_stone_v1.bin`.
 
 ## CI (`.github/workflows/ci.yml`)
 
-Postgres service containers and the deploy image base use `public.ecr.aws/docker/library/...` (AWS public mirror of Docker Hub library images), not bare `docker.io` tags. Anonymous Hub pulls were rate-limiting CI (429/401) when several Postgres jobs and PRs ran at once — that red was registry, not product. Workflow `concurrency` keeps **one active run per PR** (`cancel-in-progress: true`): a new push cancels the older run for that same PR so we do not stack pulls. Cross-PR runs may still overlap; the ECR mirror is what stops Hub storms across them. Do **not** skip Postgres jobs or add `continue-on-error` to paper over registry flake.
+Postgres service containers use our own GHCR copy of `postgres:16`, `ghcr.io/mirmhameedi-beep/dent-ci-postgres`, pinned by digest and pulled with the workflow token. `.github/workflows/mirror-postgres.yml` makes that copy and checks the digest. The deploy image base still uses `public.ecr.aws/docker/library/...`. Anonymous pulls from Docker Hub (429/401), and later from `public.ecr.aws` ("Data limit exceeded"), were failing CI when several Postgres jobs and PRs ran at once — that red was registry, not product. Workflow `concurrency` keeps **one active run per PR** (`cancel-in-progress: true`): a new push cancels the older run for that same PR so we do not stack pulls. Cross-PR runs may still overlap; the GHCR copy is what keeps anonymous pull limits from failing the Postgres jobs. Do **not** skip Postgres jobs or add `continue-on-error` to paper over registry flake.
 
 Pull requests and pushes to `main` (not the weekly schedule) run:
 
