@@ -46,7 +46,7 @@ final class DentStoreTests: XCTestCase {
         defaults.removePersistentDomain(forName: defaultsName)
         queue = PendingStrikeStore(defaults: defaults)
         store = await DentStore(
-            baseURL: URL(string: "https://api.test")!,
+            baseURL: MockURLProtocol.baseURL,
             session: URLSession(configuration: config),
             pendingStore: queue
         )
@@ -532,7 +532,7 @@ final class DentStoreTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
         let firstStore = await DentStore(
-            baseURL: URL(string: "https://api.test")!,
+            baseURL: MockURLProtocol.baseURL,
             session: URLSession(configuration: config),
             pendingStore: restartQueue
         )
@@ -546,7 +546,7 @@ final class DentStoreTests: XCTestCase {
         firstStore.stopBackgroundWork()
 
         let restartedStore = await DentStore(
-            baseURL: URL(string: "https://api.test")!,
+            baseURL: MockURLProtocol.baseURL,
             session: URLSession(configuration: config),
             pendingStore: restartQueue
         )
@@ -799,6 +799,19 @@ final class DentStoreTests: XCTestCase {
         XCTAssertEqual(store.pendingCount, 1)
     }
 
+    func testSendLeftByAnEarlierTestIsNotCounted() async {
+        queue.append(PendingStrike(aim: sampleAim()))
+        MockURLProtocol.reset() // the next test starts while this store still has a strike to send
+        MockURLProtocol.requestHandler = rockHandler { request in
+            request.url?.path == "/api/staging/strike_aim"
+                ? self.strikeJSON(applied: true, life: 999_999_999, version: 1)
+                : nil
+        }
+        await store.flushPending()
+        XCTAssertEqual(strikeUUIDs().count, 0)
+        XCTAssertEqual(store.pendingCount, 1)
+    }
+
     func testScheduledRetryFiresAfterCooldown() async {
         store.retryDelayStart = 0.1
         MockURLProtocol.requestHandler = rockHandler { request in
@@ -922,7 +935,7 @@ final class DentStoreTests: XCTestCase {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
         return DentStore(
-            baseURL: URL(string: "https://api.test")!,
+            baseURL: MockURLProtocol.baseURL,
             session: URLSession(configuration: config),
             pendingStore: queue,
             bundledLoader: loader
@@ -1329,6 +1342,14 @@ final class MockURLProtocol: URLProtocol {
             storedHandler = newValue
         }
     }
+    private static var generation = 0
+    /// New for every test. A send that an earlier test left behind can start after `reset()`; its old
+    /// host gives it away, so it is refused and never counted against the test now running.
+    static var baseURL: URL {
+        sentLock.lock()
+        defer { sentLock.unlock() }
+        return URL(string: "https://test-\(generation).api.test")!
+    }
     private static var sentRequests: [(path: String, query: String, body: Data)] = []
     private static var servedSizes: [(path: String, bytes: Int)] = []
     private static var inFlightCount = 0
@@ -1373,6 +1394,7 @@ final class MockURLProtocol: URLProtocol {
         }
         sentLock.lock()
         defer { sentLock.unlock() }
+        generation += 1
         storedHandler = nil
         sentRequests = []
         servedSizes = []
@@ -1429,6 +1451,10 @@ final class MockURLProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        guard request.url?.host == Self.baseURL.host else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+            return
+        }
         let body = Self.bodyData(from: request) ?? Data()
         Self.sentLock.lock()
         Self.sentRequests.append((request.url?.path ?? "", request.url?.query ?? "", body))
