@@ -49,6 +49,7 @@ def _is_loopback(host: str) -> bool:
 
 def assert_test_dsn(dsn: str, environ: Mapping[str, str] | None = None) -> str:
     """Return ``dsn`` unchanged, or raise before anything can connect to it."""
+    __tracebackhide__ = True  # pytest prints a frame's arguments, and here that is the DSN
     env = os.environ if environ is None else environ
     if not dsn.strip():
         raise _refuse("the DSN is empty")
@@ -77,6 +78,7 @@ def assert_test_dsn(dsn: str, environ: Mapping[str, str] | None = None) -> str:
 
 def require_test_dsn(environ: Mapping[str, str] | None = None) -> str:
     """The validated ``DENT_TEST_DSN``. Unset is a refusal, not a fallback."""
+    __tracebackhide__ = True
     env = os.environ if environ is None else environ
     dsn = env.get(TEST_DSN_ENV, "")
     if not dsn.strip():
