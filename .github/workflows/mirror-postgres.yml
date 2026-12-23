@@ -1,0 +1,40 @@
+name: Mirror Postgres image
+
+# Copies the exact postgres:16 image CI uses into GHCR, so test jobs do not depend
+# on anonymous registry pulls. Byte-for-byte: the digest must not change. It runs
+# only when this file changes or by hand. To move to a new image, change DIGEST
+# here, let this run, then change the digest in ci.yml.
+on:
+  push:
+    paths: [.github/workflows/mirror-postgres.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SOURCE: public.ecr.aws/docker/library/postgres
+      TARGET: ghcr.io/mirmhameedi-beep/dent-ci-postgres
+      # postgres:16 (PostgreSQL 16.16, Debian 13)
+      DIGEST: sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+    steps:
+      - name: Copy by digest and verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
+          if skopeo inspect --raw "docker://$TARGET@$DIGEST" >/dev/null 2>&1; then
+            echo "already mirrored"
+          else
+            skopeo copy --all --preserve-digests --retry-times 3 \
+              "docker://$SOURCE@$DIGEST" "docker://$TARGET:16"
+          fi
+          got="sha256:$(skopeo inspect --raw "docker://$TARGET@$DIGEST" | sha256sum | cut -d' ' -f1)"
+          echo "mirrored digest: $got"
+          test "$got" = "$DIGEST"
