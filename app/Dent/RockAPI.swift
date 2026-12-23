@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 enum RockAPIError: Error {
@@ -414,16 +413,8 @@ final class RockAPI: @unchecked Sendable {
         return ColorMeta(gridL: gridL, byteLength: bytes)
     }
 
-    func colorVolume(assetHash: String?, expectedBytes: Int = RockGrid.colorBytes) async throws -> Data {
-        var query: [URLQueryItem] = []
-        if let assetHash, !assetHash.isEmpty {
-            query.append(URLQueryItem(name: "v", value: assetHash))
-        }
-        let response = try await get("mesh/dent_color_rgba8.bin", query: query, timeout: RockTimeout.resource)
-        guard response.status == 200, response.data.count == expectedBytes else {
-            throw RockAPIError.malformed
-        }
-        return response.data
+    func colorVolume(assetHash: String, expectedBytes: Int = RockGrid.colorBytes) async throws -> DisplayAsset {
+        try await displayAsset("mesh/dent_color_rgba8.bin", assetHash: assetHash, expectedBytes: expectedBytes)
     }
 
     func normalMeta() async throws -> NormalMeta {
@@ -436,33 +427,26 @@ final class RockAPI: @unchecked Sendable {
         return NormalMeta(gridL: gridL, byteLength: bytes)
     }
 
-    func normalVolume(assetHash: String?, expectedBytes: Int = RockGrid.normalBytes) async throws -> Data {
-        var query: [URLQueryItem] = []
-        if let assetHash, !assetHash.isEmpty {
-            query.append(URLQueryItem(name: "v", value: assetHash))
-        }
-        let response = try await get("mesh/dent_normal_rgba8.bin", query: query, timeout: RockTimeout.resource)
-        guard response.status == 200, response.data.count == expectedBytes else {
-            throw RockAPIError.malformed
-        }
-        if let assetHash, !assetHash.isEmpty {
-            let digest = SHA256.hash(data: response.data).map { String(format: "%02x", $0) }.joined()
-            guard digest.hasPrefix(assetHash.lowercased()) else {
-                throw RockAPIError.malformed
-            }
-        }
-        return response.data
+    func normalVolume(assetHash: String, expectedBytes: Int = RockGrid.normalBytes) async throws -> DisplayAsset {
+        try await displayAsset("mesh/dent_normal_rgba8.bin", assetHash: assetHash, expectedBytes: expectedBytes)
     }
 
-    func detailPNG(assetHash: String?) async throws -> Data {
-        var query: [URLQueryItem] = []
-        if let assetHash, !assetHash.isEmpty {
-            query.append(URLQueryItem(name: "v", value: assetHash))
-        }
-        let response = try await get("mesh/detail.png", query: query, timeout: RockTimeout.resource)
-        guard response.status == 200, !response.data.isEmpty else {
-            throw RockAPIError.malformed
-        }
-        return response.data
+    func detailPNG(assetHash: String) async throws -> DisplayAsset {
+        try await displayAsset("mesh/detail.png", assetHash: assetHash, expectedBytes: nil)
+    }
+
+    /// Returns only bytes whose length and SHA-256 prefix both match what the host published.
+    /// `detail.png` has no published length, so its hash alone decides.
+    private func displayAsset(_ path: String, assetHash: String, expectedBytes: Int?) async throws -> DisplayAsset {
+        let response = try await get(
+            path,
+            query: [URLQueryItem(name: "v", value: assetHash)],
+            timeout: RockTimeout.resource
+        )
+        guard response.status == 200, !response.data.isEmpty else { throw RockAPIError.malformed }
+        if let expectedBytes, response.data.count != expectedBytes { throw RockAPIError.malformed }
+        let asset = DisplayAsset(data: response.data)
+        guard asset.matches(assetHash) else { throw RockAPIError.malformed }
+        return asset
     }
 }
