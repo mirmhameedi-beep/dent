@@ -402,12 +402,32 @@ jobs:
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
       - working-directory: app
         run: xcodegen generate
-      - name: Unit tests (iOS Simulator)
+      - name: Unit and render tests (iOS Simulator)
         working-directory: app
+        env:
+          # xcodebuild strips the prefix and passes DENT_RENDER_OUT to the test process.
+          TEST_RUNNER_DENT_RENDER_OUT: ${{ runner.temp }}/ios-render
         run: |
           set -o pipefail
+          mkdir -p "$TEST_RUNNER_DENT_RENDER_OUT"
           xcodebuild test -project Dent.xcodeproj -scheme Dent \
             -destination "platform=iOS Simulator,id=${{ steps.sim.outputs.udid }}" \
             -parallel-testing-enabled NO \
             -maximum-parallel-testing-workers 1 \
             CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Render measurements
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/ios-render/report.txt" ]; then
+            { echo '### iOS render measurements (simulator, not a phone)'; echo '```'; cat "$RUNNER_TEMP/ios-render/report.txt"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::The render tests wrote no measurements"
+          fi
+      - name: Upload render review frames
+        # Runs after a failed test step too. It cannot turn that failure green.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-render-frames
+          path: ${{ runner.temp }}/ios-render
+          if-no-files-found: error
