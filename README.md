@@ -69,17 +69,22 @@ Features:
   Live repo hashes for those files are colour `0dc9628c44eb`, normal `7467f23294cd`,
   detail `b0090f25cc06`. Each 192³ RGBA8 volume is **28,311,552** decoded bytes
   (`normal_meta.json` / `color_meta.json` `grid_l` 192, `byte_length` 28311552).
-  Colour still requires the exact expected byte length. Normals require that length
-  and, when `assets.normal` is present, a SHA-256 prefix match, so a hash or length
-  mismatch is not applied. Missing colour or normals fail soft and do not blank
-  density. Taps stay blocked until live density is ready.
-- First-load bytes (honest): genesis bundles colour (`dent_color_rgba8.bin`,
-  28,311,552 bytes, hash `0dc9628c44eb`), normals (`dent_normal_rgba8.bin`,
-  28,311,552 bytes, hash `7467f23294cd`), and `detail.png` (844,573 bytes).
-  Live refresh still downloads `/mesh/dent_normal_rgba8.bin` (**28,311,552**
-  decoded bytes) and the live colour volume. This README does not claim an iOS
-  gzip wire measurement, a 10 MB website first-load budget pass on device, or
-  an on-device phone look pass.
+  A volume is only swapped in when its exact byte length and the published SHA-256 prefix
+  (at least 12 hex characters) both match; `detail.png` has no published length, so its hash
+  alone decides. Missing or wrong bytes keep the current look and do not blank density.
+  Taps stay blocked until live density is ready.
+- Launch bytes: the app bundles colour (`dent_color_rgba8.bin`, 28,311,552 bytes, hash
+  `0dc9628c44eb`), normals (`dent_normal_rgba8.bin`, 28,311,552 bytes, hash `7467f23294cd`),
+  and `detail.png` (844,573 bytes). When `preview-meta` publishes those hashes, launch
+  downloads **0** display-volume bytes (it was 57,467,677 decoded bytes). A different hash
+  downloads that one volume once. If `preview-meta` publishes no hash there is nothing to
+  verify against, so nothing is downloaded and the bundled volumes stay. This README does
+  not claim an iOS gzip wire measurement or an on-device phone look pass.
+- Density is `r32Float`. A12-A16 GPUs cannot filter 32-bit float textures, so the renderer
+  checks `supports32BitFloatFiltering` and otherwise interpolates from eight exact reads in
+  the shader. Both paths draw the same trilinear ISO 120 surface. The tap picker reads the
+  nearest voxel on the same voxel centres, exactly as the website does, so near the
+  silhouette a tap can land up to about one voxel outside the drawn edge.
 - The stone is the frozen physical rock, not a SceneKit sphere. Density is the
   geometry source. Display scars do not mutate density.
 - Tap picking uses a camera ray against ISO 120, then sends that same
@@ -144,3 +149,6 @@ and flush batches; the SQLite fallback here is deliberately simple for a first d
 
 `.github/workflows/ci.yml` runs the backend suite on Linux and the app's unit tests on a
 macOS runner (`xcodegen generate` + `xcodebuild test` against the iPhone 16 Simulator).
+The app job also renders the rock offscreen through the production Metal pipeline and uploads
+the frames and measurements as the `ios-render-frames` artifact. Simulator frames are for
+review; they are not a phone pass.

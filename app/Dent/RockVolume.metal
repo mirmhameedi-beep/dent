@@ -49,8 +49,13 @@ vertex VertexOut rock_vertex(uint vid [[vertex_id]]) {
 }
 
 constant sampler linearClamp(coord::normalized, filter::linear, address::clamp_to_edge);
-constant sampler linearMirror(coord::normalized, filter::linear, address::mirrored_repeat);
-constant sampler nearestClamp(coord::normalized, filter::nearest, address::clamp_to_edge);
+// mip_filter must be stated: Metal defaults to mip_filter::none, which pins `level(1.5)` to
+// mip 0. The website samples this map with LinearMipmapLinearFilter.
+constant sampler linearMirror(coord::normalized, filter::linear, mip_filter::linear, address::mirrored_repeat);
+
+// Density is r32Float. A12-A16 GPUs cannot filter 32-bit float textures, so the renderer
+// builds this pipeline with true whenever MTLDevice.supports32BitFloatFiltering is false.
+constant bool kManualTrilinear [[function_constant(0)]];
 
 float latticeHash(float3 c, float seed) {
     float v = dot(c, float3(374761.393, 668265.263, 2147483.647)) + seed * 1597334.677;
@@ -90,9 +95,27 @@ float3 sampleAlbedo(float3 w, texture3d<float> colorVol, constant RockUniforms &
     return pow(colorVol.sample(linearClamp, worldToTex(w, u)).rgb, float3(u.colorGamma)) * u.colorGain;
 }
 
+// Exact trilinear from eight unfiltered reads. Same convention as the linear sampler: voxel i
+// is centred at (i + 0.5) / L, and neighbours past the edge clamp to the edge voxel.
+float densityTrilinear(float3 t, texture3d<float> density) {
+    int3 last = int3(density.get_width(), density.get_height(), density.get_depth()) - 1;
+    float3 p = t * float3(last + 1) - 0.5;
+    float3 cell = floor(p);
+    float3 f = p - cell;
+    uint3 a = uint3(clamp(int3(cell), int3(0), last));
+    uint3 b = uint3(clamp(int3(cell) + 1, int3(0), last));
+    float c00 = mix(density.read(uint3(a.x, a.y, a.z)).r, density.read(uint3(b.x, a.y, a.z)).r, f.x);
+    float c10 = mix(density.read(uint3(a.x, b.y, a.z)).r, density.read(uint3(b.x, b.y, a.z)).r, f.x);
+    float c01 = mix(density.read(uint3(a.x, a.y, b.z)).r, density.read(uint3(b.x, a.y, b.z)).r, f.x);
+    float c11 = mix(density.read(uint3(a.x, b.y, b.z)).r, density.read(uint3(b.x, b.y, b.z)).r, f.x);
+    return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
+}
+
+// The only density read in this file: march, refinement, normal, AO, and edge coverage all use it.
 float sampleDens(float3 w, texture3d<float> density, constant RockUniforms &u) {
     float3 t = worldToTex(w, u);
     if (any(t < float3(0.0)) || any(t > float3(1.0))) return 0.0;
+    if (kManualTrilinear) return densityTrilinear(t, density);
     return density.sample(linearClamp, t).r;
 }
 
@@ -114,6 +137,57 @@ bool hitAabb(float3 ro, float3 rd, float3 bmin, float3 bmax, thread float &t0, t
     t0 = max(max(t1v.x, t1v.y), t1v.z);
     t1 = min(min(t2v.x, t2v.y), t2v.z);
     return t1 >= max(t0, 0.0);
+}
+
+struct RockMarch {
+    bool hit;
+    float tHit;
+    float maxD;
+    float tMax;
+};
+
+RockMarch marchIso(float3 ro, float3 rd, float tEnter, float tExit, texture3d<float> density, constant RockUniforms &u) {
+    float t = tEnter;
+    float dt = length(u.span.xyz) / 320.0;
+    float prev = sampleDens(ro + rd * t, density, u);
+    RockMarch m;
+    m.hit = false;
+    m.tHit = t;
+    m.maxD = prev;
+    m.tMax = t;
+    for (int i = 0; i < 480; i++) {
+        t += dt;
+        if (t > tExit) break;
+        float d = sampleDens(ro + rd * t, density, u);
+        if (d > m.maxD) { m.maxD = d; m.tMax = t; }
+        if (prev < u.iso && d >= u.iso) {
+            float a = t - dt;
+            float b = t;
+            for (int k = 0; k < 12; k++) {
+                float mid = 0.5 * (a + b);
+                if (sampleDens(ro + rd * mid, density, u) >= u.iso) b = mid; else a = mid;
+            }
+            m.tHit = b;
+            m.hit = true;
+            break;
+        }
+        prev = d;
+    }
+    return m;
+}
+
+// World size of one pixel where the ray leaves the volume box. The website takes this from
+// dFdx/dFdy of the box back-face position. Deriving it from the surface hit instead jumps at
+// every depth discontinuity and smears background into silhouettes and interior ridges.
+float exitFacePixel(float3 ro, float3 dir, float3 stepX, float3 stepY, float3 bmin, float3 bmax) {
+    float3 faces = select(bmin, bmax, dir > float3(0.0));
+    float3 t = (faces - ro) / dir;
+    int axis = t.x <= t.y ? (t.x <= t.z ? 0 : 2) : (t.y <= t.z ? 1 : 2);
+    float reach = faces[axis] - ro[axis];
+    float3 p = dir * (reach / dir[axis]);
+    float3 dx = dir + stepX;
+    float3 dy = dir + stepY;
+    return max(length(dx * (reach / dx[axis]) - p), length(dy * (reach / dy[axis]) - p));
 }
 
 float facetedH(float3 q) {
@@ -403,6 +477,7 @@ float3 shadeStudio(
     return rgb;
 }
 
+// uv has its origin at the bottom left, like gl_FragCoord on the website.
 float3 studioBg(float2 uv, constant RockUniforms &u) {
     float2 p = uv * 2.0 - 1.0;
     p.x *= u.resolution.x / max(u.resolution.y, 1.0);
@@ -410,7 +485,7 @@ float3 studioBg(float2 uv, constant RockUniforms &u) {
     float vig = clamp(1.0 - 0.42 * r2, 0.45, 1.0);
     float3 base = float3(18.0, 18.0, 20.0) / 255.0;
     float3 c = base * vig;
-    float floor_m = smoothstep(-0.05, -0.90, p.y);
+    float floor_m = 1.0 - smoothstep(-0.90, -0.05, p.y);
     c = mix(c, float3(28.0, 26.0, 24.0) / 255.0, 0.35 * floor_m);
     return c;
 }
@@ -424,16 +499,17 @@ fragment float4 rock_fragment(
     texture2d<float> marks [[texture(3)]],
     texture3d<float> normalVol [[texture(4)]]
 ) {
+    // Metal pixel coordinates start at the top left.
     float2 fragUv = vin.position.xy / max(u.resolution.xy, float2(1.0));
-    float2 ndc = float2(fragUv.x * 2.0 - 1.0, 1.0 - fragUv.y * 2.0);
+    fragUv.y = 1.0 - fragUv.y;
+    float2 ndc = fragUv * 2.0 - 1.0;
     float tanHalf = u.resolution.z;
     float aspect = u.resolution.w;
     float3 ro = u.camPos.xyz;
-    float3 rd = normalize(
-        u.camForward.xyz
+    float3 dir = u.camForward.xyz
         + ndc.x * aspect * tanHalf * u.camRight.xyz
-        + ndc.y * tanHalf * u.camUp.xyz
-    );
+        + ndc.y * tanHalf * u.camUp.xyz;
+    float3 rd = normalize(dir);
 
     float3 bmin = u.origin.xyz;
     float3 bmax = u.origin.xyz + u.span.xyz;
@@ -445,34 +521,16 @@ fragment float4 rock_fragment(
     }
     tEnter = max(tEnter, 0.0);
 
-    float t = tEnter;
+    RockMarch m = marchIso(ro, rd, tEnter, tExit, density, u);
+    bool hit = m.hit;
+    float tHit = m.tHit;
+    float maxD = m.maxD;
+    float tMax = m.tMax;
     float dt = length(u.span.xyz) / 320.0;
-    float prev = sampleDens(ro + rd * t, density, u);
-    bool hit = false;
-    float tHit = t;
-    float maxD = prev;
-    float tMax = t;
-    for (int i = 0; i < 480; i++) {
-        t += dt;
-        if (t > tExit) break;
-        float d = sampleDens(ro + rd * t, density, u);
-        if (d > maxD) { maxD = d; tMax = t; }
-        if (prev < u.iso && d >= u.iso) {
-            float a = t - dt;
-            float b = t;
-            for (int k = 0; k < 12; k++) {
-                float m = 0.5 * (a + b);
-                if (sampleDens(ro + rd * m, density, u) >= u.iso) b = m; else a = m;
-            }
-            tHit = b;
-            hit = true;
-            break;
-        }
-        prev = d;
-    }
 
-    float3 worldHit = ro + rd * tHit;
-    float px = max(length(dfdx(worldHit)), length(dfdy(worldHit)));
+    float3 pixelX = u.camRight.xyz * (2.0 * aspect * tanHalf / max(u.resolution.x, 1.0));
+    float3 pixelY = u.camUp.xyz * (2.0 * tanHalf / max(u.resolution.y, 1.0));
+    float px = exitFacePixel(ro, dir, pixelX, pixelY, bmin, bmax);
     bool aa = u.edgeAA > 0.0 && !(u.geometryOnly > 0.5);
 
     if (!hit) {
@@ -513,4 +571,31 @@ fragment float4 rock_fragment(
 
     float3 col = shadeStudio(pos, n, rd, tHit, density, colorVol, normalVol, detail, marks, u);
     return float4(mix(bg, col, 0.99 * cov), 1.0);
+}
+
+struct RockProbeRay {
+    float4 origin;
+    float4 direction;
+};
+
+// Numeric readback of the drawn surface for tests: same march and density read as the fragment.
+// out = (hit, distance along the ray, density at the ray origin, 0).
+kernel void rock_probe(
+    device const RockProbeRay *rays [[buffer(0)]],
+    device float4 *out [[buffer(1)]],
+    constant RockUniforms &u [[buffer(2)]],
+    texture3d<float> density [[texture(0)]],
+    uint id [[thread_position_in_grid]]
+) {
+    float3 ro = rays[id].origin.xyz;
+    float3 rd = rays[id].direction.xyz;
+    float atOrigin = sampleDens(ro, density, u);
+    float tEnter;
+    float tExit;
+    if (!hitAabb(ro, rd, u.origin.xyz, u.origin.xyz + u.span.xyz, tEnter, tExit)) {
+        out[id] = float4(0.0, 0.0, atOrigin, 0.0);
+        return;
+    }
+    RockMarch m = marchIso(ro, rd, max(tEnter, 0.0), tExit, density, u);
+    out[id] = float4(m.hit ? 1.0 : 0.0, m.tHit, atOrigin, 0.0);
 }
