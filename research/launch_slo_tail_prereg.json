@@ -1,0 +1,61 @@
+{
+  "registered_before_any_diagnostic_run": true,
+  "gate_failure": "chisel, hammer or drill e2e p95 >= 15 ms (the unchanged gate assert)",
+  "stall": "chisel, hammer or drill e2e max >= 60 ms in the run",
+  "primary_endpoint": "stall rate per run",
+  "secondary_endpoint": "gate failure rate per run",
+  "phase_1_arms": {
+    "gate": {
+      "n": 24,
+      "what": "gate steps and settings, no trace, no sampler, no PostgreSQL setting changed"
+    },
+    "observe": {
+      "n": 24,
+      "what": "gate plus client trace, host/PostgreSQL samplers, observability settings"
+    },
+    "tmpfs": {
+      "n": 24,
+      "what": "observe with PGDATA on tmpfs: removes the disk, keeps WAL code paths, CPU, GC and scheduling"
+    },
+    "settle": {
+      "n": 24,
+      "what": "observe after sync + 10 s idle: removes dirty pages left by job setup"
+    },
+    "fsyncprobe": {
+      "n": 12,
+      "what": "observe plus an independent 8 KiB fdatasync every 20 ms on the host filesystem"
+    }
+  },
+  "rules": [
+    "All replicates are run and reported, including failures and infrastructure errors.",
+    "No replicate is rerun to replace a result, and no arm is stopped early.",
+    "Rates use Clopper-Pearson 95% intervals; arms are compared with a two-sided Fisher exact test.",
+    "Phase 2 arms and counts are fixed in a new entry before phase 2 is started."
+  ],
+  "phase_2_registered_after_phase_1_before_phase_2": {
+    "why": "Phase 1 put every slow strike in COMMIT on WALSync or WALInitSync, zero on tmpfs. Phase 2 separates the two waits and asks whether the disk stalls without PostgreSQL.",
+    "arms": {
+      "observe": {
+        "n": 30,
+        "what": "concurrent control, same as phase 1"
+      },
+      "walswitch": {
+        "n": 30,
+        "what": "observe plus pg_switch_wal() before the test, so the run does not have to create a WAL segment",
+        "prediction": "WALInitSync stall at drill 71 disappears; WALSync bursts remain"
+      },
+      "settle_walswitch": {
+        "n": 30,
+        "what": "walswitch plus sync + 10 s idle",
+        "prediction": "exploratory: are WALSync bursts rarer once setup writes are flushed"
+      },
+      "diskonly": {
+        "n": 30,
+        "what": "same write+fdatasync pattern from a plain script, PostgreSQL idle, no strike code",
+        "prediction": "stalls on the same runner hardware if storage is the cause"
+      }
+    },
+    "secondary": "runs with at least one WALSync strike >= 15 ms, by root device",
+    "power_note": "30 runs per arm cannot resolve a gate-failure rate near 10%; only stall-rate differences are testable."
+  }
+}

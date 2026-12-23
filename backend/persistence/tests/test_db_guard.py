@@ -100,7 +100,7 @@ def test_never_falls_back_to_an_application_dsn(name):
 # --- every entry point refuses before it connects -------------------------------
 
 _TRAP = r"""
-import os, subprocess, sys
+import multiprocessing.process, os, subprocess, sys
 import psycopg
 
 attempts = sys.argv[1]
@@ -114,6 +114,7 @@ def trap(kind):
 psycopg.connect = trap("connect")
 psycopg.Connection.connect = trap("connect")
 subprocess.Popen = trap("popen")
+multiprocessing.process.BaseProcess.start = trap("process")
 """
 
 _RUN_PYTEST = _TRAP + r"""
@@ -125,6 +126,7 @@ _RUN_SCRIPTS = _TRAP + r"""
 import json, runpy
 seen = {}
 for path in sys.argv[2:]:
+    sys.argv = [path, attempts + ".out"]
     try:
         runpy.run_path(path, run_name="__main__")
         seen[path] = "completed"
@@ -143,6 +145,8 @@ _SCRIPTS = [
     "research/w5_concurrent_profile.py",
     "research/w6_concurrent_reliability.py",
     "research/w6_load_profile.py",
+    "research/launch_slo_tail_monitor.py",
+    "research/launch_slo_tail_pg_observe.py",
 ]
 _UNSAFE_ENVS = {
     "neon": {TEST_DSN_ENV: NEON},

@@ -440,7 +440,7 @@ def _multi_rest(
             if writes or accepts:
                 # Bulk COPY + fenced tip UPDATE in one TX. Not a commit —
                 # synchronous_commit stays on; COMMIT flushes after.
-                _persist_multi(conn, cur, service, stone, writes, accepts)
+                _persist_multi(conn, cur, service, stone, writes, accepts, works)
             _stamp(service, works, "sql_writes", t_write)
             if service.fail_before_commit:
                 raise RuntimeError("injected_fail_before_commit")
@@ -786,6 +786,7 @@ def _persist_multi(
     stone: dict[str, Any],
     writes: list[_Plan],
     accepts: list[_Plan],
+    works: list[StrikeWork],
 ) -> None:
     """Bulk-copy durable rows then move the tip with a version fence.
 
@@ -796,6 +797,7 @@ def _persist_multi(
     """
     from .stone_service import VersionFenceError
 
+    t_copy = time.perf_counter()
     if writes:
         with cur.copy(_IDEMP_COPY) as copy:
             copy.set_types(_IDEMP_COPY_TYPES)
@@ -830,9 +832,13 @@ def _persist_multi(
             copy.set_types(_EVENT_COPY_TYPES)
             for plan in accepts:
                 copy.write_row(_event_params(service, plan))
+    _stamp(service, works, "copy", t_copy)
+    if accepts:
+        t_tip = time.perf_counter()
         cur.execute(_TIP_UPDATE, _tip_params(service, stone, accepts))
         if cur.fetchone() is None:
             raise VersionFenceError("stones version fence failed")
+        _stamp(service, works, "tip_update", t_tip)
 
 
 def _event_params(service: Any, plan: _Plan) -> tuple[Any, ...]:
