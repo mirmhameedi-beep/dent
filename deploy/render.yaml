@@ -41,7 +41,7 @@ services:
     healthCheckPath: /api/preview-meta
     # Live dashboard Auto-Deploy is Off. Match that so a recreate does not
     # silently change deploy behaviour.
-    autoDeployTrigger: off
+    autoDeployTrigger: 'off'
     envVars:
       # Values come from the Neon console or a gitignored local .env.
       # sync: false prompts at Blueprint creation and never stores the secret here.
