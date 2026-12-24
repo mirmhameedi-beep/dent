@@ -39,10 +39,9 @@ services:
     dockerfilePath: ./deploy/Dockerfile
     dockerContext: .
     healthCheckPath: /api/preview-meta
-    # Live dashboard currently uses Auto-Deploy On Commit. Match that so a
-    # recreate does not silently change deploy behaviour. autoDeploy is the
-    # deprecated alias of autoDeployTrigger: commit.
-    autoDeployTrigger: commit
+    # Live dashboard Auto-Deploy is Off. Match that so a recreate does not
+    # silently change deploy behaviour.
+    autoDeployTrigger: off
     envVars:
       # Values come from the Neon console or a gitignored local .env.
       # sync: false prompts at Blueprint creation and never stores the secret here.
