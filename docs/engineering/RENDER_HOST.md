@@ -25,7 +25,7 @@ Free/Hobby is not production-ready and has no SLA.
 | Instances | 1 (Free cannot scale beyond one) |
 | Branch | `vibe/dent-mvp-a7e03e` |
 | Health check | `/api/preview-meta` |
-| Auto-deploy | On Commit (live dashboard) |
+| Auto-deploy | Off (live dashboard) |
 | Database | Neon Postgres, not Render Postgres |
 
 Do not create Render Postgres. Do not restore Railway. Do not apply the old
@@ -72,7 +72,7 @@ already exists and is healthy, do not create a second copy.
    `DENT_STAGING_DSN`. The Blueprint never contains those values.
 7. Deploy. Wait until `/api/preview-meta` returns HTTP 200 with
    `staging_durable` true and `reset_allowed` false.
-8. Confirm Auto-Deploy is **On Commit**, matching current live behaviour.
+8. Confirm Auto-Deploy is **Off**, matching the current live dashboard.
 
 `sync: false` DSN prompts appear only on initial Blueprint creation. If you
 later attach this Blueprint to an existing service, set DSN values in the
@@ -90,7 +90,7 @@ Same live shape, without applying a Blueprint:
    `.` (repo root).
 6. Instance type: **Free**. Instances: **1**.
 7. Health Check Path: `/api/preview-meta`.
-8. Auto-Deploy: **On Commit** (current live behaviour).
+8. Auto-Deploy: **Off** (current live dashboard).
 9. Environment: add the names in the table above. Paste DSN values from the
    Neon console or gitignored `.env`. Do not generate a Render Postgres URL.
 10. Create the service. Confirm https://dent-rock.onrender.com/api/preview-meta
@@ -145,8 +145,9 @@ signals only — never strike the live rock for measurement.
 | Check | Observation |
 |---|---|
 | `GET /` `Last-Modified` | `2026-12-23T23:52:25Z` |
-| Live revision | 2026-12-24: Manual Deploy of trunk **`c717bcd`** (`vibe/dent-mvp-a7e03e`, merge of [#49](https://github.com/mirmhameedi-beep/dent/pull/49)) was performed. The Render dashboard lists it as the latest successful deploy (`c717bcd`, Manual, 51.4s). Before this deploy the dashboard listed `6f26b65`. The live page loads `viewer.js?v=dent38`, and that module loads `/js/iso-pick.js?v=pick1`. |
-| Read-only check after that deploy | Healthy. `seq` 4, `state_version` 4, 4 marks, life remaining 999,998,997, fingerprint `0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13`, display hashes color `0dc9628c44eb`, normal `7467f23294cd`, detail `b0090f25cc06`. Wall: 1 contributor (`5a8125f3`), 2 unattributed strikes. The marks `epoch` changed from `1d9bf1ac0` to `c72d01630` because the new process started; the four mark coordinates are unchanged. The live rock was not struck. |
+| Live revision | Live deploy remains **`c717bcd`** (`vibe/dent-mvp-a7e03e`, merge of [#49](https://github.com/mirmhameedi-beep/dent/pull/49), Manual, 51.4s). Auto-Deploy on the live dashboard is **Off**. Later docs merges, including [#52](https://github.com/mirmhameedi-beep/dent/pull/52), were not deployed. The live page loads `viewer.js?v=dent38`, and that module loads `/js/iso-pick.js?v=pick1`. |
+| Current live rock (read-only) | Current live state, not the post-#49 check: `seq` 8, `state_version` 8, 8 marks, life remaining 999,997,895, fingerprint `0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13`, display hashes color `0dc9628c44eb`, normal `7467f23294cd`, detail `b0090f25cc06`. Wall: 2 contributors (`75ba51f1` 4, `5a8125f3` 2), 2 unattributed strikes. The live rock was not struck for this check. |
+| Historical post-#49 deploy check | Historical check after the #49 Manual Deploy, **not** current live state. Healthy at that time: `seq` 4, `state_version` 4, 4 marks, life remaining 999,998,997, fingerprint `0deede75d5069f5ef9fd7855c2a828ff04c9cc8f0850c62ea202a7cb1e4b6a13`, display hashes color `0dc9628c44eb`, normal `7467f23294cd`, detail `b0090f25cc06`. Wall: 1 contributor (`5a8125f3`), 2 unattributed strikes. The marks `epoch` changed from `1d9bf1ac0` to `c72d01630` because the new process started; the four mark coordinates are unchanged. The live rock was not struck. |
 | Concurrent same-stone p95 | Residual **OPEN** / **SLO NOT MET**. A live deploy revision is not a concurrent MET claim |
 
 Do not infer MET concurrent SLO from deploy revision alone. Concurrent remains OPEN.
