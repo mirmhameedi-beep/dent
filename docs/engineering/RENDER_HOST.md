@@ -119,7 +119,7 @@ depends on both Free tiers.
 - Not production cutover (`docs/engineering/PROD_CUTOVER.md` stays unauthorised)
 - Not a Railway restore
 - Not snapshot-worker hosting
-- Not a claim that concurrent same-stone p95 &lt; 15 ms is met (Wave 8 campaign **REOPENED**; residual **OPEN** / **SLO NOT MET**; last honest landed 12-run = Wave 7 AFTER median ~16.43 ms, met_count 3)
+- Not a claim that concurrent same-stone p95 &lt; 15 ms is met (campaign **PARKED**; residual **OPEN** / **SLO NOT MET**; accepted `091a800` remasure median 40.061 ms, met_count 0; historical Wave 7 AFTER median ~16.43 ms, met_count 3). PARKED does **not** authorise production cutover.
 
 ## Live deploy revision (honest public check)
 

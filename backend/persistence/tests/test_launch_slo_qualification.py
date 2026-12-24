@@ -12,10 +12,13 @@ here (too flaky under shared CI runners). Concurrent concern is separate from th
 per-tool launch SLO and does not authorize claiming overall SLO met. Single-shot
 concurrent p95 is always labeled SLO NOT MET / residual OPEN — reliability requires
 the 12-run window (N=200 / 8 workers / warm pool) in
-research/w6_concurrent_reliability.py. Wave 8 campaign is REOPENED; residual stays
-OPEN until that window is honestly MET. Quiet one-shot <15 ms is never MET.
-Last honest landed 12-run window is Wave 7 AFTER (median ~16.43 ms, met_count 3).
-Wave 8 current-path remeasure median ~20.06 ms, met_count 1 — residual OPEN.
+research/w6_concurrent_reliability.py. Concurrent campaign is PARKED; residual stays
+OPEN / SLO NOT MET until that window is honestly MET. Quiet one-shot <15 ms is never
+MET. MET still requires every run in a 12-run window under 15 ms. Historical Wave 7
+AFTER median ~16.43 ms, met_count 3. Historical Wave 8 remasure median ~20.06 ms,
+met_count 1. Accepted 091a800 remasure: met_count 0 of 12; window min 29.893 /
+median 40.061 / p95 62.752 / max 143.491 ms — residual OPEN / SLO NOT MET.
+PARKED does not authorise production cutover.
 """
 from __future__ import annotations
 
@@ -98,7 +101,7 @@ def test_launch_slo_all_permitted_tools_p95(clean_db, asset, principal, tmp_path
 
     # Concurrent: measure + document only (not part of hard assert).
     # Claim labels always SLO NOT MET / residual OPEN on this one-shot path.
-    # Wave 8 campaign REOPENED; do not hard-assert concurrent p95.
+    # Concurrent campaign PARKED; residual OPEN / SLO NOT MET; do not hard-assert concurrent p95.
     concurrent = measure_concurrent_same_stone(
         svc,
         principal,

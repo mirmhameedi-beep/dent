@@ -96,4 +96,4 @@ railway cron list --service dent-snapshot-workers --environment production
 
 ## CI note (Wave 8)
 
-`launch-slo` remains a hard gate (no soften/skip). Concurrent p95 campaign is **REOPENED** (Wave 8); residual stays **OPEN** / **SLO NOT MET** (last honest landed 12-run: Wave 7 AFTER median ~16.43 ms, met_count 3; Wave 8 current-path remeasure median ~20.06 ms, met_count 1) and is not chased here. REOPENED does not authorise production cutover.
+`launch-slo` remains a hard gate (no soften/skip). Concurrent p95 campaign is **PARKED**; residual stays **OPEN** / **SLO NOT MET** (accepted `091a800` remasure median 40.061 ms, met_count 0; historical Wave 7 AFTER median ~16.43 ms, met_count 3; historical Wave 8 remasure median ~20.06 ms, met_count 1) and is not chased here. PARKED does not authorise production cutover.

@@ -228,14 +228,17 @@ jobs:
     # hard-asserted. One-shot concurrent output is always SLO NOT MET / residual
     # OPEN (quiet one-shot <15 ms is not MET). Reliability evidence is the 12-run
     # harness (N=200 / 8 workers / warm pool; research/w6_concurrent_reliability.py),
-    # not this job. Wave 8 campaign is REOPENED; residual stays OPEN until that
-    # window is honestly MET. Last honest landed 12-run: Wave 7 AFTER min ~14.50 /
-    # median ~16.43 / p95 ~17.36 / max ~17.60 ms, met_count 3 (w7 residual JSON).
-    # Wave 8 current-path remeasure: min ~14.94 / median ~20.06 / p95 ~24.04 /
-    # max ~39.34 ms, met_count 1 — residual OPEN, not a hard assert.
-    # No continue-on-error. No chisel-only waiver. Does not authorise production
-    # cutover. PR uses reduced N (same 15 ms threshold; higher variance).
-    # Schedule / dispatch use full Gate 2.2.8 sample sizes.
+    # not this job. Concurrent campaign is PARKED; residual stays OPEN /
+    # SLO NOT MET until that window is honestly MET. Quiet one-shot <15 ms is
+    # never MET. MET still requires every run in a 12-run window under 15 ms.
+    # Historical Wave 7 AFTER: min ~14.50 / median ~16.43 / p95 ~17.36 /
+    # max ~17.60 ms, met_count 3 (w7 residual JSON). Historical Wave 8 remasure:
+    # min ~14.94 / median ~20.06 / p95 ~24.04 / max ~39.34 ms, met_count 1.
+    # Accepted 091a800 remasure: met_count 0 of 12; window min 29.893 /
+    # median 40.061 / p95 62.752 / max 143.491 ms — residual OPEN, not a hard
+    # assert. No continue-on-error. No chisel-only waiver. PARKED does not
+    # authorise production cutover. PR uses reduced N (same 15 ms threshold;
+    # higher variance). Schedule / dispatch use full Gate 2.2.8 sample sizes.
     name: "launch-slo (per-tool p95<15ms hard gate)"
     if: >-
       github.event_name == 'pull_request' ||
