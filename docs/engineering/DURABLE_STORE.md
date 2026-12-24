@@ -36,6 +36,7 @@ These remain **after** this store hardening; closing them is a separate founder-
 3. Object-storage provider selection: production **defaults fail closed to requiring `DENT_OBJECT_STORAGE=s3`** under `DENT_DEPLOYMENT_MODE=production` (`assert_production_object_storage_contract`). Encryption/KMS and live bucket choice remain founder decisions. Prep workers: `deploy/workers/` on rock-preview only.
 4. Public production traffic cutover to the physical rock / durable store is **not** authorised by this document.
 5. Concurrent contention SLO remains unmet (campaign **PARKED** / residual **OPEN** / **SLO NOT MET**); cutover must not pretend otherwise. PARKED does **not** authorise production cutover.
+6. Sequential Render-host p95 stays **OPEN** / **NOT MEASURED**. Windows-to-Neon partial evidence on `dent_slo_seq_p95` (chisel **1732.655** / hammer **1726.498** / drill **1733.203 ms**, none under 15 ms) does **not** replace a Render-host measurement. CI `launch-slo` remains the local-Postgres hard gate.
 
 ## Module map
 

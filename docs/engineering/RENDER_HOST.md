@@ -110,9 +110,23 @@ Render Free web services, per [Render Free docs](https://render.com/docs/free):
 - May restart at any time
 - Single instance only
 - Not for production; no production SLA
+- No dashboard shell, SSH, or one-off jobs
 
 Neon Free limits are in [NEON_HOSTPREP.md](NEON_HOSTPREP.md). The public rock
 depends on both Free tiers.
+
+## Sequential p95 from this host
+
+Render-host sequential committed-strike p95 stays **OPEN** / **NOT MEASURED**.
+`dent-rock` is Free. Free has no dashboard shell, SSH, or one-off jobs.
+Do not upgrade. Do not invent a host measurement. Do not deploy to chase
+this measurement.
+
+Windows-to-Neon **partial** evidence on throwaway database
+`dent_slo_seq_p95`: chisel **1732.655** / hammer **1726.498** / drill
+**1733.203 ms**. None under 15 ms. Partial. It does **not** replace a
+Render-host measurement. CI `launch-slo` remains the local-Postgres hard
+gate. Do not soften 15 ms, sample sizes, or durability.
 
 ## What this host is not
 
@@ -120,6 +134,7 @@ depends on both Free tiers.
 - Not a Railway restore
 - Not snapshot-worker hosting
 - Not a claim that concurrent same-stone p95 &lt; 15 ms is met (campaign **PARKED**; residual **OPEN** / **SLO NOT MET**; accepted `091a800` remasure median 40.061 ms, met_count 0; historical Wave 7 AFTER median ~16.43 ms, met_count 3). PARKED does **not** authorise production cutover.
+- Not a Render-host sequential p95 measurement. That claim stays **OPEN** / **NOT MEASURED**. Windows-to-Neon partial numbers do not replace it.
 
 ## Live deploy revision (honest public check)
 
