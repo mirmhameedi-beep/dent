@@ -92,12 +92,15 @@ chat.
 ## Still blocked / not this wave
 
 - Production mode off. Cutover off. Snapshots off.
-- Concurrent same-stone p95 &lt; 15 ms campaign is **REOPENED** (Wave 8).
+- Concurrent same-stone p95 &lt; 15 ms campaign is **PARKED**.
   Residual remains **OPEN** / **SLO NOT MET** until a 12-run window (N=200 /
-  8 workers / warm pool) is honestly MET. Last honest landed 12-run is Wave 7
-  AFTER: min ~14.50 / median ~16.43 / p95 ~17.36 / max ~17.60 ms, met_count 3.
-  Wave 8 current-path remeasure: min ~14.94 / median ~20.06 / p95 ~24.04 / max ~39.34 ms, met_count 1. Do not claim MET.
-  Host-prep does not chase this residual. REOPENED does **not** authorise
+  8 workers / warm pool) is honestly MET. Accepted remasure on trunk `091a800`:
+  met_count 0 of 12; window min 29.893 / median 40.061 / p95 62.752 /
+  max 143.491 ms. Historical Wave 7 AFTER: min ~14.50 / median ~16.43 /
+  p95 ~17.36 / max ~17.60 ms, met_count 3. Historical Wave 8 remasure:
+  min ~14.94 / median ~20.06 / p95 ~24.04 / max ~39.34 ms, met_count 1.
+  Do not claim MET. Quiet one-shot &lt;15 ms is never MET.
+  Host-prep does not chase this residual. PARKED does **not** authorise
   production cutover.
 - Full CI remains required, including `launch-slo` and durability. Do not skip
   or soften those gates.
