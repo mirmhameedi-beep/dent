@@ -21,6 +21,16 @@ min ~14.94 / median ~20.06 / p95 ~24.04 / max ~39.34 ms, met_count 1.
 Quiet one-shot &lt;15 ms is never MET. MET still requires every run in a
 12-run window under 15 ms. PARKED does **not** authorise production cutover.
 
+**Sequential committed-strike p95:** CI `launch-slo` remains the
+local-Postgres hard gate. Do not soften 15 ms, sample sizes, or durability.
+Windows-to-Neon **partial** evidence on throwaway database
+`dent_slo_seq_p95` (full samples, `synchronous_commit=on`): chisel
+**1732.655** / hammer **1726.498** / drill **1733.203 ms**. None under
+15 ms. Partial. It does **not** replace a Render-host measurement.
+Render-host sequential p95 stays **OPEN** / **NOT MEASURED**. `dent-rock`
+is Free. Free has no dashboard shell, SSH, or one-off jobs. Do not
+upgrade. Do not invent a host measurement.
+
 **Not equivalent:** a Render preview URL, a historical Railway `dent` service,
 or `rock-preview` / `dent-rock` ≠ authorised production cutover.
 
@@ -100,7 +110,12 @@ DENT_S3_EMBEDDED=0
    and drill on production-like storage: the same Postgres provider, plan and
    region as production, called from the production app host, with
    `synchronous_commit=on` and full sample sizes. Use a separate database, never
-   the live rock. A green CI `launch-slo` does not replace this. **Not yet done.**
+   the live rock. A green CI `launch-slo` does not replace this.
+   Windows-to-Neon partial evidence is recorded above and does **not**
+   replace a Render-host measurement. Render-host sequential p95 stays
+   **OPEN** / **NOT MEASURED** because `dent-rock` is Free and Free has
+   no dashboard shell, SSH, or one-off jobs. Do not upgrade. Do not
+   invent a host measurement.
 2. Founder authorisation is still required. This document does not grant it.
 3. Keep `DENT_CUTOVER_AUTHORISED=false` and production mode OFF until that
    authorisation exists.
@@ -156,5 +171,8 @@ Railway as the live host.
   **PARKED**); do not soften `synchronous_commit` or launch-slo gates.
   Documented-only; not a hard assert. Quiet one-shot &lt;15 ms is never MET.
   PARKED does **not** authorise production cutover.
+- Sequential Render-host p95 stays **OPEN** / **NOT MEASURED**. CI
+  `launch-slo` remains the local-Postgres hard gate. Windows-to-Neon
+  numbers above are partial and do not replace a Render-host measurement.
 - Production mode stays OFF. Snapshots stay OFF this wave. Cutover remains
   unauthorised.

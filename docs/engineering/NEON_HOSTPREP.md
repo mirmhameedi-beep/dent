@@ -102,6 +102,14 @@ chat.
   Do not claim MET. Quiet one-shot &lt;15 ms is never MET.
   Host-prep does not chase this residual. PARKED does **not** authorise
   production cutover.
-- Full CI remains required, including `launch-slo` and durability. Do not skip
-  or soften those gates.
+- Windows-to-Neon **partial** sequential p95 on throwaway database
+  `dent_slo_seq_p95`: chisel **1732.655** / hammer **1726.498** / drill
+  **1733.203 ms**. None under 15 ms. Partial. It does **not** replace a
+  Render-host measurement.
+- Render-host sequential p95 stays **OPEN** / **NOT MEASURED**. `dent-rock`
+  is Free. Free has no dashboard shell, SSH, or one-off jobs. Do not
+  upgrade. Do not invent a host measurement.
+- Full CI remains required, including `launch-slo` and durability. CI
+  `launch-slo` remains the local-Postgres hard gate. Do not skip, soften
+  15 ms, sample sizes, or durability.
 - Custom domain is not in place; use the Render URL.
